@@ -176,6 +176,7 @@ export function slackAdapter(source: SlackSource, deps: SlackDeps): SourceAdapte
   }
 
   function deleted(delivery: Delivery, event: Message): Observation {
+    // previous_message は公式の例（https://docs.slack.dev/reference/events/message/message_deleted）に無い。無ければ bot の削除も書く
     const previous = isObject(event.previous_message) ? event.previous_message : {}
     if (isBot(previous) && !includeBots) return nothing()
     const at = ts(event.deleted_ts)

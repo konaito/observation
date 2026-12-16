@@ -231,6 +231,8 @@ describe("範囲", () => {
     const off = setup()
     for (const body of bots) expect(await off.deliver(body)).toEqual(skipped)
     expect(off.events()).toEqual([])
+    // previous_message の無い削除は、誰のメッセージか分からないので書く
+    expect(await off.deliver(callback(deletedEvent({ deleted_ts: "1358877455.000010" })))).toEqual(stored)
     const on = setup({ includeBots: true })
     for (const body of bots) expect(await on.deliver(body)).toEqual(stored)
     expect(on.events().map((e) => [e.type, e.actor])).toEqual([

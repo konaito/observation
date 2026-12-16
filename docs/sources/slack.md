@@ -12,7 +12,7 @@ Records messages that are posted, edited, or deleted in the channels you choose.
 | --- | --- |
 | Messages it receives | Messages in the channels listed in `channels`. Messages from other channels and DMs are not recorded even if they arrive |
 | Kept | The channel ID, the message timestamp (`ts`), the timestamp of the thread parent, the IDs of the user and the bot who posted, and the text |
-| Not kept | People's names, files, attachments, blocks, reactions, and the text of deleted messages |
+| Not kept | People's names, files, attachments, blocks, and reactions |
 | Given to hooks | At first, only IDs, times, the state, and the message URL. To pass the text, list it in `expose` |
 
 Slack only sends messages posted after the app is created. Older messages are not read.
@@ -21,14 +21,14 @@ There are four event types.
 
 - `slack.message.received`: a message was posted. Thread replies and `/me` messages are included
 - `slack.message.edited`: the text was edited. The recorded text becomes the edited text. Changes that Slack does not mark as edits, such as link previews, are not recorded
-- `slack.message.deleted`: a message was deleted. The recorded text is removed. The text in events recorded earlier stays
+- `slack.message.deleted`: a message was deleted. The recorded text of the message is removed. The text in events recorded earlier stays until the retention period ends
 - `slack.delivery.rate_limited`: Slack's delivery limit (30,000 per hour) was exceeded. Messages over the limit may not arrive
 
 Thread replies are linked to their parent message. When the text contains the URL of a GitHub issue or pull request that is observed, the message is linked to it.
 
 ### Bot messages and hook loops
 
-By default, messages posted, edited, or deleted by bots are not recorded. When a hook writes to Slack, write with a bot token or an incoming webhook and keep `includeBots` set to `false`. If a hook writes with a user token, the message is recorded as a person's message and the same hook may run again.
+By default, messages posted or edited by bots are not recorded. The deletion of a bot message is left out only when Slack sends the deleted message along with it. When a hook writes to Slack, write with a bot token or an incoming webhook and keep `includeBots` set to `false`. If a hook writes with a user token, the message is recorded as a person's message and the same hook may run again.
 
 ## Set up Slack
 
