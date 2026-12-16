@@ -262,10 +262,6 @@ describe("policy の承認、確認、クールダウンの検査", () => {
     expect(errorsOf({ policy: { review: true } })).toContainEqual({ path: "policy.review", message: "action.track の無い定義には書けない" })
     expect(checked({ policy: { review: false } })).toEqual([])
   })
-
-  test("approval、review、cooldownMinutes は、まだ使えないので断る（#62 が外す）", () => {
-    for (const [key, value] of [["approval", true], ["approval", false], ["review", false], ["cooldownMinutes", 5]]) expect(errorsOf({ policy: { [key as string]: value } })).toEqual([{ path: `policy.${key}`, message: "まだ使えない: #62" }])
-  })
 })
 
 describe("大きさ", () => {

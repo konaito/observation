@@ -21,7 +21,7 @@ export const HOURLY_DEFAULT = 20
 export const HOURLY_TOTAL = 300
 const ERROR_CHARS = 500
 
-type Claimed = { id: string; hook_id: string; attempts: number; max_attempts: number; request: string | null; error: string | null; lease_until: number; started_at: number }
+type Claimed = { id: string; hook_id: string; attempts: number; max_attempts: number; request: string | null; error: string | null; lease_until: number; started_at: number; approval: string | null }
 
 type Outcome = {
   status: Extract<ExecutionStatus, "sent" | "pending" | "failed">
@@ -61,7 +61,7 @@ WHERE id = (
       WHERE b.${ACTIVE} AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)
     ${overHourlyLimit > 0 ? `AND (e.started_at IS NOT NULL OR e.hook_id NOT IN (${Array(overHourlyLimit).fill("?").join(", ")}))` : ""}
   ORDER BY e.due_at, e.event_id LIMIT 1)
-RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at`
+RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at, approval`
 
 const CLAIMED_TRACK = `,
   (SELECT json_extract(v.definition, '$.action.track') FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS track`
@@ -193,10 +193,15 @@ const failed = (errorCode: ErrorCode, error: string | null, response: { status: 
   refund: 0,
 })
 
+// 承認が要るかを決める所が増えても、送る所はここ1つなので、最後にもう一度見る（docs/design/phase-3-executions.md の6.2）
+const lacksApproval = (request: PreparedRequest, claimed: Claimed, deps: HookDeps) =>
+  Object.hasOwn(deps.targets, request.target) && deps.targets[request.target].approval === true && claimed.approval !== "approved"
+
 async function attempt(claimed: Claimed, deps: HookDeps, mask: (text: string) => string): Promise<Outcome> {
   if (claimed.request === null) return failed("template", claimed.error)
   const request = parseRequest(claimed.request)
   if (request === null) return failed("config", "request を読めない")
+  if (lacksApproval(request, claimed, deps)) return failed("approval_required", `宛先 ${request.target} は人の承認が要るが、この実行は承認されていない`)
   const delivery = await deliver(request, claimed.id, deps)
   if (delivery.kind === "config") return failed("config", mask(delivery.error))
   const now = deps.now()
@@ -230,7 +235,8 @@ const runParams = ({ runId, runState, result }: AcceptedRun, now: number) => [ru
 
 function resultStatements(claimed: Claimed, outcome: Outcome, run: AcceptedRun | null, now: number): { statements: Statement[]; stoppedEventAt: number | null } {
   const attempts = claimed.attempts - outcome.refund
-  const isFailed = outcome.status === "failed" ? 1 : 0
+  // 宛先を承認必須にした設定を出し直しただけで Hook を止めない（docs/design/phase-3-executions.md の6.2）
+  const countsAsFailure = outcome.status === "failed" && outcome.errorCode !== "approval_required" ? 1 : 0
   const statements: Statement[] = [
     {
       sql: run === null ? WRITE_RESULT : WRITE_ACCEPTED_RUN,
@@ -250,11 +256,11 @@ function resultStatements(claimed: Claimed, outcome: Outcome, run: AcceptedRun |
         ...(run === null ? [] : runParams(run, now)),
       ],
     },
-    { sql: AFTER_RESULT, params: [outcome.status, isFailed, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts] },
+    { sql: AFTER_RESULT, params: [outcome.status, countsAsFailure, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts] },
   ]
   // 取り消しの文は Hook が有効でもその Hook の動いている行を全部たどるので、失敗のときだけ入れる（15.6）
-  const stoppedEventAt = isFailed ? statements.length : null
-  if (isFailed) statements.push(...stopStatements(claimed.hook_id, now, { executionId: claimed.id, errorCode: outcome.errorCode ?? "rejected" }, "hook_stopped"))
+  const stoppedEventAt = countsAsFailure ? statements.length : null
+  if (countsAsFailure) statements.push(...stopStatements(claimed.hook_id, now, { executionId: claimed.id, errorCode: outcome.errorCode ?? "rejected" }, "hook_stopped"))
   if (outcome.pausedUntil !== null) statements.push({ sql: SHIFT_PAUSED, params: [outcome.pausedUntil, now, claimed.hook_id, claimed.id, attempts] })
   return { statements, stoppedEventAt }
 }

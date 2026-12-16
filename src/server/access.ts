@@ -31,6 +31,8 @@ type Rule = { path: string; read?: Role[]; write?: Role[]; post?: Role[] }
 const TOKEN_RULES: Rule[] = [
   { path: "/api/hooks/*", read: ["api", "hook"], write: ["hook"] },
   { path: "/api/executions/*", read: ["api", "hook"], write: ["hook"] },
+  // write を書かないので、どのトークンも介入に答えられない（docs/design/phase-3-executions.md の6.2）
+  { path: "/api/interventions/*", read: ["api", "hook"] },
   { path: "/api/events", post: ["event"] },
 ]
 

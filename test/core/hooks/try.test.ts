@@ -57,6 +57,7 @@ describe("tryHook", () => {
         evaluation: { matched: true, groups: [{ matched: true, conditions: [{ condition: definition.conditions[0] as never, matched: true }] }] },
         request: { target: "notify", method: "POST", path: "/messages", headers: { authorization: "Bearer {{secret.token}}" }, body: `h_1:${id} a`, acceptStatus: [] },
         error: null,
+        needsApproval: false,
       },
     ])
     expect(JSON.stringify(result)).not.toContain("S3CRET")

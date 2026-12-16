@@ -255,7 +255,6 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     for (const key of ["approval", "review"]) if (p[key] !== undefined && typeof p[key] !== "boolean") fail(under(at, key), "true か false にする")
     if (p.review === true && !tracked) fail(under(at, "review"), "action.track の無い定義には書けない")
     if (p.cooldownMinutes !== undefined) integer(p.cooldownMinutes, under(at, "cooldownMinutes"), 1, COOLDOWN_MAX_MINUTES)
-    for (const key of ["approval", "review", "cooldownMinutes"]) if (p[key] !== undefined) fail(under(at, key), "まだ使えない: #62")
   }
 
   const text = JSON.stringify(input) ?? "null"

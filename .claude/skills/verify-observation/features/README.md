@@ -10,5 +10,5 @@
 | issue と PR の繋がり（links、/api/links、埋め戻し） | [links-api.md](links-api.md) | local.sh、minimal-local.sh（埋め戻しは手で） |
 | 全 repo の issue（/api/items、item_meta、transferred、埋め戻し） | [items-api.md](items-api.md) | local.sh（埋め戻しは手で） |
 | yonabe ラベルで Yonabe に PR を頼む（条件、やり直し、yonabe_requests、/item の表、PR を結ぶ） | [yonabe.md](yonabe.md) | yonabe-local.sh、minimal-local.sh（設定が無いとき） |
-| Event をきっかけに要求を送る（Hook、`/api/hooks`、`/api/executions`、`POST /api/events`、watch） | [hooks.md](hooks.md) | hooks-local.sh（サービストークンの権限は手で） |
+| Event をきっかけに要求を送る（Hook、承認、クールダウン、`/api/hooks`、`/api/executions`、`/api/interventions`、`POST /api/events`、watch） | [hooks.md](hooks.md) | hooks-local.sh（サービストークンの権限は手で） |
 | 前の版と新しい版の比べ（webhook の応答、画面、API、既存の6表） | [SKILL.md の replay-compare.sh](../SKILL.md#replay-comparesh) | replay-compare.sh |

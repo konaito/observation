@@ -315,6 +315,7 @@ describe("readExecutions", () => {
     expect(first).toEqual({
       id: "2", hookId: "h_1", hookVersion: 1, eventId: 1, depth: 2, status: "failed", attempts: 3, maxAttempts: 3, dueAt: NOW, expiresAt: NOW + DAY,
       responseStatus: 500, errorCode: "transient", error: "理由", createdAt: NOW + 1, updatedAt: NOW + 1, startedAt: null, finishedAt: null,
+      approval: null, runId: null, runState: null, runUrl: null, artifactUrls: [], runError: null, checkError: null, nextCheckAt: null, runFinishedAt: null,
     })
     expect(await readExecution(exec, "2")).toEqual({ ...first, request: '{"path":"/x"}', responseExcerpt: "だめ" })
     expect(await readExecution(exec, "9")).toBe(null)
@@ -398,7 +399,7 @@ describe("retryExecution", () => {
     const { db, exec } = migratedExecutor()
     const { id } = await created(exec, { enabled: true })
     addExecution(db, "a", { hook: id, status, started: NOW - DAY, lease: 3 })
-    expect(await retryExecution(exec, "a", NOW + 1)).toMatchObject({
+    expect(await retryExecution(exec, "a", NOW + 1, {})).toMatchObject({
       ok: true,
       execution: {
         id: "a", request: '{"path":"/x"}', status: "pending", attempts: 0, dueAt: NOW + 1, expiresAt: NOW + 1 + DAY, startedAt: null, finishedAt: null,
@@ -413,7 +414,7 @@ describe("retryExecution", () => {
     const { id } = await created(exec, { enabled: true })
     db.exec(`UPDATE hooks SET paused_until = ${NOW + 5}`)
     addExecution(db, "a", { hook: id, status: "failed" })
-    expect(await retryExecution(exec, "a", NOW)).toMatchObject({ ok: true, execution: { dueAt: NOW + 5 } })
+    expect(await retryExecution(exec, "a", NOW, {})).toMatchObject({ ok: true, execution: { dueAt: NOW + 5 } })
   })
 
   test("前の仕事の値を消し、作った版の定義に track があるときだけ、次に読む時刻を入れ直す", async () => {
@@ -423,7 +424,7 @@ describe("retryExecution", () => {
     const { id: plain } = await created(exec, { enabled: true })
     for (const [execution, hook] of [["a", tracked], ["b", plain]]) addExecution(db, execution, { hook, status: "failed" })
     db.exec("UPDATE executions SET run_id = 'r1', run_state = 'unknown', run_finished_at = 1, result = '{}', check_at = 7")
-    for (const execution of ["a", "b"]) expect(await retryExecution(exec, execution, NOW + 1)).toMatchObject({ ok: true })
+    for (const execution of ["a", "b"]) expect(await retryExecution(exec, execution, NOW + 1, {})).toMatchObject({ ok: true })
     const cleared = { run_id: null, run_state: null, run_finished_at: null, result: null }
     expect(db.query("SELECT id, check_at, run_id, run_state, run_finished_at, result FROM executions ORDER BY id").all()).toEqual([
       { id: "a", check_at: NOW + 1, ...cleared },
@@ -441,7 +442,7 @@ describe("retryExecution", () => {
     addExecution(db, "deleted", { hook: "h_none", status: "cancelled" })
     const before = db.query("SELECT * FROM executions").all()
     const refusal = async (execution: string) => {
-      const result = await retryExecution(exec, execution, NOW)
+      const result = await retryExecution(exec, execution, NOW, {})
       return result.ok ? null : [result.status, result.error]
     }
     for (const status of ["waiting", "pending", "sending", "sent", "skipped"]) expect(await refusal(status)).toEqual([409, `${status} の実行は送り直せない。送り直せるのは failed、cancelled、expired`])
@@ -478,7 +479,7 @@ describe.each([
       times[name] = performance.now() - from
     }
     await timed("run", () => runHook(seen, depsAt(NOW), hook.id, 5))
-    await timed("retry", () => retryExecution(seen, "mine", NOW))
+    await timed("retry", () => retryExecution(seen, "mine", NOW, {}))
     for (const filter of [{}, { status: "failed" as const }, { hookId: busy.id }, { hookId: busy.id, status: "failed" as const }]) await timed(`list ${Object.keys(filter)}`, () => readExecutions(seen, { limit: 50, ...filter }))
     await timed("stop", () => updated(seen, hook.id, { version: 1, enabled: false }))
     await timed("start", () => updated(seen, hook.id, { version: 1, enabled: true, definition: daily() }))
