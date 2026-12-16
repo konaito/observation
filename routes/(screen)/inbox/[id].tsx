@@ -59,7 +59,7 @@ const Effect: FC<{ item: InboxItem; now: number }> = ({ item, now }) => {
             </p>
           )}
           <p class="note">
-            承認は取り消せない。送る前に止めるには、<a href={pathTo.hook(hook.id)}>Hookの画面</a>でHookを止める。止めると、待っている実行は取り消される
+            承認は取り消せない。送る前に止めるには、<a href={pathTo.hook(hook.id)}>Hookの画面</a>でHookを止める
           </p>
         </>
       )}
@@ -88,7 +88,7 @@ const Effect: FC<{ item: InboxItem; now: number }> = ({ item, now }) => {
         </>
       )}
       <p class="note" data-testid="after-answer">
-        答えると自分の番の一覧へ移り、結果が上に出る。押した後にこの画面がまた開いたら、答えは記録されていない
+        押した後にこの画面がまた開いたら、答えは記録されていない
       </p>
     </section>
   )
