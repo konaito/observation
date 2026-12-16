@@ -12,3 +12,4 @@
 | yonabe ラベルで Yonabe に PR を頼む（条件、やり直し、yonabe_requests、/item の表、PR を結ぶ） | [yonabe.md](yonabe.md) | yonabe-local.sh、minimal-local.sh（設定が無いとき） |
 | Event をきっかけに要求を送る（Hook、承認、クールダウン、`/api/hooks`、`/api/executions`、`/api/interventions`、`POST /api/events`、watch） | [hooks.md](hooks.md) | hooks-local.sh（サービストークンの権限は手で） |
 | 前の版と新しい版の比べ（webhook の応答、画面、API、既存の6表） | [SKILL.md の replay-compare.sh](../SKILL.md#replay-comparesh) | replay-compare.sh |
+| GitHub 以外の外部サービスの観測（Gmail、Calendar、議事録、freee、Slack、`/webhook/<id>`、`/api/sources`） | [sources.md](sources.md) | sources-local.sh（本物のサービスと Access の Bypass は手で） |
