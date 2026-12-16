@@ -622,7 +622,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
 | `links.ignoredPrefixes` | なし | 直後の`#12`を数えない語。例は、ほかの課題管理の名前です |
-| `sources` | なし | まだ作っている途中の、GitHub以外の外部サービスを観測するためのキー。今は形を検査するだけで、書いても何も読みません。形は[設計](docs/design/phase-4-sources.md)の3.2と7章にあります |
+| `sources` | なし | まだ作っている途中の、GitHub以外の外部サービスを観測するためのキー。今は形を検査するだけで、書いても何も読みません。形は[設計](docs/design/phase-4-sources.md)の3.2と7章にあります。`retentionDays`（保持期間）は、Hookの`delayMinutes`より長くしてください。短いと、待っている間にイベントが消え、要求は送られずに`expired`になります |
 
 GitHubでリポジトリの名前を変えると、イベントは新しい名前で届き、前の行とつながらなくなります。`repoAliases`に足すと、同じリポジトリとして扱います。住所とAPIでは、どちらの名前も使えます。
 

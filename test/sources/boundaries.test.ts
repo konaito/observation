@@ -59,7 +59,7 @@ test("Event を書く今の source に、決まりの漏れが無い。漏れた
   const polled = pollers({ WATCHES: env.WATCHES }, deps).map((p) => p.adapter.id)
 
   expect(pushed).toEqual(["manual", "ci"])
-  expect(writtenInSql).toEqual(["hook"])
+  expect(writtenInSql.sort()).toEqual(["hook", "source"])
   expect(polled.length).toBeGreaterThan(0)
   const sources = [...Object.keys(readers), SCHEDULE_SOURCE, ...writtenInSql, ...polled, ...pushed]
   expect(sources.filter((source) => !Object.hasOwn(made, source))).toEqual([])

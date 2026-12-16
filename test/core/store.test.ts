@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { assertD1Limits, D1_MAX_PARAMS, D1_MAX_SQL_BYTES, executionExists, planRecord, READ_LIMIT_MAX, readEvents, readRelations, readResource, record, RELATIONS_PER_INSERT } from "../../src/core/store"
+import { assertD1Limits, D1_MAX_PARAMS, D1_MAX_SQL_BYTES, executionExists, lastReceived, lastReceivedStatements, planRecord, READ_LIMIT_MAX, readEvents, readRelations, readResource, readResources, record, RELATIONS_PER_INSERT } from "../../src/core/store"
 import type { EventDraft, Executor, Observation, RelationSet, ResourceDraft, Statement } from "../../src/core/types"
 import { TEST_ORIGIN, testAdapter } from "../fixtures/test-adapter"
 import { migratedExecutor } from "../helpers/sqlite"
@@ -370,5 +370,54 @@ describe("causedBy", () => {
     expect(await executionExists(exec, "")).toBe(false)
     const plan = db.query("EXPLAIN QUERY PLAN SELECT 1 AS found FROM executions WHERE id = ?").all("x") as { detail: string }[]
     expect(plan.map((r) => r.detail)).toEqual(["SEARCH executions USING COVERING INDEX sqlite_autoindex_executions_1 (id=?)"])
+  })
+})
+
+describe("readResources", () => {
+  test("source と external_id で引き、external_id を鍵に返す。無い行と、ほかの source の同じ external_id は入らない", async () => {
+    const { exec } = migratedExecutor()
+    await exec.batch(planRecord({ id: "a" }, { events: [], resources: [resource({ externalId: "1" }), resource({ externalId: "x:y.z", title: "2" })] }, 5_000))
+    await exec.batch(planRecord({ id: "b" }, { events: [], resources: [resource({ externalId: "3" })] }, 5_000))
+    const found = await readResources(exec, "a", ["1", "x:y.z", "3", "constructor"])
+    expect([...found.keys()].sort()).toEqual(["1", "x:y.z"])
+    expect(found.get("1")).toEqual((await readResource(exec, "a:1"))!)
+    expect(found.get("x:y.z")?.title).toBe("2")
+  })
+
+  test("1回の batch の1文で引き、主キーだけで探す。100件まで渡せ、101件は D1 を呼ぶ前に投げる。空なら呼ばない", async () => {
+    const { db, exec } = migratedExecutor()
+    const seen: Statement[][] = []
+    const counted: Executor = { batch: (statements) => (seen.push(statements), exec.batch(statements)) }
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => String(i))
+    expect(await readResources(counted, "a", [])).toEqual(new Map())
+    expect(readResources(counted, "a", ids(101))).rejects.toThrow("100 件まで")
+    expect(seen).toEqual([])
+    await readResources(counted, "a", ids(100))
+    expect(seen.map((statements) => statements.length)).toEqual([1])
+    expect(() => assertD1Limits(seen[0][0])).not.toThrow()
+    const plan = db.query(`EXPLAIN QUERY PLAN ${seen[0][0].sql}`).all(...seen[0][0].params) as { detail: string }[]
+    expect(plan.map((r) => r.detail)).toEqual(["SEARCH resources USING INDEX sqlite_autoindex_resources_1 (id=?)"])
+  })
+})
+
+describe("lastReceived", () => {
+  test("source ごとに最後に受けた時刻を返し、1件も受けていない source は null", async () => {
+    const { exec } = migratedExecutor()
+    for (const [source, key, at] of [["a", "1", 3_000], ["a", "2", 9_000], ["a", "3", 6_000], ["b", "1", 4_000]] as const) await exec.batch(planRecord({ id: source }, { events: [event({ dedupKey: key, occurredAt: 99_000 })], resources: [] }, at))
+    const sources = ["b", "none", "a"]
+    const found = lastReceived(sources, await exec.batch(lastReceivedStatements(sources)))
+    expect([...found]).toEqual([
+      ["b", "1970-01-01T00:00:04.000Z"],
+      ["none", null],
+      ["a", "1970-01-01T00:00:09.000Z"],
+    ])
+    expect(() => lastReceived(sources, [])).toThrow("source が 3 個なのに、結果が 0 個ある")
+  })
+
+  test("索引の端の1行だけを引き、並べ替えも全部の読み取りもしない", async () => {
+    const { db } = migratedExecutor()
+    const [s] = lastReceivedStatements(["a"])
+    const plan = db.query(`EXPLAIN QUERY PLAN ${s.sql}`).all(...s.params) as { detail: string }[]
+    expect(plan.map((r) => r.detail)).toEqual(["SEARCH observation_events USING COVERING INDEX observation_events_source_received_idx (source=?)"])
   })
 })

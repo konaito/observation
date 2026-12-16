@@ -87,7 +87,7 @@ function failing(binding: D1Database, matches: (statements: Statement[]) => bool
 const STAGES: [name: string, sql: string][] = [
   ["catch-up", "FROM jobs WHERE name = ?"],
   ["schedule", "h.next_run_at <= ?"],
-  ["poll", "json_each(?) WHERE true ON CONFLICT(name) DO NOTHING"],
+  ["poll", "FROM jobs WHERE name IN (SELECT value FROM json_each(?))"],
   ["dispatch", "SELECT max(id) AS m FROM observation_events"],
   ["waiting", "e.status = 'waiting' AND e.due_at <= ?"],
   ["send", "RETURNING id, hook_id"],
@@ -113,7 +113,7 @@ test("有効な Hook が無ければ、動いた印を書いて Polling だけ�
   await tick(env(), clock.now)
   expect([batches.length, tickJob(db), sent.length]).toEqual([1, { updated_at: clock.now, last_error: null }, 0])
   await tick(env({ WATCHES: watchesOf(1) }), clock.now + 1)
-  expect([batches.length, tickJob(db)?.updated_at, sent.map((s) => s.url)]).toEqual([4, clock.now + 1, ["https://notify.example.com/w0.json"]])
+  expect([batches.length, tickJob(db)?.updated_at, sent.map((s) => s.url)]).toEqual([5, clock.now + 1, ["https://notify.example.com/w0.json"]])
   expect(db.query("SELECT name FROM jobs ORDER BY name").all()).toEqual([{ name: "poll:watch:w0" }, { name: "tick" }])
 })
 
@@ -196,7 +196,7 @@ describe("段の失敗", () => {
 })
 
 // 設計8.2の表の、どの段も最も多く読み書きする1回の tick
-test("1回の tick の batch は、全部の段が上限まで動き、失敗も書くときに47回で、50回に収まる", async () => {
+test("1回の tick の batch は、全部の段が上限まで動き、失敗も書くときに46回で、Phase 3 の2回を足しても48回に収まる", async () => {
   const { db, env, clock, binding, sent } = world((url) => (url.includes("/w") ? new Response(`{"n":${Math.random()}}`) : new Response("ok")))
   const start = clock.now
   const needsAll = { conditions: [{ path: "event.payload.issue.number", op: "exists" }, { path: "resource.state", op: "exists" }, { path: "resource.detail.labels", op: "contains", value: "bug" }] satisfies HookDefinition["conditions"] }
@@ -206,7 +206,7 @@ test("1回の tick の batch は、全部の段が上限まで動き、失敗も
   await addHook(db, start, definitionOf({ trigger: { schedule: { cron: "*/5 * * * *", timezone: "UTC" } } }))
   const over = await addHook(db, start, definitionOf({ name: "上限", trigger: { event: "none" }, policy: { maxPerHour: 1 } }))
   const crashed = await addHook(db, start, definitionOf({ name: "落ちた", trigger: { event: "none" } }))
-  await tick(env({ WATCHES: watchesOf(2) }), start)
+  await tick(env({ WATCHES: watchesOf(3) }), start)
 
   const addExecution = (id: string, hook: string, event: number, status: string, due: number, lease: number | null, started: number | null) =>
     db
@@ -238,20 +238,20 @@ test("1回の tick の batch は、全部の段が上限まで動き、失敗も
 
   let results = 0
   const ran: Statement[][] = []
-  // Polling の結果と、10件目の送信の結果を書く batch が通らないとき
+  // Polling の結果と、最後の送信の結果を書く batch が通らないとき
   const DB = failing(
     binding,
     (statements) => {
       ran.push(statements)
-      return hasSql("UPDATE jobs SET position = ?")(statements) || (hasSql("response_excerpt = ?3")(statements) && ++results === 10)
+      return hasSql("UPDATE jobs SET position = ?")(statements) || (hasSql("response_excerpt = ?3")(statements) && ++results === 8)
     },
     () => new Error("落ちた"),
   )
-  await tick(env({ DB, WATCHES: watchesOf(2) }), clock.now)
+  await tick(env({ DB, WATCHES: watchesOf(3) }), clock.now)
 
-  expect(sent.filter((s) => s.url.endsWith("/m")).length).toBe(10)
+  expect(sent.filter((s) => s.url.endsWith("/m")).length).toBe(8)
   const starts = [...STAGES.map(([name, sql]) => [name, ran.findIndex(hasSql(sql))] as const), ["失敗", ran.findIndex(hasSql("last_error = excluded.last_error"))] as const]
   const counts = starts.map(([name, at], i) => [name, (starts[i + 1]?.[1] ?? ran.length) - at])
-  expect(Object.fromEntries([["印", starts[0][1]], ...counts])).toEqual({ 印: 1, "catch-up": 2, schedule: 2, poll: 5, dispatch: 9, waiting: 5, send: 22, 失敗: 1 })
-  expect(ran.length).toBe(47)
+  expect(Object.fromEntries([["印", starts[0][1]], ...counts])).toEqual({ 印: 1, "catch-up": 2, schedule: 2, poll: 8, dispatch: 9, waiting: 5, send: 18, 失敗: 1 })
+  expect(ran.length).toBe(46)
 })

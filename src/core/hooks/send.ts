@@ -7,7 +7,7 @@ const SECOND = 1000
 const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 
-export const SENDS_PER_TICK = 10
+export const SENDS_PER_TICK = 8
 export const PARALLEL_SENDS = 3
 export const START_WITHIN_MS = 40 * SECOND
 export const LEASE_MS = 30 * SECOND

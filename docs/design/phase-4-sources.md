@@ -205,7 +205,7 @@ Phase 2の9.3の`Poller`に、省ける欄を足す。Phase 2のwatchは書き�
 export type PollContext = {
   // Pollerが自分の表を読み書きする。Coreが batch の回数を数え、cost.queries を超えたら投げる
   exec: Executor
-  // 外への要求。Coreが回数を数え、cost.requests を超えたら投げる
+  // 外への要求。Coreが回数を数え、cost.requests を超えたら投げる。転送は追わず、応答の本文を読み終えるまで10秒で切る
   fetch: (input: string, init?: RequestInit) => Promise<Response>
   // この Poller の adapter.id の Resource を、external_id で最大100件引く。1回の batch で、cost.queries に数える
   previous(externalIds: string[]): Promise<Map<string, StoredResource>>
@@ -223,7 +223,7 @@ export type Poller = {
   name: string
   everyMinutes: number
   adapter: AdapterIdentity
-  // 1回の poll で使う上限。Core 自身の取り合いと書き込みの2回は含まない。省くと { queries: 0, requests: 1 }
+  // 1回の poll で使う上限。Core が結果を書く分は含まない。省くと { queries: 0, requests: 1 }
   cost?: { queries: number; requests: number }
   // 認証の値と設定から作る指紋。止まった後に変われば戻す（4.2）
   fingerprint?: string
@@ -232,7 +232,9 @@ export type Poller = {
 ```
 
 - Pollerは`fetch`を直接呼ばず、`ctx.fetch`を使う。Phase 4で足す`src/sources/<kind>/`の中に、`fetch(`をそのまま呼ぶ行が無いことを、テストで見る
-- `ctx.previous`は、`resources`を主キーで引く。100件を超えて渡したら投げる。束縛は100個までのためである
+- `ctx.fetch`は、`redirect: "manual"`と、10秒の`AbortSignal.timeout`を既定にする。転送を追うと、1回と数えた要求が何回にもなり、`authorization`が転送先へも届く。時間切れが無いと、1つのサービスが返事をしないだけで、後の段のHookの送信が止まる。`init`に書けば、そちらを使う
+- `runPollers`は、`ctx.fetch`が呼ぶ関数を省ける第4引数で受け取る。省くと実行環境の`fetch`を使う
+- `ctx.previous`は、`resources`を主キーで引く。100件を超えて渡したら投げる。束縛は100個までのためである。空の一覧を渡したら、D1を呼ばずに空を返し、`cost.queries`にも数えない
 - Pollerは`position`に秘密の値を入れない。`position`はPhase 2の4.6の`GET /api/hooks`が返すためである
 
 ### 4.2 runPollersの動き
@@ -241,19 +243,22 @@ Phase 2の9.3の動きに、次を足す。
 
 | 結果 | `jobs`に書くもの | 次に動く時刻 |
 | --- | --- | --- |
-| 成功 | `position`、`failures`を0、`last_error`をnull、`last_success_at` | 今と`everyMinutes`を足した時刻。`more`がtrueなら次のtick |
+| 成功 | `position`、`failures`を0、`last_error`をnull、`last_success_at` | 今と`everyMinutes`を足した時刻。`more`がtrueなら今にし、次のtickで動く |
 | `PollError`の`limited` | `last_error` | `retryAt`。5分より前なら5分後、7日より後なら7日後にする。`failures`は増やさない |
-| `PollError`の`auth`か`config` | `stopped_reason`、`stopped_at`、`stopped_fingerprint`、`last_error`。同じ`batch`で`source.stopped`のEventを書く（4.3） | 止める。`next_at`をnullにする |
+| `PollError`の`auth`か`config` | `stopped_reason`、`stopped_at`、`stopped_fingerprint`、`last_error`。`failures`は増やさない。同じ`batch`で`source.stopped`のEventを書く（4.3） | 止める。`next_at`をnullにする |
 | ほかの例外 | `failures`に1を足し、`last_error` | Phase 2の9.3のとおり、間隔を2倍ずつ1日まで伸ばす |
 
 - 止まったPollerは、`fingerprint`が`stopped_fingerprint`と違えば、次のtickで戻す。`stopped_*`を消し、`next_at`を今にする。認証の値を入れ直すか、設定を直して出し直せば、それだけで戻る。戻すAPIは作らない
-- `fingerprint`は、Sourceの設定と認証の値を並べた配列のJSONの、SHA-256の先頭16文字である。作る関数は`src/sources/credentials.ts`の`fingerprint`で、`registry.ts`がPollerに付ける。指紋から元の値は戻せない
+- `fingerprint`は、Sourceの設定と認証の値を並べた配列のJSONの、SHA-256の先頭16文字である。作る関数は`src/sources/credentials.ts`の`fingerprint`で、`registry.ts`がPollerに付ける。指紋から元の値は戻せない。`fingerprint`の無いPollerは、止まると自分では戻らない
 - `last_error`は200文字で切る。Adapterは、応答の本文とトークンを`last_error`に入れない。`GET /api/sources`が返すためである
+- `last_error`に文を残すのは、`PollError`と`Error`だけである。`JSON.parse`の`SyntaxError`のように実行環境が作る例外の文は、読めなかった応答の一部を含むので、名前だけを残す
 - 1回のtickでPollerに使える量は、D1の問い合わせ8回と外への要求30までにする（12章）
 - 始めに、登録したPollerの`jobs`の行を、主キーの1つの文でまとめて読む（1回）。期限と、止まった行の`stopped_fingerprint`は、この読みで見る
-- 期限の来たPollerを`next_at`の順に見て、残りの量に`2 + cost.queries`と`cost.requests`が収まるものだけを動かす。2は取り合いと結果の書き込みである。収まらないものは次のtickに回す
+- 期限の来たPollerを`next_at`の古い順に見て、残りの量に`2 + cost.queries`と`cost.requests`が収まるものだけを動かす。2は、結果の書き込みと、それが通らなかったときに理由を書く1回である。収まらないものは飛ばし、次のtickに回す
+- 動かすPollerの取り合いは、全部の文を1つの`batch`で流す（1回）。読んだ後に別のtickが取った行は0行になり、そのPollerは動かさない
+- 飛ばしたPollerの行は変わらないので、次のtickでは`next_at`の古い順で先に見る。`next_at`が同じなら`updated_at`の古い順に見る。先頭のPollerは必ず枠に収まるので、同じPollerが後回しになり続けることは無い
 - 止まったPollerを戻すときは、取り合いの文で`stopped_*`を消す。問い合わせは増えない
-- 1つのPollerの`1 + 2 + cost.queries`か`cost.requests`が、1回のtickの量を超えるなら、登録の時点で投げる。テストで見る
+- 1つのPollerの`2 + 2 + cost.queries`か`cost.requests`が、1回のtickの量を超えるなら、D1を呼ぶ前に投げる。`cost.queries`は4までになる。テストで見る
 
 ### 4.3 Sourceが止まったことのEvent
 
@@ -707,7 +712,8 @@ AIの判定（Phase 5で作る。ここでは決まりだけを決める）。
 
 - `retentionDays`で決める。既定は90日、1〜3650日である
 - 消すのは、`sources`にあるSourceの行だけである。`github`と、Phase 2からあるsource（`schedule`、`watch`、`manual`、`hook`、`POST /api/events`の各source）の行は、今までどおり消さない
-- 90日にするのは、四半期ごとの振り返りと、Phase 5の横断の分析に3か月分あれば足りると見たためである。Hookの送信は24時間で切れる（Phase 2の5.5）ので、保持期間がそれより長ければHookは困らない
+- 90日にするのは、四半期ごとの振り返りと、Phase 5の横断の分析に3か月分あれば足りると見たためである
+- Hookの送信は、`delayMinutes`で待った後の24時間で切れる（Phase 2の5.5）。`delayMinutes`は30日まで書けるので、`retentionDays`がそれより短いと、待っている間にEventが消え、送られずに`expired`になる。既定の90日なら起きない。設定の検査はHookを読めないので止めず、READMEに書く
 
 ### 9.3 消し方
 
@@ -730,7 +736,7 @@ DELETE FROM resources WHERE id IN (
 
 - `resources`に`(source, observed_at)`の索引を足す。`observation_events`の`(source, received_at)`は4.4で足す
 - 1つのsourceで、Eventを200件、Resourceを100件まで消す。消した数が上限に届いたら、次のtickでまた動く。上限の無いループは作らない
-- 消す処理は、Eventを返さないPoller（name `retention`、`everyMinutes` 60）として登録する。`cost.queries`は消す`batch`の1回で、取り合いと結果の書き込みを足して3回になる（12章）。消した数が上限に届いたら`more`をtrueにする
+- 消す処理は、Eventを返さないPoller（name `retention`、`everyMinutes` 60）として登録する。`src/core/retention.ts`の`retentionPoller(rules)`が作る。`cost.queries`は消す`batch`の1回である（12章）。消した数が上限に届いたら`more`をtrueにする
 - Resourceは、最後に観測した時刻（`observed_at`）が期間より古いものを消す。動き続けているSlackのスレッドやCalendarの予定は、観測のたびに`observed_at`が新しくなるので残る
 - 関連は、消したResourceが`from_id`のものだけを消す。ほかのSourceが、消したResourceを指す関連は残す。それはほかのSourceの言い分で、そのSourceの保持期間で消える
 - `executions`は消さない（Phase 2の18.2）。`event_id`が消えたEventを指すことになるが、`retry`は`executions.request`を送るので動く
@@ -821,20 +827,20 @@ Phase 2の8.2の表を次のように変える。ほかの段は変えない。
 
 | 段 | Phase 2の問い合わせ | 変えた後 | 変える所 |
 | --- | --- | --- | --- |
-| Pollingと保持期間 | 5 | 8 | 4.2の量。`jobs`を読む1回に、Pollerごとの`2 + cost.queries`を足し、8回までにする |
+| Pollingと保持期間 | 5 | 8 | 4.2の量。`jobs`を読む1回と取り合いの1回に、Pollerごとの`2 + cost.queries`を足し、8回までにする |
 | 送信 | 20（10件） | 16（8件） | `SENDS_PER_TICK`を10から8に減らす |
 | Phase 3の結果の読み取り | | 2 | Phase 3で足す |
 | 1回のtickの合計 | 47 | 48 | |
 
 無料プランの50に収まる。Pollingだけを8にすると50になり、Phase 3の分が入らない。そのため15章のBが送信を減らす。送信の上限は1時間300件で、1分に5件である。8件でも足りる。
 
-Phase 2の5には、結果を書けなかったときに理由を書く1回が、Pollerごとに入っている。4.2の`2 + cost.queries`には入っていない。この1回を8回に含めるかは、Bが4.2の動きを作るときに決める。
+8回には、結果を書けなかったときに理由を書く1回が、Pollerごとに入っている。取り合いをPollerごとに分けず1つの`batch`にまとめて、その分を空けた（#48）。Phase 3の2回を除いた46回を、`test/tick.test.ts`が、全部の段が上限まで動き、Pollingの結果と送信の結果が書けないときに数えている。
 
-実装でこの数を超えないことを、15章のGのテストで見る。
+全部のSourceの期限が来たときにこの数を超えないことを、15章のGのテストで見る。
 
 Pollerごとの量。
 
-| Poller | D1（`cost.queries`） | 取り合いと書き込みを足した数 | 外への要求（`cost.requests`） |
+| Poller | D1（`cost.queries`） | 結果と理由の書き込みを足した数 | 外への要求（`cost.requests`） |
 | --- | --- | --- | --- |
 | Gmail | 1（`ctx.previous`） | 3 | 15（トークン1、`history.list`4まで、`messages.get`10まで） |
 | Calendar | 1（`ctx.previous`） | 3 | 11（トークン1、カレンダー5つまでの2回ずつ） |
@@ -843,7 +849,7 @@ Pollerごとの量。
 | 保持期間 | 1（消す`batch`） | 3 | 0 |
 | Phase 2のwatch | 0 | 2 | 1 |
 
-- `jobs`を読む1回を足すと、同じtickに入るのは、GmailとCalendar（7回）か、Gmailと議事録とwatch（8回）のような組である。freeeは1つで7回なので、ほかと同じtickには入らない
+- `jobs`を読む1回と取り合いの1回を足すと、同じtickに入るのは、GmailとCalendar（8回）か、Gmailと議事録（7回）、議事録とwatch2つ（8回）のような組である。freeeは1つで8回なので、ほかと同じtickには入らない
 - 外への要求は、送信の8と、Pollingの30で、38になる。無料プランの50に収まる。Phase 3で足す分は入れていない
 - 期限の来たPollerが量を超えて溜まっても、次のtickに回るだけである。1日のtickは1,440回で、1回に2つ動けば2,880回になる。5つのSourceの1日のpoll（Gmail 288、Calendar 288、議事録144、freee 96、保持期間24）の合計は840回である
 - 無料プランのCPU時間（1回10ミリ秒）に収まるかは、確かめていない。`messages.get`の10件と、Calendarの200件までのJSONを読むためである（17章）
