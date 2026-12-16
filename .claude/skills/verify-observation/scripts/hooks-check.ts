@@ -91,7 +91,9 @@ check("limited", "戻した後の Event はすぐ送り、止めたときに待�
 
 const step = (calls: number, status: string, attempts: number, code: string | null = "transient") => [calls, status, code, attempts]
 check("failing", "502 は、時刻が来るまで送り直さず、3回で failed になる", (f) => f.steps.map((s: F) => [s.calls, s.status, s.code, s.attempts]), [step(1, "pending", 1), step(0, "pending", 1), step(1, "pending", 2), step(0, "pending", 2), step(1, "failed", 3), step(0, "failed", 3)])
-check("failing", "やり直しの間隔は1分と5分", (f) => [f.steps[0].waits, f.steps[2].waits], [MINUTE, 5 * MINUTE])
+// 送る時刻は応答を受けた時刻から数え、updated_at は結果を書く時刻なので、間が少し短く出ることがある
+const waited = (value: number, delay: number) => between(value, delay - 1_000, delay)
+check("failing", "やり直しの間隔は1分と5分", (f) => [waited(f.steps[0].waits, MINUTE), waited(f.steps[2].waits, 5 * MINUTE)], [true, true])
 check("failing", "3回とも同じ鍵で送る", (f) => f.keys, 1)
 check("failing", "3回やり直した実行は、失敗1件に数える", (f) => f.hook, { enabled: 1, failures: 1 })
 check("failing", "転送は追わず、1回で failed になる", (f) => f.redirect, { calls: 1, landed: 0, statuses: ["failed/rejected"] })
@@ -179,7 +181,8 @@ check("off", "targets が空なら、Hook を作れない", (f) => f.after.add.s
 check("off", "targets を戻すと、待っていた実行と、止める前に届いた Event の分を1回ずつ送る", (f) => f.again, { calls: 3, keys: 3, statuses: times(3, "sent") })
 
 const WHOLE = "全体"
-check(WHOLE, "どの tick も 200 で、動いた印が進んだ", (all) => [all.ticks.length > 0, all.ticks.filter((t: F) => t.status !== 200 || !(t.lateness >= 0)).length], [true, 0])
+// 重ねた tick は、先に始まった方が後に印を書くことがある
+check(WHOLE, "どの tick も 200 で、動いた印が進んだ", (all) => [all.ticks.length > 0, all.ticks.filter((t: F) => t.status !== 200 || !(t.lateness > -1_000)).length], [true, 0])
 check(WHOLE, "失敗した段、Core の書き込みの失敗、いまの経路の失敗がログに無い", (all) => all.end.stageErrors, [])
 check(WHOLE, "送った秘密の値が、D1 のどの表にも、API の応答にも、ログにも無い", (all) => [all.end.tables >= 10, all.end.leaks], [true, []])
 check(WHOLE, "手元の D1 のファイルが傷んでいない", (all) => all.end.integrity, "ok")
