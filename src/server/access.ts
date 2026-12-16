@@ -1,11 +1,100 @@
-// middleware/01.access.ts の判定のうち、純粋な関数（test/access.test.ts で確かめる）。
+// middleware/01.access.ts の判定のうち、純粋な関数（test/access.test.ts で確かめる）。設計は docs/design/phase-2-hooks.md の10.2。
+
+/** /api/ の route が c.get("caller") で読む。id はメールか client id で、手元で確認を飛ばしたときは null。source は POST /api/events の Event に書く値で、名乗れないトークンは null */
+export type Caller = { kind: "person" | "token"; id: string | null; source: string | null }
+
+declare module "void" {
+  interface CloudContextVariables {
+    caller: Caller
+  }
+}
+
+export type AccessLists = { ACCESS_API_CLIENT_IDS?: string; ACCESS_HOOK_CLIENT_IDS?: string; ACCESS_EVENT_CLIENTS?: string }
+
+export type AccessRequest = {
+  method: string
+  /** 届いた URL のまま。%68 のような書き方が残る */
+  pathname: string
+  /** Hono の router が route と合わせた path（c.req.path） */
+  path: string
+  contentType: string | undefined
+  fetchSite: string | undefined
+}
+
+export type Verdict = { ok: true; caller: Caller } | { ok: false; reason: string }
+
+type Role = "api" | "hook" | "event"
+type Rule = { path: string; read?: Role[]; write?: Role[]; post?: Role[] }
+
+// サービストークンで呼べる /api/ の一覧。ここに無い path とメソッドは、どのトークンも断る。/api/ に口を足すときは、ここに1行足す。
+// path の末尾の /* は、その path と下の全部に当たる。read は GET と HEAD（Hono は HEAD を GET の route に渡す）、write はそのほかの全部、post は POST だけ
+const TOKEN_RULES: Rule[] = [
+  { path: "/api/hooks/*", read: ["api", "hook"], write: ["hook"] },
+  { path: "/api/executions/*", read: ["api", "hook"], write: ["hook"] },
+  { path: "/api/events", post: ["event"] },
+]
+
+// 権限を分ける前からある口。配ったトークンで動いている呼び出しを変えないよう、メソッドも書き方も問わず前と同じに扱う
+const UNCHANGED = /^\/api\/+(?:items|links)\/*$/i
+
+const isRead = (method: string) => method === "GET" || method === "HEAD"
+
+const entries = (list: string | undefined) => (list ?? "").split(",").map((v) => v.trim())
 
 // サービストークンの Access JWT は email を持たず、common_name に client id が入る（2026-12-12、本番で確かめた）。
 // list は ACCESS_API_CLIENT_IDS（カンマ区切り）。
 export function isApiClient(commonName: unknown, list: string | undefined): boolean {
   if (typeof commonName !== "string" || !commonName) return false
-  return (list ?? "")
-    .split(",")
-    .map((v) => v.trim())
-    .includes(commonName)
+  return entries(list).includes(commonName)
+}
+
+function eventSource(clientId: string, list: string | undefined): string | null {
+  const entry = entries(list).find((v) => v.startsWith(`${clientId}=`))
+  return entry?.slice(clientId.length + 1) || null
+}
+
+function covers(rule: Rule, path: string): boolean {
+  if (!rule.path.endsWith("/*")) return path === rule.path
+  const base = rule.path.slice(0, -2)
+  return path === base || path.startsWith(`${base}/`)
+}
+
+function rolesFor(method: string, path: string): Role[] {
+  return TOKEN_RULES.filter((rule) => covers(rule, path)).flatMap((rule) =>
+    isRead(method) ? (rule.read ?? []) : [...(rule.write ?? []), ...(method === "POST" ? (rule.post ?? []) : [])],
+  )
+}
+
+function decodable(pathname: string): boolean {
+  try {
+    decodeURIComponent(pathname)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 人は Access のポリシーが通した時点で全部を呼べる。/api/ への書き込みだけ、ログイン中のブラウザで開いた別のサイトから送られたものを断る */
+export function authorizePerson(r: AccessRequest, email: string | null): Verdict {
+  if (!isRead(r.method) && r.path.startsWith("/api/") && !UNCHANGED.test(r.path)) {
+    if (r.contentType?.split(";")[0].trim().toLowerCase() !== "application/json") return { ok: false, reason: "forbidden: writes need content-type: application/json" }
+    if (r.fetchSite !== undefined && r.fetchSite !== "same-origin" && r.fetchSite !== "none") return { ok: false, reason: "forbidden: writes from another site" }
+  }
+  return { ok: true, caller: { kind: "person", id: email, source: "manual" } }
+}
+
+export function authorizeToken(r: AccessRequest, clientId: unknown, lists: AccessLists): Verdict {
+  const outside: Verdict = { ok: false, reason: "forbidden: service token is limited to deploy checks and /api/" }
+  if (typeof clientId !== "string" || !clientId || !r.pathname.startsWith("/api/")) return outside
+
+  const source = eventSource(clientId, lists.ACCESS_EVENT_CLIENTS)
+  const pass: Verdict = { ok: true, caller: { kind: "token", id: clientId, source } }
+  const has: Record<Role, boolean> = {
+    api: isApiClient(clientId, lists.ACCESS_API_CLIENT_IDS),
+    hook: isApiClient(clientId, lists.ACCESS_HOOK_CLIENT_IDS),
+    event: source !== null,
+  }
+  if (UNCHANGED.test(r.path)) return has.api ? pass : outside
+  if (decodable(r.pathname) && rolesFor(r.method, r.path).some((role) => has[role])) return pass
+  return { ok: false, reason: "forbidden: service token is not allowed to use this method and path" }
 }

@@ -1,10 +1,10 @@
 // Cloudflare Access の JWT を Worker でも確かめる。
-// 人を通すかは Access のポリシーが決める。サービストークンは、デプロイの readiness（/__void/）と、ACCESS_API_CLIENT_IDS にある client id の /api/ だけ通す。
+// 人を通すかは Access のポリシーが決める。サービストークンは、デプロイの readiness（/__void/）と、src/server/access.ts の一覧にある /api/ だけ通す。
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose"
 import { defineMiddleware } from "void"
-import { isApiClient } from "../src/server/access"
+import { authorizePerson, authorizeToken, type AccessLists, type Verdict } from "../src/server/access"
 
-type AccessEnv = { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; DEV_NO_AUTH?: string; ACCESS_API_CLIENT_IDS?: string }
+type AccessEnv = AccessLists & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; DEV_NO_AUTH?: string }
 
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined
 let jwksTeam = ""
@@ -21,8 +21,20 @@ export default defineMiddleware(async (c, next) => {
   const url = new URL(c.req.url)
   // GitHub の webhook だけは Access の外（bypass のアプリ）。認証は routes/webhook/github.ts が X-Hub-Signature-256 で行う
   if (url.pathname === "/webhook/github" && c.req.method === "POST") return next()
-  // 手元の開発サーバーだけ。.env に DEV_NO_AUTH=1 を書いたときに Access の確認を飛ばす
-  if (env.DEV_NO_AUTH === "1" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) return next()
+  const request = {
+    method: c.req.method,
+    pathname: url.pathname,
+    path: c.req.path,
+    contentType: c.req.header("content-type"),
+    fetchSite: c.req.header("sec-fetch-site"),
+  }
+  const settle = (verdict: Verdict) => {
+    if (!verdict.ok) return c.text(verdict.reason, 403)
+    c.set("caller", verdict.caller)
+    return next()
+  }
+  // 手元の開発サーバーだけ。.env に DEV_NO_AUTH=1 を書いたときに Access の確認を飛ばし、人として扱う
+  if (env.DEV_NO_AUTH === "1" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) return settle(authorizePerson(request, null))
 
   const teamDomain = env.CF_ACCESS_TEAM_DOMAIN
   const audience = env.CF_ACCESS_AUD
@@ -38,8 +50,6 @@ export default defineMiddleware(async (c, next) => {
   }
   // deploy の readiness 確認はサービストークン（email なし）で来る
   if (url.pathname.startsWith("/__void/")) return next()
-  if (typeof payload.email === "string" && payload.email) return next()
-  // 読む口（/api/）は、ACCESS_API_CLIENT_IDS に client id があるサービストークンだけ通す。JWT の common_name に client id が入る
-  if (url.pathname.startsWith("/api/") && isApiClient(payload.common_name, env.ACCESS_API_CLIENT_IDS)) return next()
-  return c.text("forbidden: service token is limited to deploy checks and /api/", 403)
+  if (typeof payload.email === "string" && payload.email) return settle(authorizePerson(request, payload.email))
+  return settle(authorizeToken(request, payload.common_name, env))
 })
