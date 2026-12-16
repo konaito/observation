@@ -49,21 +49,34 @@ export const RELATIONS_PER_INSERT = Math.floor((D1_MAX_PARAMS - RELATION_GUARD_P
 
 const toJson = (value: { [key: string]: Json } | null) => (value === null ? null : JSON.stringify(value))
 
+function eventColumns(source: string, event: EventDraft, receivedAt: number): Statement["params"] {
+  return [
+    source,
+    event.type,
+    event.dedupKey,
+    event.resourceExternalId === null ? null : resourceId(source, event.resourceExternalId),
+    event.actor,
+    event.occurredAt,
+    receivedAt,
+    toJson(event.before),
+    toJson(event.after),
+    event.payload,
+  ]
+}
+
 function insertEvent(source: string, event: EventDraft, receivedAt: number): Statement {
+  if (event.causedBy !== undefined) return insertCausedEvent(source, event, event.causedBy, receivedAt)
   return {
     sql: "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, dedup_key) DO NOTHING RETURNING id",
-    params: [
-      source,
-      event.type,
-      event.dedupKey,
-      event.resourceExternalId === null ? null : resourceId(source, event.resourceExternalId),
-      event.actor,
-      event.occurredAt,
-      receivedAt,
-      toJson(event.before),
-      toJson(event.after),
-      event.payload,
-    ],
+    params: eventColumns(source, event, receivedAt),
+  }
+}
+
+// 送り手が深さを選べないよう、名乗った実行の行から求める（Phase 2 の設計の10.5）
+function insertCausedEvent(source: string, event: EventDraft, causedBy: string, receivedAt: number): Statement {
+  return {
+    sql: "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT depth + 1 FROM executions WHERE id = ?)) ON CONFLICT(source, dedup_key) DO NOTHING RETURNING id",
+    params: [...eventColumns(source, event, receivedAt), causedBy, causedBy],
   }
 }
 
@@ -234,5 +247,6 @@ export function assertD1Limits(statement: Statement): void {
 
 // causedBy の実行が有るかを、route が ingest の前に見る。accept は DB に触らない決まりなので、ここに置く
 export async function executionExists(exec: Executor, id: string): Promise<boolean> {
-  throw new Error("まだ無い: #34")
+  const [result] = await exec.batch([{ sql: "SELECT 1 AS found FROM executions WHERE id = ?", params: [id] }])
+  return result.rows.length > 0
 }
