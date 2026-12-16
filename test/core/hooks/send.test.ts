@@ -889,14 +889,15 @@ describe("送れない pending が溜まったとき", () => {
 
   async function timeOf(db: Database, statements: Statement[]): Promise<number> {
     const prepared = statements.map((s) => ({ statement: db.prepare(s.sql), params: s.params as (string | number | null)[] }))
-    const times = Array.from({ length: 30 }, () => {
+    // 2乗に増えたときに試験が長く止まらないよう、2秒で測るのをやめる
+    const times: number[] = []
+    for (let total = 0; times.length < 30 && total < 2000; total += times[times.length - 1]) {
       db.exec("SAVEPOINT t")
       const from = performance.now()
       for (const p of prepared) p.statement.all(...p.params)
-      const spent = performance.now() - from
+      times.push(performance.now() - from)
       db.exec("ROLLBACK TO t; RELEASE t")
-      return spent
-    })
+    }
     for (const p of prepared) p.statement.finalize()
     return Math.min(...times)
   }
