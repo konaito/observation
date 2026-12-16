@@ -97,7 +97,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `chain` | `POST /api/events` からの連鎖が深さ5で止まる。断る要求 |
 | `watch` | 初めて、無変化、変化、元に戻る、読めない形 |
 | `yonabe` | 設計11.1の Hook の要求が、いまの経路の要求と同じ |
-| `off` | `HOOK_TARGETS` を空にすると、tick が D1 を変えず、何も送らない |
+| `off` | `HOOK_TARGETS` と `WATCHES` を空にすると、tick が D1 を変えず、何も送らない。戻すと続きから送る |
 
 - `yonabe` は、同じ webhook を受けた2つの経路の要求の method、path、header、本文のバイト列を比べる。違ってよい header は `host` と `x-observation-execution` だけで、`hooks-check.ts` の `ALLOWED` に名前で書いてある
 - `event-crash`、`core-gap`、`in-flight` は、開発サーバーとその子のプロセスを SIGKILL で止め、同じ D1 で立て直す

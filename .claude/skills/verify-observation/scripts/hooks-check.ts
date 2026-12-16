@@ -28,7 +28,7 @@ const PARTS: Record<string, string[]> = {
   "event-crash": ["event-crash:before", "event-crash:down", "event-crash:after"],
   "core-gap": ["core-gap:before", "core-gap:down", "core-gap:after"],
   "in-flight": ["in-flight:before", "in-flight:down", "in-flight:after"],
-  off: ["off:before", "off:after"],
+  off: ["off:before", "off:after", "off:again"],
 }
 for (const scene of wanted) check(scene, "最後まで流れた", (f) => ({ parts: f.parts, errors: f.errors }), { parts: PARTS[scene] ?? [scene], errors: [] })
 
@@ -174,8 +174,9 @@ check("in-flight", "持ち時間の間は、その実行も、同じ Hook の次
 check("in-flight", "持ち時間の後に、同じ鍵と同じ本文で送り直し、次の実行も送る", (f) => [f.after.calls.map((c: F) => c.key), f.after.calls[1]?.raw === f.after.calls[0]?.raw, f.after.executions], (f: F) => [[f.after.ids[0], f.after.ids[0], f.after.ids[1]], true, [["sent", 2], ["sent", 1]]])
 check("in-flight", "maxAttempts が1の Hook は送り直さず、failed（lost）にして失敗に数える", (f) => [f.after.once, f.after.onceStatuses, f.after.onceFailures], [1, ["failed/lost"], 1])
 
-check("off", "targets を空にすると、tick は D1 を変えず、待っている実行も送らない", (f) => [f.before, f.after.tick, f.after.unchanged, f.after.calls, f.after.statuses], [1, 200, true, 1, ["sent", "pending"]])
+check("off", "targets と watches を空にすると、tick は D1 を変えず、待っている実行も送らない", (f) => [f.before, f.after.tick, f.after.unchanged, f.after.calls, f.after.statuses], [1, 200, true, 1, ["sent", "pending"]])
 check("off", "targets が空なら、Hook を作れない", (f) => f.after.add.status, 400)
+check("off", "targets を戻すと、待っていた実行と、止める前に届いた Event の分を1回ずつ送る", (f) => f.again, { calls: 3, keys: 3, statuses: times(3, "sent") })
 
 const WHOLE = "全体"
 check(WHOLE, "どの tick も 200 で、動いた印が進んだ", (all) => [all.ticks.length > 0, all.ticks.filter((t: F) => t.status !== 200 || !(t.lateness >= 0)).length], [true, 0])

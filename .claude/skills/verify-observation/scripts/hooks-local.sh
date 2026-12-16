@@ -56,7 +56,8 @@ for name in dest now; do
   launch "$name" "$OUT/$name.log" "$WORK" 5460 5519 bun "$HERE/fake-target.ts" {port} "$OUT/$name.jsonl" "$OUT/served" || fail "5460-5519 に空きが無い"
   await_server "$name" "" 10 || fail "偽の宛先（${name}）を立てられない（$OUT/$name.log）"
 done
-bun "$HERE/hooks-drive.ts" "$OUT" "$APP" - env "http://127.0.0.1:$dest_PORT" "http://127.0.0.1:$now_PORT" > "$APP/.env"
+write_env() { bun "$HERE/hooks-drive.ts" "$OUT" "$APP" - env "$1" "http://127.0.0.1:$now_PORT" > "$APP/.env"; }
+write_env "http://127.0.0.1:$dest_PORT"
 
 (cd "$APP" && bun install --frozen-lockfile) > "$OUT/install.log" 2>&1 || fail "bun install が落ちた（$OUT/install.log）"
 (cd "$APP" && bunx void db migrate) > "$OUT/migrate.txt" 2>&1 || fail "void db migrate が落ちた（$OUT/migrate.txt）"
@@ -89,9 +90,13 @@ done
 if wanted "$LAST"; then
   drive "$LAST:before"
   stop_pid "$dev_PID" "$KIDS_UNDER"
-  bun "$HERE/hooks-drive.ts" "$OUT" "$APP" - env "" "http://127.0.0.1:$now_PORT" > "$APP/.env"
+  write_env ""
   start_dev
   drive "$LAST:after"
+  stop_pid "$dev_PID" "$KIDS_UNDER"
+  write_env "http://127.0.0.1:$dest_PORT"
+  start_dev
+  drive "$LAST:again"
 fi
 stop_all
 bun "$HERE/hooks-drive.ts" "$OUT" "$APP" - finish

@@ -756,11 +756,17 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     const tried = await fetch(`${base}/__void/scheduled`, { method: "POST", headers: { "content-type": "application/json", "x-void-dev-trigger": token }, body: JSON.stringify({ cron: "* * * * *", scheduledTime: Date.now() }) })
     f.after = { tick: tried.status, unchanged: state() === before, calls: calls("/off").length, statuses: statuses(f.hook), add: refusal(await api("POST", "/api/hooks", { definition: issueHook("off", "/off/ok") })) }
   },
+  async "off:again"(f) {
+    await settle(f.hook)
+    await tick()
+    f.again = { calls: calls("/off").length, keys: new Set(calls("/off").map((c) => c.headers["idempotency-key"])).size, statuses: statuses(f.hook) }
+    retire(f.hook)
+  },
 }
 
 function environment(dest: string, now: string): string {
   const targets = dest ? JSON.stringify(Object.fromEntries(["dest", "bare", "yonabe"].map((name) => [name, { origin: dest }]))) : ""
-  const watches = [{ id: "state", target: "dest", path: "/watch.json", everyMinutes: 5, select: "incidents", headers: { authorization: "Bearer {{secret.token}}" } }]
+  const watches = dest === "" ? [] : [{ id: "state", target: "dest", path: "/watch.json", everyMinutes: 5, select: "incidents", headers: { authorization: "Bearer {{secret.token}}" } }]
   return [
     "DEV_NO_AUTH=1",
     `GITHUB_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
