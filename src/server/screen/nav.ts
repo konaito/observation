@@ -7,7 +7,7 @@ export type ScreenEntry = { name: ScreenName; path: string; label: string; ready
 export const SCREENS: ScreenEntry[] = [
   { name: "inbox", path: "/inbox", label: "自分の番", ready: false },
   { name: "overview", path: "/overview", label: "概要", ready: false },
-  { name: "hooks", path: "/hooks", label: "Hook", ready: false },
+  { name: "hooks", path: "/hooks", label: "Hook", ready: true },
   { name: "executions", path: "/executions", label: "実行", ready: false },
   { name: "events", path: "/events", label: "Event", ready: false },
   { name: "resources", path: "/resources", label: "Resource", ready: false },
