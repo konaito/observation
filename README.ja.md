@@ -374,13 +374,13 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 | `access.teamDomain`、`access.aud` | なし | Accessのチームとアプリ。`access`が無い間は、Workerに外から届く住所を付けません |
 | `access.apiClientIds` | なし | `/api/`を読めるサービストークンのClient ID |
 | `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | まだ作っている途中のHookのためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
-| `sources` | なし | まだ作っている途中の、GitHub以外の外部サービスを観測するためのキー。今は形を検査するだけで、書いても何も読みません。形は[設計](docs/design/phase-4-sources.md)の3.2と7章にあります |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
 | `links.ignoredPrefixes` | なし | 直後の`#12`を数えない語。例は、ほかの課題管理の名前です |
+| `sources` | なし | まだ作っている途中の、GitHub以外の外部サービスを観測するためのキー。今は形を検査するだけで、書いても何も読みません。形は[設計](docs/design/phase-4-sources.md)の3.2と7章にあります |
 
 GitHubでリポジトリの名前を変えると、イベントは新しい名前で届き、前の行とつながらなくなります。`repoAliases`に足すと、同じリポジトリとして扱います。住所とAPIでは、どちらの名前も使えます。
 

@@ -374,13 +374,13 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `access.teamDomain`, `access.aud` | none | Your Access team and application. Without `access`, the Worker gets no public address at all |
 | `access.apiClientIds` | none | Client IDs of the service tokens that may read `/api/` |
 | `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For hooks, which are not finished yet. See [Keys for hooks](#keys-for-hooks) |
-| `sources` | none | For observing services other than GitHub, which is not finished yet. Today the keys are only checked, and nothing is read. The [design](docs/design/phase-4-sources.md) (in Japanese, 3.2 and chapter 7) has the format |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
 | `links.ignoredPrefixes` | none | Words that stop the next `#12` from counting, for example the name of another tracker |
+| `sources` | none | For observing services other than GitHub, which is not finished yet. Today the keys are only checked, and nothing is read. The [design](docs/design/phase-4-sources.md) (in Japanese, 3.2 and chapter 7) has the format |
 
 When you rename a repository on GitHub, events arrive under the new name and no longer join the old rows. Add an entry to `repoAliases` to keep them together. Both names then work in addresses and in the API.
 
