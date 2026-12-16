@@ -170,40 +170,53 @@ type ResourceRow = {
   observed_at: number
 }
 
+const RESOURCE_COLUMNS = "id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at"
+
+const toResource = (row: ResourceRow): StoredResource => ({
+  id: row.id,
+  sourceId: row.source,
+  type: row.type,
+  externalId: row.external_id,
+  title: row.title,
+  url: row.url,
+  state: row.state,
+  data: JSON.parse(row.data) as { [key: string]: Json },
+  createdAt: row.created_at === null ? null : iso(row.created_at),
+  updatedAt: iso(row.updated_at),
+  observedAt: iso(row.observed_at),
+})
+
 export async function readResource(exec: Executor, id: string): Promise<StoredResource | null> {
-  const [result] = await exec.batch([
-    { sql: "SELECT id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at FROM resources WHERE id = ?", params: [id] },
-  ])
+  const [result] = await exec.batch([{ sql: `SELECT ${RESOURCE_COLUMNS} FROM resources WHERE id = ?`, params: [id] }])
   const row = result.rows[0] as ResourceRow | undefined
-  if (!row) return null
-  return {
-    id: row.id,
-    sourceId: row.source,
-    type: row.type,
-    externalId: row.external_id,
-    title: row.title,
-    url: row.url,
-    state: row.state,
-    data: JSON.parse(row.data) as { [key: string]: Json },
-    createdAt: row.created_at === null ? null : iso(row.created_at),
-    updatedAt: iso(row.updated_at),
-    observedAt: iso(row.observed_at),
-  }
+  return row ? toResource(row) : null
 }
 
 /** 鍵は external_id。無い行は入らない。100件を超えて渡したら投げる */
 export async function readResources(exec: Executor, source: string, externalIds: string[]): Promise<Map<string, StoredResource>> {
-  throw new Error("まだ無い: #48")
+  if (externalIds.length > D1_MAX_PARAMS) throw new RangeError(`external_id は ${D1_MAX_PARAMS} 件までにする: ${externalIds.length}`)
+  if (externalIds.length === 0) return new Map()
+  const [result] = await exec.batch([
+    { sql: `SELECT ${RESOURCE_COLUMNS} FROM resources WHERE id IN (${externalIds.map(() => "?").join(", ")})`, params: externalIds.map((id) => resourceId(source, id)) },
+  ])
+  return new Map((result.rows as ResourceRow[]).map((row) => [row.external_id, toResource(row)]))
 }
 
 /** 文だけを返す。GET /api/sources が、jobs を読む文と同じ batch に並べる */
 export function lastReceivedStatements(sources: string[]): Statement[] {
-  throw new Error("まだ無い: #48")
+  // WHERE の付いた max() は、最大値を索引の端から取れない（docs/design/phase-2-hooks.md の8.3）
+  return sources.map((source) => ({ sql: "SELECT received_at FROM observation_events WHERE source = ? ORDER BY received_at DESC LIMIT 1", params: [source] }))
 }
 
 /** results は lastReceivedStatements(sources) の文の結果。1件も受けていない source は null */
 export function lastReceived(sources: string[], results: StatementResult[]): Map<string, string | null> {
-  throw new Error("まだ無い: #48")
+  if (results.length !== sources.length) throw new RangeError(`source が ${sources.length} 個なのに、結果が ${results.length} 個ある`)
+  return new Map(
+    sources.map((source, i) => {
+      const row = results[i].rows[0] as { received_at: number } | undefined
+      return [source, row ? iso(row.received_at) : null]
+    }),
+  )
 }
 
 type EventRow = {
