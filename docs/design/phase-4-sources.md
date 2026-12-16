@@ -352,6 +352,7 @@ Phase 2の7.4の`hook.stopped`と同じ形にする。
 
 - 使う値はSigning Secretだけである。Web APIを呼ばないので、Botのトークンは要らない
 - アプリは、repoに置くmanifestの雛形（`docs/sources/slack-manifest.yml`）から、自分のワークスペースにだけ作る。自分のorgの外に入れないので、Marketplaceの外のアプリの上限の対象にならない（2章）
+- アプリを1つのワークスペースにだけ入れることを前提にする。設定の`workspace`はURLを作るためのサブドメインで、eventにあるのは`team_id`なので、照らせない。記録するかは、署名と`channels`の一致で決める。`docs/sources/slack*.md`にも書く（#51）
 - Signing Secretに期限は無い。作り直して入れ直さなかったときは、全部の要求が401になる。Slackは送り直し、続けば購読を止めて作った人にメールを送る。こちらでは`GET /api/sources`の最後に受けた時刻が古くなる
 
 ### 5.4 freee

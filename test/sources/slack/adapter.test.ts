@@ -457,3 +457,15 @@ describe("境界", () => {
     expect(planRecord(adapter, observation, T0).length).toBeGreaterThan(0)
   })
 })
+
+describe("manifest", () => {
+  test("メッセージを読む権限と、チャンネルのメッセージの event だけを求め、DM と書く権限を求めない", () => {
+    const manifest = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../../docs/sources/slack-manifest.yml"), "utf8")) as {
+      oauth_config: { scopes: { bot: string[]; user?: string[] } }
+      settings: { event_subscriptions: { request_url: string; bot_events: string[]; user_events?: string[] }; socket_mode_enabled: boolean }
+    }
+    expect(manifest.oauth_config.scopes).toEqual({ bot: ["channels:history", "groups:history"] })
+    expect(manifest.settings.event_subscriptions).toEqual({ request_url: "https://observation.example.com/webhook/slack", bot_events: ["message.channels", "message.groups"] })
+    expect(manifest.settings.socket_mode_enabled).toBe(false)
+  })
+})
