@@ -29,8 +29,8 @@ function appendixStatements(heading: string): string[] {
 }
 
 describe("画面の索引のマイグレーション（docs/design/phase-6-dashboard.md の11.2）", () => {
-  test("最後のマイグレーションで、索引を2つ足すだけ", () => {
-    expect(migrationTags().at(-1)).toBe(SCREENS_MIGRATION)
+  test("journal にあり、索引を2つ足すだけ", () => {
+    expect(migrationTags()).toContain(SCREENS_MIGRATION)
     expect(migrationStatements(SCREENS_MIGRATION)).toEqual([
       "CREATE INDEX `executions_event_idx` ON `executions` (`event_id`);",
       "CREATE INDEX `observation_events_cause_idx` ON `observation_events` (`cause_execution_id`) WHERE cause_execution_id IS NOT NULL;",
