@@ -129,7 +129,7 @@ export function fillSecrets(headers: Record<string, string>, secrets: Record<str
   return missing.size > 0 ? { ok: false, missing: [...missing] } : { ok: true, headers: filled }
 }
 
-/** 応答やエラーの文に残らないよう、全部の宛先の値と、JSON と URL に書いた形を伏せる。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える */
+// 宛先は要求の header をそのまま返すことがある。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える
 export function masker(secrets: HookDeps["secrets"]): (text: string) => string {
   const values = Object.values(secrets).flatMap((s) => Object.values(s))
   const forms = [...new Set(values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1), encodeURIComponent(v)]))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length)

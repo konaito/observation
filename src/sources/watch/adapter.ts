@@ -1,4 +1,5 @@
 import type { Watch } from "../../../lib/settings"
+import { readTextWithin } from "../../core/body"
 import { retryAfterAt } from "../../core/hooks/classify"
 import { fillSecrets, masker } from "../../core/hooks/template"
 import { PollError, type Poller } from "../../core/poll"
@@ -44,31 +45,6 @@ function fillHeaders(watch: WatchSpec, secrets: Record<string, string>): Record<
     headers[name.toLowerCase()] = value
   }
   return headers
-}
-
-// content-length は相手が名乗る値なので使わず、読んだ量で数える
-async function readCapped(response: Response, max: number): Promise<string | null> {
-  if (!response.body) return ""
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    total += value.byteLength
-    if (total > max) {
-      await reader.cancel()
-      return null
-    }
-    chunks.push(value)
-  }
-  const all = new Uint8Array(total)
-  let at = 0
-  for (const c of chunks) {
-    all.set(c, at)
-    at += c.byteLength
-  }
-  return new TextDecoder().decode(all)
 }
 
 function pick(value: Json, select: string | undefined, id: string): Json {
@@ -138,15 +114,16 @@ async function fetchWithin(deps: WatchDeps, url: string, headers: Record<string,
       await response.body?.cancel()
       throw new Error(`watch ${id} の応答が ${status}`)
     }
-    let text: string | null
+    let read: Awaited<ReturnType<typeof readTextWithin>>
     try {
-      text = await readCapped(response, WATCH_MAX_BODY_BYTES)
+      // content-length は相手が名乗る値なので渡さず、読んだ量だけで数える
+      read = await readTextWithin({ headers: new Headers(), body: response.body }, WATCH_MAX_BODY_BYTES)
     } catch {
       throw new Error(`watch ${id} の応答の本文を読めない`)
     }
-    if (text === null) throw new Error(`watch ${id} の応答が ${WATCH_MAX_BODY_BYTES} バイトを超えた`)
+    if (!read.ok) throw new Error(`watch ${id} の応答が ${WATCH_MAX_BODY_BYTES} バイトを超えた`)
     try {
-      return JSON.parse(text) as Json
+      return JSON.parse(read.text) as Json
     } catch {
       throw new Error(`watch ${id} の応答が JSON でない`)
     }

@@ -129,7 +129,6 @@ async function readBody(response: Response, aborted: Promise<never>): Promise<st
   }
 }
 
-/** 本文を読み終えるまでを timeoutMs で切る。秘密の値は送る直前に差し込み、どこにも返さない */
 export async function deliver(request: PreparedRequest, executionId: string, deps: Pick<HookDeps, "targets" | "secrets" | "fetch">, timeoutMs = SEND_TIMEOUT_MS): Promise<Delivery> {
   const target = Object.hasOwn(deps.targets, request.target) ? deps.targets[request.target] : undefined
   if (!target) return { kind: "config", error: `宛先 ${request.target} が設定に無い` }
@@ -296,7 +295,6 @@ async function claim(exec: Executor, budget: Budget, now: number): Promise<Claim
   return row
 }
 
-/** 送る時刻の来た実行を、1回の tick で SENDS_PER_TICK 件まで取って送り、結果を書く。同じ Hook の実行は1件ずつ送る */
 export async function sendDue(exec: Executor, deps: HookDeps): Promise<void> {
   const startedAt = deps.now()
   const mask = masker(deps.secrets)
