@@ -295,10 +295,12 @@ Phase 2の7.4の`hook.stopped`と同じ形にする。
 
 8章の`exposeScope`を`src/core/boundary.ts`に置き、Phase 2の`src/core/hooks/`を次のように変える。
 
-- `HookDeps`に`boundaries: Record<string, Boundary>`を足す。鍵はsourceの値である。中身は`src/sources/boundaries.ts`の`sourceBoundaries(env)`が作り、`src/server/hook-env.ts`が入れる
+- `HookDeps`に`boundaries: Record<string, Boundary>`を足す。鍵はsourceの値である。中身は`src/sources/boundaries.ts`の`sourceBoundaries(env)`が作り、`src/server/hook-env.ts`が入れる。`/api/hooks`の経路（`src/server/hook-api.ts`）も、`HOOK_SECRETS`のほかの値を全部渡し、Cronと同じ決まりを使う
 - 15章のAは`boundaries`を省ける欄で足し、Bが`exposeScope`をつなぐときに必須に変える。決まりの無いSourceは何も出さないので、`boundaries`を入れ忘れると、動いているHookの差し込む値が消える。必須にすれば、入れ忘れを型の検査で見つけられる
 - `PreparedRequest.untrusted`は省ける欄のままにする。足す前に書いた`executions.request`には無いためである
-- `dispatch`、`prepareWaiting`、`tryHook`は、`prepare`の前に`exposeScope`を通したscopeを渡す
+- 要求を組み立てる4つの所（`dispatch`、`prepareWaiting`、`tryHook`、`runHook`）は、`prepareWithin`を呼ぶ。`prepareWithin`は、`exposeScope`を通したscopeを`prepare`に渡す。`prepare`を直に呼ぶ所が無いことを、試験で見る
+- 差し込む値が決まりで除かれたときは組み立てず、`executions.error`と`/test`の`error`に理由を書く。値が無いときと文を分ける。決まりで出さないときは「`event.payload.subject` は、source mail の決まりで出さない。出すなら、設定の sources の expose に書く」、決まりが無いときは「`event.payload.x` を出さない。source execution の境界の決まりが無い」である
+- scopeの`resource`に`source`を足す。`resource.`の値の決まりを選ぶために使う。Hookの条件と差し込みには書けない
 - `prepare`は、`body`の中で未信頼の値を差し込んだ位置を、JSON Pointerの一覧にして`PreparedRequest.untrusted`に入れる
 - `sendDue`は、`untrusted`が空でなければ、`x-observation-untrusted`のheaderを付ける。Hookの`headers`には、この名前を書けない（Phase 2の6.3の`host`などと同じ扱い）
 
@@ -686,17 +688,21 @@ freeeの一覧には更新時刻が無い（2章）。そのため、状態で�
 ```ts
 export type FieldRule = { path: string; exposed: boolean; untrusted: boolean }
 export type Boundary = { rules: readonly FieldRule[]; expose: readonly string[] }
-export function exposeScope(scope: Scope, boundary: Boundary | undefined): { scope: Scope; untrusted: string[] }
+export type Boundaries = Record<string, Boundary>
+export function exposeScope(scope: Scope, boundaries: Boundaries): { scope: Scope; untrusted: string[] }
 ```
 
 - `path`は条件の`path`と同じ書き方である。`*`は1段の名前か番号に当たる。最後に置いた`**`は、その下の全部に当たる
 - 決まりは、その`path`の値と、その下の全部に当たる。7章の表の`event.payload.organizer`のように、値がオブジェクトや配列の項目を1行で書くためである
+- `event.`の値にはEventのsourceの決まり、`resource.`の値にはResource自身のsourceの決まりを使う。Phase 3の結果のEventはsourceが`execution`で、GmailなどのResourceを指すためである（Phase 3の設計の13章）。ほかのEventでは、2つのsourceは同じである
 - 決まりの対象は、Sourceの中身を持つ値である。`event.actor`、`event.before`、`event.after`、`event.payload`、`resource.title`、`resource.url`、`resource.data`、`resource.detail`が当たる
-- id、type、source、dedup_key、時刻、`resource.state`、`hook.*`、`execution.*`は、決まりにかかわらず出す。外部サービスの中身を持たないためである
-- 値ごとに、当たる決まりのうちpathが最も長いものの`exposed`で出すかを決める。`expose`にあるpathの値と、その下の全部は出す。`expose`には、種類の決まりの`path`と同じ文字列だけを書ける
-- 当たる決まりのどれかが`untrusted`なら、その値は未信頼である
-- 決まりの無いSourceは、対象の値を1つも出さない。既定を狭くするためである
-- `exposeScope`は、出さない値をscopeから消したscopeと、残した値のうち未信頼の値のpathの一覧を返す
+- id、type、source、dedup_key、時刻、`resource.state`、`hook.*`、`execution.*`は、決まりにかかわらず出す。外部サービスの中身を持たないためである。ただし、`POST /api/events`では送り手が`type`、`dedup_key`、`resource.externalId`、`resource.state`を決めるので、未信頼かどうかは決まりに従う。`event.id`、`event.source`、`event.receivedAt`、`hook.*`、`execution.*`はObservationが付けるので、いつも未信頼にしない
+- 値ごとに、当たる決まりのうちpathが最も長いもので、出すかと未信頼かの両方を決める。同じ長さの決まりが2つ当たるときは、どれかが出さなければ出さず、どれかが未信頼なら未信頼にする
+- `expose`にあるpathの値と、その下の全部は出す。未信頼かどうかは変わらない。`expose`には、種類の決まりの`path`と同じ文字列だけを書ける
+- 決まりの無いSourceは、対象の値を1つも出さない。既定を狭くするためである。いつも出す値のうち、Observationが付けない値は未信頼にする
+- 照合はpathの文字列ではなく、段ごとに行う。`{"a.b": 1}`の値は、`a.b`の決まりに当たらない。`__proto__`や`constructor`という名前のキーも、ほかのキーと同じに見る
+- 配列の中で出さない要素は`null`にし、後の要素の番号を変えない。出す値が1つも無いオブジェクトと配列は、決まりで出すものでなければ消す
+- `exposeScope`は、出さない値をscopeから消したscopeと、残した値のうち未信頼の値のpathの一覧を返す。全部が未信頼のオブジェクトと配列は、そのpathの1つだけを返す
 
 決まりの置き場は`src/sources/<kind>/boundary.ts`で、7章の表をそのまま書く。表と決まりが同じであることを、Adapterのテストで見る。`src/sources/boundaries.ts`の`sourceBoundaries(env)`が、varsの`SOURCES`の実体ごとに、種類の決まりと設定の`expose`を合わせて`Boundary`を作る。8.3のSourceの決まりも、この関数が足す。
 
@@ -706,12 +712,14 @@ Phase 2のHookの動きを変えないよう、既にあるSourceには全部を
 
 | source | 出す | 未信頼 |
 | --- | --- | --- |
-| `github`（と`github-`で始まる実体） | `**` | `event.payload.*.title`、`event.payload.*.body`、`event.after.title`、`event.before.title`、`resource.title` |
+| `github`（と`github-`で始まる実体） | `**` | `event.payload`（下の値を除く）、`event.after.title`、`event.before.title`、`resource.title`、`resource.detail.labels` |
 | `POST /api/events`の各sourceと`manual` | `**` | `**` |
 | `watch` | `**` | `**` |
 | `schedule`、`hook`、`source` | `**` | 無し |
 
-- GitHubのissueとPRの題と本文は、外の人が書けるので未信頼にする。Hookの要求の中身は変わらず、`x-observation-untrusted`のheaderだけが増える
+- GitHubのpayloadは、既定で全部を未信頼にする。issueとPRの題と本文のほかに、branchの名前、labelの名前、commentなど、外の人が書ける項目が多く、GitHubが項目を足すこともあるためである。外の人が中身を自由に決められない値だけを、未信頼から外す。`action`、`number`、`issue`と`pull_request`の`id`と`number`、`comment.id`、`review.id`、`repository.id`、`repository.full_name`、`sender.id`、`sender.login`、`installation.id`である
+- `resource.detail.labels`も、payloadの中のlabelの名前とそろえて未信頼にする。`resource.data`（repo、番号、作者のlogin）と`resource.detail.assignees`は、payloadで外した値と同じ種類なので信頼する
+- Hookの要求の中身は変わらず、`x-observation-untrusted`のheaderだけが増える
 - `POST /api/events`とwatchの中身は、何が入るかをObservationが知らないので、全部を未信頼にする。人が送った`manual`も同じ受け口を通るので、同じ扱いにする
 
 ### 8.4 未信頼の印の使い方
@@ -721,7 +729,9 @@ Phase 2のHookの動きを変えないよう、既にあるSourceには全部を
 Hookの差し込み。
 
 - `prepare`は、`body`の中で未信頼の値を差し込んだ文字列の位置を、JSON Pointer（RFC 6901）の一覧にする。文字列の一部だけを差し込んだときも、その文字列の全体を指す
-- 送る要求に`x-observation-untrusted: /text,/context/transcript`の形で付ける。Pointerの各段は`encodeURIComponent`を通してから`,`でつなぐ。`executions.request`にも同じ一覧を残す
+- 送る要求に`x-observation-untrusted: /text,/context/transcript`の形で付ける。Pointerの各段は`encodeURIComponent`を通してから`,`でつなぐ。`executions.request`にも同じ一覧を残す。1つも無いときは、headerも一覧も付けない
+- `body`の全体が1つの差し込みのときは、Pointerが空の文字列になり、headerの値も空になる。受け手は、`body`の全体が未信頼だと読む
+- 未信頼の値を一部に含むオブジェクトを差し込んだときは、その差し込みの位置を1つ入れる。中のどの値が未信頼かは示さない
 - `path`と`headers`に差し込んだ値は一覧に入れない。`path`はPhase 2の6.3で`encodeURIComponent`を通し、`headers`は改行と制御文字を断るので、中身が指示として読まれる場所ではないためである
 - 受け手がAIのときは、一覧にある値を指示と分けて渡すことをREADMEに書く。Phase 2の6.3の注意と同じ場所に書く
 
@@ -979,7 +989,7 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 | | 仕事 | 触るファイル | 依存 |
 | --- | --- | --- | --- |
 | A | 骨組み | `db/schema.ts`、`db/migrations/`、`env.ts`、`lib/settings.ts`、`lib/checks.ts`（設定の検査の部品）、`observation.config.example.json`、`test/settings.test.ts`、`src/core/poll.ts`・`boundary.ts`・`retention.ts`・`store.ts`・`hooks/types.ts`（型と関数の形だけで、中身は投げる）、`src/sources/<kind>/`の`settings.ts`と`boundary.ts`（中身まで）と`adapter.ts`の形、`src/sources/settings.ts`・`rules.ts`・`kinds.ts`・`boundaries.ts`（中身まで）、`src/sources/google/oauth.ts`の形、`src/sources/credentials.ts`（secretの読み方と指紋は中身まで、D1の読み書きと暗号は形だけ）、`src/sources/github/url.ts`（中身まで）と、それぞれのテスト、`test/core/schema.test.ts`、`README.md`と`README.ja.md`（設定のキーの行だけ） | 15.1の表 |
-| B | Core | `src/core/poll.ts`、`store.ts`、`boundary.ts`、`retention.ts`、`hooks/types.ts`（`boundaries`を必須にする）、`hooks/template.ts`、`hooks/dispatch.ts`、`hooks/try.ts`、`hooks/send.ts`（`SENDS_PER_TICK`を8にする分も）と、`test/core/`の同じ名前のテスト、`src/server/hook-env.ts`（`boundaries: sourceBoundaries(env)`の1行） | A |
+| B | Core | `src/core/poll.ts`、`store.ts`、`boundary.ts`、`retention.ts`、`hooks/types.ts`（`boundaries`を必須にする）、`hooks/template.ts`、`hooks/dispatch.ts`、`hooks/try.ts`、`hooks/send.ts`（`SENDS_PER_TICK`を8にする分も）、`hooks/store.ts`（`runHook`）、`hooks/definition.ts`（断るheaderの名前）と、`test/core/`の同じ名前のテスト、`src/server/hook-env.ts`（`boundaries: sourceBoundaries(env)`の1行）、`src/server/hook-api.ts`（渡す値）、`src/sources/boundaries.ts`（GitHubの決まり）、READMEの2つ（未信頼の印） | A |
 | C | Gmailと議事録 | `src/sources/google/oauth.ts`、`src/sources/gmail/`、`src/sources/meeting/`、`scripts/google-auth.ts`、`test/sources/gmail/`、`test/sources/meeting/`、`docs/sources/gmail*.md`、`meeting*.md` | A |
 | D | Calendar | `src/sources/gcal/`、`test/sources/gcal/`、`docs/sources/gcal*.md` | A。トークンはAの`oauth.ts`の形を使い、テストでは偽の関数を渡す |
 | E | Slack | `src/sources/slack/`、`test/sources/slack/`、`docs/sources/slack*.md`、`docs/sources/slack-manifest.yml` | A |

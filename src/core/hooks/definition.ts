@@ -1,6 +1,6 @@
 import type { Json } from "../types"
 import { nextRun, SCHEDULE_TYPE } from "./schedule"
-import { byteLength, isSecret, pathProblem, splitTemplate } from "./template"
+import { byteLength, isSecret, pathProblem, splitTemplate, UNTRUSTED_HEADER } from "./template"
 import type { HookDefinition, HttpAction, Op, RunState, Targets } from "./types"
 
 export type DefinitionError = { path: string; message: string }
@@ -17,7 +17,7 @@ const COOLDOWN_MAX_MINUTES = 24 * 60
 
 const OPS: readonly Op[] = ["eq", "in", "contains", "gt", "gte", "lt", "lte", "exists", "empty"]
 const METHODS: readonly HttpAction["method"][] = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-const REFUSED_HEADERS = ["host", "content-length", "cookie"]
+const REFUSED_HEADERS = ["host", "content-length", "cookie", UNTRUSTED_HEADER]
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const SECRET_PATH = /^secret\.[\w-]+$/
 const TRACKED_STATES: readonly Exclude<RunState, "unknown">[] = ["queued", "running", "needs_input", "succeeded", "failed", "cancelled"]

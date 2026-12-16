@@ -481,7 +481,7 @@ api "hooks/$HOOK" -X DELETE
 | `trigger` | 必須 | 動かすきっかけ。`{ "event": "github.issue.labeled" }`か、`{ "schedule": { "cron": "0 9 * * 1-5", "timezone": "Asia/Tokyo" } }`。`event`は10個までの配列にもできます。`schedule`の間隔は5分以上です |
 | `trigger.delayMinutes` | 待たない | `event`と一緒に書くと、その分（30日まで）だけ待ってから送ります。`resource.`の条件は、待った後の値で確かめます。「3日たってもissueが開いていたら知らせる」といったことに使います |
 | `conditions` | 必須 | 条件の配列。全部が成り立つと送ります。無条件なら`[]`。`{ "any": [ ... ] }`と書くと、その中の1つが成り立てばよい形になります |
-| `action` | 必須 | 送る要求。`type`はいつも`http`です。`target`、`method`、`path`は必須で、`headers`、`body`、`acceptStatus`は省けます。`acceptStatus`は、2xxのほかに成功とみなす応答の一覧です |
+| `action` | 必須 | 送る要求。`type`はいつも`http`です。`target`、`method`、`path`は必須で、`headers`、`body`、`acceptStatus`は省けます。`headers`に`x-observation-untrusted`は書けません。`acceptStatus`は、2xxのほかに成功とみなす応答の一覧です |
 | `policy.maxPerHour` | `20` | 1時間に始められる実行の数。最大は300です |
 | `policy.maxAttempts` | `3` | 1回の実行で送る回数の上限 |
 
@@ -597,6 +597,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 - **ループに気をつけてください。** Hookが呼んだ相手がissueを書き換えると、その変化がまた同じHookを動かすことがあります。相手が書き換えるものに当たらない`trigger`と`conditions`にします。上の例でコメントを書いても続かないのは、コメントが`labeled`ではないためです。ループになっても、1時間の上限に達したところで止まります。`/api/events`に`causedBy`を付けていれば、5段目でも止まります
 - **差し込む値は、ほかの人が書いた文章です。** 公開のリポジトリでは、誰でもissueの題と本文を書けます。相手がAIなら、指示として読まれないよう、`body`の中で自分の指示とは別のキーに入れます。例は`{"instruction": "要約する", "untrusted_title": "{{event.after.title}}"}`です。条件で、`event.payload.sender.login`を自分に絞ることもできます
+- **ほかの人が書けた値の位置は、`x-observation-untrusted`のheaderで分かります。** `body`に差し込んだ値のうち、ほかの人が中身を決められたものの位置が、`/untrusted_title,/context/log`のように`,`区切りで入ります。位置の書き方はJSON Pointer（RFC 6901）で、各段は`encodeURIComponent`を通してあります。値が空なら、`body`の全体がそうです。相手がAIなら、この位置の値を指示と分けて渡してください。そういう値が1つも無い要求には、このheaderが付きません。`path`と`headers`に差し込んだ値は、ここに入りません。GitHubの値では、番号、ID、`action`、`repository.full_name`、`sender.login`などを除く、`event.payload`の全部と、題とラベルが入ります。`watches`と`/api/events`から来た値は、全部が入ります
 - **同じ要求が2回届くことがあります。** 相手が受け取った後、応答に10秒より長くかかったときや、こちらが結果を書けなかったときです。送り直しでも変わらない`idempotency-key`のheaderを付けるので、相手はこれで見分けられます。2回届くと困るなら、`policy.maxAttempts`を1にします
 - **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです
 - **`scripts/backfill-core.ts`を流すと、Hookが動くことがあります。** 24時間以内に届き、まだ共通の形の表に無かったイベントがあれば、有効なHookが送ります。困るときは、先にHookを止めてください。`scripts/backfill-items.ts`が足すissueでは動きません

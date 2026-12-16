@@ -16,6 +16,7 @@ import {
 } from "../../../src/core/hooks/store"
 import type { ExecutionStatus, Hook, HookDefinition, HookDeps } from "../../../src/core/hooks/types"
 import type { Executor, Statement } from "../../../src/core/types"
+import { showAll } from "../../helpers/boundaries"
 import { migratedExecutor } from "../../helpers/sqlite"
 
 const NOW = Date.parse("2026-12-17T00:00:00Z")
@@ -36,6 +37,7 @@ const depsAt = (now: number): HookDeps => ({
   targets: { notify: { origin: "https://notify.example.com" } },
   secrets: { notify: { token: "S3CRET" } },
   readers: {},
+  boundaries: showAll(["test"]),
   fetch: () => Promise.reject(new Error("送らない")),
   now: () => now,
   log: () => {},

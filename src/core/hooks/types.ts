@@ -1,4 +1,4 @@
-import type { Boundary } from "../boundary"
+import type { Boundaries } from "../boundary"
 import type { Executor, Json } from "../types"
 
 export type Op = "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "exists" | "empty"
@@ -72,7 +72,7 @@ export type PreparedRequest = {
   headers: Record<string, string>
   body: Json | null
   acceptStatus: number[]
-  /** body の中で未信頼の値を差し込んだ位置の JSON Pointer。足す前に書いた executions.request には無い */
+  /** body の中で未信頼の値を差し込んだ位置の JSON Pointer（RFC 6901）。1つも無いときと、足す前に書いた executions.request では、キーが無い */
   untrusted?: string[]
 }
 
@@ -91,8 +91,7 @@ export type HookDeps = {
   targets: Targets
   secrets: Record<string, Record<string, string>>
   readers: Record<string, SourceReader>
-  /** 鍵は source の値 */
-  boundaries?: Record<string, Boundary>
+  boundaries: Boundaries
   fetch: (input: string, init: RequestInit) => Promise<Response>
   now: () => number
   log: (line: string) => void

@@ -1,7 +1,7 @@
 import type { Executor, Json, Statement } from "../types"
 import { conditionPaths, evaluate, groupNeeds, needsOf, type Needs } from "./conditions"
 import { SCHEDULE_SOURCE, scheduleEvent } from "./schedule"
-import { actionPaths, byteLength, prepare } from "./template"
+import { actionPaths, byteLength, prepareWithin } from "./template"
 import { ACTIVE, type ConditionGroup, type ErrorCode, type ExecutionStatus, type HookDefinition, type HookDeps, type Scope } from "./types"
 
 export const EVENTS_PER_TICK = 50
@@ -73,6 +73,7 @@ const eventValue = (row: EventRow): JsonObject => ({
 
 const resourceValue = (row: ResourceRow): JsonObject => ({
   id: row.id,
+  source: row.source,
   type: row.type,
   externalId: row.external_id,
   title: row.title,
@@ -177,8 +178,8 @@ export function matchesTrigger(hook: { id: string; definition: HookDefinition },
 
 type Assembled = { request: string | null; errorCode: ErrorCode | null; error: string | null }
 
-function assemble(definition: HookDefinition, scope: Scope): Assembled {
-  const prepared = prepare(definition.action, scope)
+function assemble(deps: HookDeps, definition: HookDefinition, scope: Scope): Assembled {
+  const prepared = prepareWithin(deps.boundaries, definition.action, scope)
   return prepared.ok ? { request: JSON.stringify(prepared.request), errorCode: null, error: null } : { request: null, errorCode: "template", error: prepared.error }
 }
 
@@ -207,9 +208,9 @@ function firingOf(hook: FiringHook, event: EventRow): Firing {
   }
 }
 
-function fate(f: Firing, scope: Scope, now: number): Assembled & { status: ExecutionStatus; dueAt: number } {
+function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Assembled & { status: ExecutionStatus; dueAt: number } {
   if (f.depth >= DEPTH_MAX) return { ...NOTHING, status: "skipped", dueAt: now, errorCode: "depth_limit" }
-  const assembled = f.delay > 0 ? NOTHING : assemble(f.firing.definition, scope)
+  const assembled = f.delay > 0 ? NOTHING : assemble(deps, f.firing.definition, scope)
   if (f.expiresAt <= now) return { ...assembled, status: "expired", dueAt: now }
   if (f.delay > 0) return { ...assembled, status: "waiting", dueAt: f.event.received_at + f.delay }
   return { ...assembled, status: "pending", dueAt: Math.max(now, f.firing.pausedUntil ?? 0) }
@@ -218,8 +219,8 @@ function fate(f: Firing, scope: Scope, now: number): Assembled & { status: Execu
 /** 送り終わるまでは CHECKABLE に当たらないので、作る時に入れても早く読まれない */
 export const firstCheckAt = ({ action }: HookDefinition, now: number) => (action.track === undefined ? null : now)
 
-function insertExecution(f: Firing, scope: Scope, now: number): Statement {
-  const { status, dueAt, request, errorCode, error } = fate(f, scope, now)
+function insertExecution(deps: HookDeps, f: Firing, scope: Scope, now: number): Statement {
+  const { status, dueAt, request, errorCode, error } = fate(deps, f, scope, now)
   return {
     sql:
       "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at, check_at) " +
@@ -294,7 +295,7 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
       readTo = lastWritten
       break
     }
-    const statement = insertExecution(subject, scope, now)
+    const statement = insertExecution(deps, subject, scope, now)
     written += textBytes(statement)
     lastWritten = subject.event.id
     statements.push(statement)
@@ -359,7 +360,7 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
       }
     })
   const assembled = new Map<string, Assembled>()
-  for await (const { subject, scope } of matchedScopes(exec, deps, live)) assembled.set(subject.executionId, assemble(subject.definition, scope))
+  for await (const { subject, scope } of matchedScopes(exec, deps, live)) assembled.set(subject.executionId, assemble(deps, subject.definition, scope))
   await exec.batch(
     rows.map((row) => {
       const result = assembled.get(row.execution_id)

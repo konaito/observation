@@ -38,7 +38,7 @@ function api(env: Record<string, string> = {}) {
     await next()
   })
   for (const [path, handlers] of Object.entries(ROUTES)) for (const [method, handler] of Object.entries(handlers)) app.on(method, path, handler as unknown as Handler)
-  const bindings = { DB: binding, HOOK_TARGETS: '{"notify":{"origin":"https://notify.example.com"}}', HOOK_SECRETS: JSON.stringify({ notify: { token: SECRET } }), ...env }
+  const bindings = { DB: binding, HOOK_TARGETS: '{"notify":{"origin":"https://notify.example.com"}}', HOOK_SECRETS: JSON.stringify({ notify: { token: SECRET } }), ACCESS_EVENT_CLIENTS: "a.access=test", ...env }
   const call = async (method: string, path: string, body?: unknown) => {
     const response = await app.request(`/api${path}`, { method, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) }, bindings)
     const text = await response.text()
@@ -161,4 +161,24 @@ test("HOOK_SECRETS の形が違っても、Hook を読んで止められる", as
   const { call } = api({ HOOK_SECRETS: `{"notify":"${SECRET}"}` })
   const { id } = (await call("POST", "/hooks", { definition, enabled: true })).body.hook
   expect((await call("PATCH", `/hooks/${id}`, { version: 1, enabled: false })).body.hook.enabled).toBe(false)
+})
+
+test("試すときも明示して動かすときも、設定の sources と eventClients の決まりを使う", async () => {
+  const source = { id: "mail", kind: "gmail", credential: "default", labels: ["INBOX"], everyMinutes: 5, retentionDays: 90, expose: [] as string[] }
+  const make = async (expose: string[]) => {
+    const { db, call } = api({ SOURCES: JSON.stringify([{ ...source, expose }]) })
+    const { lastInsertRowid } = db
+      .prepare("INSERT INTO observation_events (source, type, dedup_key, occurred_at, received_at, payload) VALUES ('mail', 'gmail.thread.received', 'm1', 0, ?, ?)")
+      .run(Date.now(), JSON.stringify({ messageId: "m1", subject: "ひみつの件名" }))
+    const { id } = (await call("POST", "/hooks", { definition: { ...definition, trigger: { event: "gmail.thread.received" }, conditions: [], action: { ...definition.action, body: { text: "{{event.payload.subject}}" } } }, enabled: true })).body.hook
+    const eventId = Number(lastInsertRowid)
+    return { tried: (await call("POST", `/hooks/${id}/test`, { eventId })).body.results[0], ran: await call("POST", `/hooks/${id}/run`, { eventId }) }
+  }
+  const reason = "event.payload.subject は、source mail の決まりで出さない。出すなら、設定の sources の expose に書く"
+  const hidden = await make([])
+  expect([hidden.tried.request, hidden.tried.error]).toEqual([null, reason])
+  expect(hidden.ran).toEqual({ status: 409, body: { error: `要求を組み立てられない: ${reason}` } })
+  const shown = await make(["event.payload.subject"])
+  expect(shown.tried.request).toMatchObject({ body: { text: "ひみつの件名" }, untrusted: ["/text"] })
+  expect(shown.ran).toMatchObject({ status: 201, body: { execution: { request: { untrusted: ["/text"] } } } })
 })

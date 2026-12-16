@@ -155,7 +155,7 @@ export async function resendExecution(exec: Executor, id: string, now: number): 
 
 /** 本文の無い要求は {} と読む。応答に秘密の値が混ざらないよう、HOOK_SECRETS は渡さない */
 export async function respond(c: Context, run: (call: { exec: Executor; deps: HookDeps; caller: Caller; id: string; body: unknown }) => Promise<Reply>): Promise<Response> {
-  const { DB, HOOK_TARGETS, DEV_NO_AUTH } = c.env as HookEnv
+  const env = c.env as HookEnv
   const text = await c.req.text()
   let body: unknown
   try {
@@ -163,7 +163,7 @@ export async function respond(c: Context, run: (call: { exec: Executor; deps: Ho
   } catch {
     return c.json({ error: "本文が JSON でない" }, 400)
   }
-  const deps = hookDeps({ DB, HOOK_TARGETS, DEV_NO_AUTH }, readers)
-  const reply = await run({ exec: d1Executor(DB), deps, caller: c.get("caller"), id: c.req.param("id") ?? "", body })
+  const deps = hookDeps({ ...env, HOOK_SECRETS: undefined }, readers)
+  const reply = await run({ exec: d1Executor(env.DB), deps, caller: c.get("caller"), id: c.req.param("id") ?? "", body })
   return c.json(reply.body, reply.status)
 }

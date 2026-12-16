@@ -11,7 +11,7 @@ const NOW = Date.parse("2026-12-17T00:00:00.123Z")
 const LATER = NOW + ANSWER_WITHIN_MS
 const WAIT_FOR_PERSON = "UPDATE executions SET status = 'waiting', approval = 'pending', due_at = ?1, expires_at = ?1 WHERE id = ?2"
 
-const deps: HookDeps = { targets: {}, secrets: {}, readers: {}, fetch: () => Promise.reject(new Error("送らない")), now: () => NOW, log: () => {} }
+const deps: HookDeps = { targets: {}, secrets: {}, readers: {}, boundaries: {}, fetch: () => Promise.reject(new Error("送らない")), now: () => NOW, log: () => {} }
 
 const counts = async (exec: Executor, statements: Statement[]) => (await exec.batch(statements)).map((r) => r.changes)
 

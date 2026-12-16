@@ -2,7 +2,7 @@ import type { Executor, Statement } from "../types"
 import { needs } from "./conditions"
 import { DEFAULT_MAX_ATTEMPTS, DEPTH_MAX, EVENT_COLUMNS, EXPIRES_AFTER_MS, firstCheckAt, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
 import { nextRun } from "./schedule"
-import { prepare } from "./template"
+import { prepareWithin } from "./template"
 import { ACTIVE, type ErrorCode, type ExecutionStatus, type Hook, type HookDefinition, type HookDeps } from "./types"
 
 export type HookVersion = { hookId: string; version: number; definition: HookDefinition; createdAt: number; createdBy: string | null }
@@ -225,7 +225,7 @@ export async function runHook(exec: Executor, deps: HookDeps, id: string, eventI
   const subject = { event, hook: { id, name: definition.name }, executionId, filter: [], needs: needs(definition) }
   const { value: matched } = await matchedScopes(exec, deps, [subject]).next()
   if (!matched) throw new Error("条件の無い組が返らなかった")
-  const prepared = prepare(definition.action, matched.scope)
+  const prepared = prepareWithin(deps.boundaries, definition.action, matched.scope)
   if (!prepared.ok) return refuse(409, `要求を組み立てられない: ${prepared.error}`)
   const [, inserted] = await exec.batch([
     {
