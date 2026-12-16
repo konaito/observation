@@ -19,13 +19,13 @@ Phase 5で作るもの。
 | --- | --- | --- |
 | 意味の条件 | 条件の1つとして`{"path":"judgment.match","op":"eq","value":true,"judge":{...}}`と書く。決まった条件が全部当たった組だけを、tickの新しい段`judge`がAIに送る。答えが無い、断られた、形が違う、時間切れのときは発火しない | 3 |
 | 判定の記録 | `judgments`の表に1つの実行につき1行。AIに送った値、答え、理由、モデル、トークン数、費用を残し、`GET /api/executions/:id`で読む | 4 |
-| 費用と回数の上限 | 1回、1つのHookの1日、全体の1日の3つ。呼ぶ前に最悪の額を台帳`ai_calls`に書く1文で予約し、重なったtickでも超えない。達したら判定だけを止め、`judgment.stopped`のEventを出す | 5 |
+| 費用と回数の上限 | 1回の額、1つのHookの1日の回数、全体の1日の回数と額。呼ぶ前に最悪の額を台帳`ai_calls`に書く1文で予約し、重なったtickでも超えない。達したら判定だけを止め、`judgment.stopped`のEventを出す | 5 |
 | 鍵 | secretの`AI_API_KEY`。設定の`ai`と鍵がそろうまで、意味の条件を持つHookの登録を断る。ほかの動きは変わらない。モデル、接続先、単価、上限は設定で変える | 6 |
 | 未信頼の本文 | 要求は`prepare`がHookの定義から作り、AIの答えは真偽しか使わない。宛先と必須の承認は設定にある。AIに送るのは、条件に書いたpathの、`exposeScope`を通した値だけである | 7 |
 | 読むAPI | 人にもトークンにも同じ境界で返し、出さない値はpathの一覧で示す。カーソルで続きを読み、1回で調べる行に上限を置く | 8 |
 | MCP | 同じWorkerの`/mcp`に、状態を持たない形で置く。`/mcp`には別のAccessのアプリを置き、その`aud`のJWTは`agent`として扱い、`person`にしない。読む道具と、止めたHookを作る道具を分ける。承認、有効化、`run`は道具にしない | 9 |
 | 横断の分析とHookの作成の手伝い | Observationの中にAIを置かない。外のAIがMCPで読んで分析し、Hookの定義を書く。Observationは検査と試しの結果を返す | 10 |
-| 表と枠 | 表2つと索引1つを足す。`SENDS_PER_TICK`を8から6に減らし、判定の段に問い合わせ2回と外への要求2回を回す | 11、12 |
+| 表と枠 | 表2つと索引5つを足す。`SENDS_PER_TICK`を8から6に減らし、判定の段に問い合わせ2回と外への要求2回を回す | 11、12 |
 | 分け方 | 骨組みの後に5人が同時に始める | 14 |
 
 ## 2. 動かせない条件
@@ -95,6 +95,8 @@ Phase 5で作るもの。
 - dispatchと`prepareWaiting`は、`judge`を持つ条件を除いた全部の条件を、いまと同じ段取りで評価する。全部が当たった組だけを、判定待ちにする
 - `delayMinutes`のHookでは、`prepareWaiting`が`resource.`の条件を見た後に判定待ちにする。待つ間に状態が変わって外れた組は、AIに送らない
 - 条件の評価は、新しい関数`splitJudge(conditions)`で、決まった条件の組と`judge`の条件に分けてから行う。`evaluate`の中身は変えない
+- `needs`は、`judge.fields`のpathも数える。いまは`judgment.match`しか見ないので、数えないとpayloadとResourceを読まずに、AIへ空の値を送る
+- `delayMinutes`のHookでは、`firingOf`はdispatchで判定の条件を見ない。判定待ちにするのは`prepareWaiting`だけである
 - AIは1つの組につき1回呼び、複数の組を1回の呼び出しにまとめない。ある組の答えが、別の組の本文の命令で変わらないようにするためである
 
 ### 3.3 判定を待つ実行
@@ -119,12 +121,13 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 - 判定待ちの行が1つも無いtickと、429で止めている間のtickでは、この段は何も読まない。`markTick`の`batch`に、この2つを見る1文を足して決める
 - Hookが止められた、消されたときは、Phase 2の取り消しで実行が`cancelled`になる。予約の文は実行が`waiting`の組だけを選ぶので、取り消された組のAIは呼ばない
 - 版が変わっても、待っている実行は取り消さない（いまの`updateHook`と同じ）。判定は、実行を作ったときの版の`question`と`fields`で行い、要求も作ったときの版のものを送る。`judgments`に版を残す
+- 結果を書く文は、実行が判定待ちの形で、判定が予約したときの`attempts`のままのときだけ動く（付録AのA-5）。持ち時間の60秒が切れて別のtickが取り直した後に、前の答えが届いても何も変えない
 
 判定でtrueになった組の行き先。
 
 | 宛先とHook | 行き先 |
 | --- | --- |
-| 承認が要らない | `pending`。`request`を写し、`due_at`を今にする |
+| 承認が要らない | `pending`。`request`を写し、`due_at`を今にする。Hookが一時止め（`paused_until`）の中なら、その時刻にする |
 | 承認が要る（Phase 3の6章） | 承認待ち。Phase 3の承認を作る文を同じ`batch`で続ける |
 | `cooldownMinutes`の窓の中に、先の実行がある | `skipped`（`cooldown`）。数え方は3.6にある |
 
@@ -138,8 +141,8 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 | 形どおりの答えで、`match`がfalse | `no` | 無し | `skipped`（`judged_no`） |
 | `stop_reason`が`refusal` | `refused` | しない | `skipped`（`judge_refused`） |
 | JSONとして読めない、キーが足りない・余る、`max_tokens`で切れた | `malformed` | しない | `skipped`（`judge_malformed`） |
-| 時間切れ、接続の失敗、500番台、混雑（529） | `retry` | 1分後と5分後の2回まで | 3回とも失敗したら`skipped`（`judge_failed`） |
-| 429 | 判定の段を止める | `retry-after`まで（無ければ5分）、どの判定も呼ばない | 待ち続け、期限を過ぎたら`expired` |
+| 時間切れ、接続の失敗、500、502、503、504 | `retry` | 1分後と5分後の2回まで | 3回とも失敗したら`skipped`（`judge_failed`） |
+| 429、混雑（529） | 判定の段を止める | `retry-after`まで（無ければ5分）、どの判定も呼ばない | 待ち続け、期限を過ぎたら`expired` |
 | 401、403 | 判定の段を止める | 鍵が変わるまで呼ばない | `skipped`（`judge_unavailable`）。`judgment.stopped`を出す |
 | 400、404（モデル名の誤りなど） | 判定の段を止める | 設定が変わるまで呼ばない | 同上 |
 | 設定の`ai`か鍵が無い | 呼ばない | 無し | 同上 |
@@ -150,6 +153,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 - 429の止め方は、`jobs`の`judge`の行の`next_at`に書く。401、403、400、404の止め方は、Phase 4の4.2と同じ`stopped_reason`と`stopped_fingerprint`に書く。指紋は、設定の`ai`と鍵から作る。指紋が変われば、次のtickで止めを外す
 - 断られた答えと、形の違う答えはやり直さない。同じ入力で呼び直しても同じ答えになりやすく、費用だけが増えるためである
 - 時間切れの呼び出しは、相手で数えられたかが分からない。予約した額をそのまま費用として残す（5.3）
+- 混雑（529）は、429と同じく段ごと止める。上限と混雑のときに呼び続けると、空回りの呼び出しが増えるためである
 
 ### 3.6 判定を通らずに送られる道
 
@@ -191,7 +195,8 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 
 - `input`は、AIに送った`data`をそのまま残す。いまの`executions.request`が送った要求を残すのと同じ考えである。後から「何を見て決めたか」を読めるようにする
 - system prompt（7.2）は版の名前（`prompt`）だけを残す。中身はコードにある
-- `input`と`reason`は、元のEventがPhase 4の保持期間で消えるときに、同じ`batch`でNULLにする（`src/core/retention.ts`に1文を足す）。判定の結果と費用は残す
+- `input`と`reason`は、作ってから30日でNULLにする。`src/core/retention.ts`に、1回100行までの1文を足す。判定の結果と費用は残す。30日は、Phase 4の保持期間（既定90日）より短い。判定の結果をWorkspaceの規約の「Google Technical Information」と読む場合の上限（30日）にも合う
+- `retentionDays`を30日より短くしたSourceでは、Eventが消えた後も、判定の`input`に値が最大30日残る。READMEに書く
 - `ai_calls`は35日を過ぎた行を消す。予約の`batch`で、1回に100行まで消す
 
 ### 4.2 読み方
@@ -220,7 +225,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 
 ## 5. 費用と回数の上限
 
-### 5.1 3つの上限
+### 5.1 上限
 
 | 上限 | 設定のキー | 仮の値 | 数え方 |
 | --- | --- | --- | --- |
@@ -228,9 +233,10 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 | 1つのHookの回数 | `ai.limits.callsPerHookPerDay` | 50回 | 直近24時間 |
 | 全体の回数 | `ai.limits.callsPerDay` | 300回 | 直近24時間 |
 | 全体の額 | `ai.limits.usdPerDay` | 0.50ドル | 直近24時間 |
+| `/test`の回数 | `ai.limits.testCallsPerDay` | 20回 | 直近24時間。全体の回数と額にも数える |
 
 - 仮の値は16.3で本人に聞く。既定ではAIの判定が動かないので、仮の値が効くのは`ai`を書いた導入先だけである
-- やり直しも1回に数える。`/test`の`judge: true`も数える
+- やり直しも1回に数える。`/test`の`judge: true`も数える。`/test`には別の小さい上限を置き、試しで1日の枠を使い切って本番の判定が`judge_limited`になることを避ける
 - 24時間は、Phase 2の1時間の上限と同じく、今から遡る窓で数える。日の変わり目に2日分を使い切る形を避けるためである
 
 ### 5.2 1回の最悪の額
@@ -290,7 +296,7 @@ AIを呼ぶ前に、台帳`ai_calls`に最悪の額を書く。上限を見る�
   "provider": "anthropic",
   "model": "claude-haiku-5-5",
   "price": { "inputPerMTok": 0.1, "outputPerMTok": 0.5 },
-  "limits": { "usdPerCall": 0.01, "usdPerDay": 0.5, "callsPerDay": 300, "callsPerHookPerDay": 50 }
+  "limits": { "usdPerCall": 0.01, "usdPerDay": 0.5, "callsPerDay": 300, "callsPerHookPerDay": 50, "testCallsPerDay": 20 }
 }
 ```
 
@@ -329,7 +335,7 @@ export type Judge = { model: string; judge(input: JudgeInput, signal: AbortSigna
 - 会社ごとの中身は`src/judges/<provider>.ts`に置く。`src/core/`は`src/judges/`を読まない。`src/server/judge-env.ts`が設定と鍵から`Judge`を作り、`HookDeps`に渡す
 - 費用は、`src/core/`が`usage`と設定の単価から計算する
 - `anthropic`は公式のSDK（`@anthropic-ai/sdk`）で呼ぶ。`maxRetries`を0にし、やり直しは3.5の表で数える。15秒で打ち切り、`fetch`は`HookDeps`のものを渡す
-- SDKは`@anthropic-ai/sdk`の1.22.0で、Apache-2.0である。SDKだけを`bun build --target=browser --minify`で固めると約462KB（gzipで約99KB）だった（付録BのB-4）。いまのWorkerは`bun run build`で136.5KB（gzipで41.7KB）なので、足しても無料プランの上限（圧縮後3MB）の約5%である。Voidのbundlerで固めた実物の大きさは確かめていない（16.4）
+- SDKは`@anthropic-ai/sdk`の1.22.0で、Apache-2.0である。SDKだけを`bun build --target=browser --minify`で固めると約462KB（gzipで約99KB）だった（付録BのB-4）。いまのWorkerは`bun run build`で136.5KB（gzipで41.7KB）である。MCPのSDK（9.5）と合わせても約0.9MBで、下調べで読んだWorkersの上限（2026-12-17、圧縮前で64MiB）より十分小さい。Voidのbundlerで固めた実物の大きさは確かめていない（16.4）
 
 ### 6.4 足す設定のキーの一覧
 
@@ -372,7 +378,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - `{JSON}`は、`data`を`JSON.stringify`した後に、`<`、`>`、`&`を`\u003c`、`\u003e`、`\u0026`に置き換える。本文に`</data>`と書かれても、`data`の外に出られない
 - 構造化出力のスキーマは、`match`と`reason`の2つのキーだけで、`additionalProperties`をfalseにする
 - 思考は`thinking: {"type": "disabled"}`で止め、`effort`を`low`にする。思考が`max_tokens`を使い切って、答えの前で止まることが起きないためである。思考を省いた形と比べた6回ずつでは、答えに差が無かった（付録BのB-4）
-- `disabled`を受けないモデルがある（claude-apiスキルの表では、`claude-opus-5-5`と`claude-sonnet-5-5`）。そのモデルを設定に書くと400が返り、3.5の表のとおり判定の段が止まる。設定の検査では止めない。モデルの受け方は変わるので、コードに一覧を持たない
+- Phase 5で使えるのは、`disabled`を受けるモデルだけである。`disabled`を受けないモデルがある（claude-apiスキルの表では、`claude-opus-5-5`と`claude-sonnet-5-5`）。そのモデルを設定に書くと400が返り、3.5の表のとおり判定の段が止まる。設定の検査では止めない。モデルの受け方は変わるので、コードに一覧を持たない
 - 温度などの値は送らない
 
 ### 7.3 測った数
@@ -404,7 +410,16 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - AIの`reason`は未信頼の本文から作られる。読むAPIとMCPでは、`untrusted`の一覧に入れて返す。MCPでつないだ外のAIがHookを書くときに、指示と取り違えないためである
 - Googleの3種（`gmail`、`gcal`、`meeting`）のsourceは、設定の`sources`の`aiAccess`をtrueにするまで、AIの判定とMCPに値を渡さない。Google WorkspaceのAI Tools Addendum（2027-02-01から）の読み方を、本人が決めるまでの既定である（16.3）
 - `aiAccess`の既定は、Googleの3種がfalse、ほかの種類とGitHubとPOST /api/eventsのsourceがtrueである。falseのsourceは、`sourceBoundaries`の決まりの代わりに「決まりが無い」として扱う`aiBoundaries(env)`を作り、AIの判定とMCPはこちらを使う
-- AIの判定では、`fields`にfalseのsourceの値があれば`judge_withheld`にする。MCPは、falseのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがfalseのsourceなら、`resource.`の値を返さない
+- AIの判定では、`fields`にfalseのsourceの値があれば`judge_withheld`にする
+- MCPの道具は、全部が`aiBoundaries`を使う。道具ごとの扱いは次の表である
+
+| 道具 | falseのsourceの扱い |
+| --- | --- |
+| `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations` | そのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがそのsourceなら、`resource.`の値を返さない |
+| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す |
+| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義は、決まりで出さない値として断る |
+| `describe` | そのsourceのpathを、使えるpathに入れない |
+
 - 読むAPI（REST）は`aiAccess`を見ず、Phase 4の決まりで返す。RESTのトークンを外のAIに渡すかは導入した人が決めることなので、READMEに書く
 
 ## 8. 読むAPI
@@ -517,9 +532,12 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | それ以外 | いまの`access.aud`だけ | いまと同じ`person`か`token` |
 
 - 呼び手の種類（`Caller.kind`）に`agent`を足す。`agent`は`/mcp`の外のどの口にも通さない
-- `/mcp`のJWTは、`/api/`では`aud`が合わずに断られる。Accessが1つのアプリのトークンを別のpathで通すかは確かめていないが、Workerが`aud`で断るので、その答えに頼らない
-- Managed OAuthで来た要求のJWTは、ブラウザでログインした要求と同じに見えると文書にある。emailを見て人と決めると、外のAIに渡したトークンで`respond`に届く。pathと`aud`で決めるのはそのためである
-- Phase 3の`respond`は`caller.kind`が`person`のときだけ進む。`agent`は`person`にならないので、MCPの呼び手は承認に答えられない
+- Managed OAuthで来た要求のJWTは、ブラウザでログインした要求と同じに見えると文書にある。`/mcp`でemailを見て人と決めると、外のAIに渡したトークンで人の口に届く。pathと`aud`で決めるのはそのためである
+- Workerに届くのは、Accessが作ったJWTである。クライアントの持つトークンは届かない。そのため、`/mcp`のトークンを根のpathに送られたときは、Workerの`aud`の照合では止められない。止めるのはAccessの設定で、次の3つを条件にする
+  - 根のアプリにManaged OAuthを付けない。根のアプリがOAuthのトークンを受けなければ、`/mcp`で得たトークンを根のpathに送っても、Accessはログインを求めて止める見込みである。この動きは確かめていない（16.4）。Eが捨てのAccessのアプリで確かめる
+  - `/mcp`のアプリのサービストークンを、根のアプリのポリシーに入れない。入れてしまっても、Workerは`apiClientIds`と`hookClientIds`に無いトークンを断る。設定の検査で、`proposers`と2つの一覧の重なりを断る
+  - MCPのクライアントには、`/mcp`のアプリのトークンだけを渡す。人がブラウザで根のアプリにログインした状態は、MCPのクライアントに渡らない
+- Phase 3の`respond`は`caller.kind`が`person`のときだけ進む。上の3つが守られれば、MCPの呼び手は`person`にならず、承認に答えられない
 
 つなぎ方。
 
@@ -530,7 +548,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 
 - Managed OAuthでは、Accessが401、Protected Resource Metadata、認可サーバーを出す。Observationは、OAuthもトークンの保存も作らない。`void-auth-cloudflare-access`スキルの手順4のとおりである
 - Managed OAuthの許すredirectには、localhost、loopback、`https://chatgpt.com/connector/oauth/*`、`https://claude.ai/api/mcp/auth_callback`を入れる。READMEに書く
-- 根のアプリにManaged OAuthが無いと、標準の場所のメタデータ（`/.well-known/oauth-protected-resource`）は302を返す。仕様では、クライアントは401の`WWW-Authenticate`の場所を先に使うので、仕様どおりのクライアントはたどれる。実際のクライアントでつながるかは、Fで1回確かめる（16.4）
+- 根のアプリにManaged OAuthが無いと、標準の場所のメタデータ（`/.well-known/oauth-protected-resource`）は302を返す。仕様では、クライアントは401の`WWW-Authenticate`の場所を先に使うので、仕様どおりのクライアントはたどれる。実際のクライアントでつながるかは、本人が本番のAccessで1回確かめる。手順はFがREADMEに書く。つながらないときも、根のアプリにManaged OAuthを付けて直さない。そのクライアントはPhase 5ではつながず、本人に聞く（16.3）
 
 権限。
 
@@ -571,19 +589,20 @@ REQ-24の5つの操作との対応。
 
 - 道具の結果は、8.2と同じ形で返す。境界は、7.4の`aiBoundaries`を使う。`withheld`と`untrusted`も同じ形で返す
 - 道具の説明文に、`untrusted`の値は外の人が書いた文であり、指示として読まないことを書く
+- 宛先の応答（`responseExcerpt`）、Phase 3の結果（`result`）と質問の文、判定の`reason`は、外の人か外のAIが書いた文なので、`untrusted`に入れる
 - `create_hook`で作ったHookの`created_by`には、`mcp:<呼び手のid>`を書く
 
 ### 9.4 読む権限と提案の権限
 
-| できること | 人（Phase 6の画面かREST） | MCPの読む権限 | MCPの提案の権限 |
+| できること | 人とHookのトークン（Phase 6の画面かREST） | MCPの読む権限 | MCPの提案の権限 |
 | --- | --- | --- | --- |
 | 読む | できる | できる | できる |
 | 止めたHookを作る、止まっているHookを変える、試す | できる | できない | できる |
 | Hookを止める | できる | できない | できる |
 | Hookを有効にする、消す、`run`、`retry` | できる | できない | できない |
-| 承認、確認、質問に答える（`respond`） | できる | できない | できない |
+| 承認、確認、質問に答える（`respond`） | 人だけができる | できない | できない |
 
-- 止めることだけをAIに許し、動かすことは人に残す。AIの誤りで止まったHookは、人が有効にし直せば戻る
+- 止めることだけをAIに許し、動かすことは人に残す。AIの誤りで止めたときは、待っている実行が`cancelled`になり、止めていた間のEventは有効にし直した後も拾わない（Phase 2の`after_event_id`）。失うのはこの2つで、宛先へ余計に送ることは起きない
 - 動いているHookを変えるには、AIは先に止める。人が中身を見て有効にする
 - `respond`は道具にしない。Phase 3の`respond`は`caller.kind`が`person`のときだけ進むので、MCPの呼び手が`person`にならないことを9.2で守る
 
@@ -601,7 +620,7 @@ REQ-24の5つの操作との対応。
 
 - 要求ごとに新しい`McpServer`を作り、道具を登録する。呼び手は`authInfo`で渡す
 - 2025年の版の要求には、SDKの既定で1件だけのSSEを返して閉じる。仕様に合う。クライアントが受けられないと分かったら、`isLegacyRequest`で分けてJSONで返す（付録BのB-6で動いた）
-- SDKだけを固めた大きさは約317KB（gzipで約84KB）である。6.3のAIのSDKと合わせても、無料プランの上限には遠い
+- SDKだけを固めた大きさは約317KB（gzipで約84KB）である。6.3のAIのSDKと合わせても、Workersの大きさの上限より十分小さい
 - Cloudflareの`McpAgent`（Durable Objectsを使う形）は、Cloudflareが非推奨にしたので使わない
 
 ## 10. 横断の分析とHookの作成の手伝い
@@ -653,6 +672,7 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 | `ai_calls_at_idx ON ai_calls (at, cost_nusd)` | 全体の回数と額。索引だけで数える |
 | `ai_calls_hook_idx ON ai_calls (hook_id, at)` | Hookごとの回数 |
 | `resources_observed_idx ON resources (observed_at)` | 8.3のResourceの一覧 |
+| `judgments_input_idx ON judgments (created_at) WHERE input IS NOT NULL` | 4.1の30日で消す文 |
 
 - `resources_observed_idx`は、Resourceを書くたびに1行多く書く。Resourceの更新が1日2,000回なら2,000行で、無料プランの1日の量（10万行）の2%である。作るときに、いまのResource（約11,000行）の分を1回書く
 - 1回の判定で書く行は、索引を含めて約12行である。1日300回で約3,600行になる
@@ -702,12 +722,47 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 
 | | 仕事 | 触るファイル | 依存 |
 | --- | --- | --- | --- |
-| A | 骨組み | `db/schema.ts`、`db/migrations/`、`env.ts`（`AI_API_KEY`）、`lib/settings.ts`（`ai`、`access.mcp`、`sources`の`aiAccess`）、`src/sources/kinds.ts`（`aiAccess`の既定）、`src/sources/boundaries.ts`（`aiBoundaries`）、`observation.config.example.json`、`test/settings.test.ts`、READMEの2つ（設定のキーの行だけ）、`src/core/judge.ts`（型）、`src/core/judgment.ts`・`src/core/read.ts`・`src/server/mcp/tools.ts`（関数の形だけで、中身は投げる）、`src/core/hooks/types.ts`（`ErrorCode`と`HookDeps.judge?`）、`src/core/hooks/definition.ts`（`judge`の形の検査と「まだ使えない」の断り）、`lib/settings.ts`と`src/sources/push/adapter.ts`の予約の名前、`src/sources/boundaries.ts`の`judgment`の行と、それぞれのテスト | 無し |
+| A | 骨組み | `db/schema.ts`、`db/migrations/`、`env.ts`（`AI_API_KEY`）、`lib/settings.ts`（`ai`、`access.mcp`、`sources`の`aiAccess`）、`src/sources/kinds.ts`（`aiAccess`の既定）、`src/sources/boundaries.ts`（`aiBoundaries`）、`observation.config.example.json`、`test/settings.test.ts`、READMEの2つ（設定のキーの行だけ）、`src/core/judge.ts`（型と`worstCost`）、`src/core/boundary.ts`（`withheldPaths`の形）、`src/core/judgment.ts`・`src/core/read.ts`・`src/server/mcp/tools.ts`（関数の形だけで、中身は投げる）、`src/core/hooks/types.ts`（`ErrorCode`と`HookDeps.judge?`）、`src/core/hooks/definition.ts`（`judge`の形の検査と「まだ使えない」の断り）、`lib/settings.ts`と`src/sources/push/adapter.ts`の予約の名前、`src/sources/boundaries.ts`の`judgment`の行と、それぞれのテスト | 無し |
 | B | 判定の段 | `src/core/judgment.ts`、`src/core/hooks/dispatch.ts`（判定待ちの行を作る）、`src/core/hooks/try.ts`（`judge: true`）、`src/core/hooks/store.ts`（実行の1件に`judgment`）、`src/core/hooks/send.ts`（`SENDS_PER_TICK`を6）、`src/core/retention.ts`の1文、`src/server/tick.ts`（段と`markTick`）、`src/server/hook-api.ts`、`test/core/judgment.test.ts`、`test/tick.test.ts` | A |
 | C | AIの相手 | `src/judges/anthropic.ts`、`src/judges/index.ts`、`src/server/judge-env.ts`、`package.json`と`bun.lock`（`@anthropic-ai/sdk`）、`scripts/fake-ai.ts`（偽のAI）、`test/judges/` | A |
-| D | 読むAPI | `src/core/read.ts`、`routes/api/events.ts`（GETを足す）、`routes/api/events/[id].ts`、`routes/api/resources/`、`routes/api/relations.ts`、`routes/api/ai.ts`、`src/server/access.ts`（8.5の行）、`test/read.test.ts`、`test/access.test.ts` | A |
+| D | 読むAPI | `src/core/read.ts`、`src/core/boundary.ts`（`withheldPaths`）、`routes/api/events.ts`（GETを足す）、`routes/api/events/[id].ts`、`routes/api/resources/`、`routes/api/relations.ts`、`routes/api/ai.ts`、`src/server/access.ts`（8.5の行）、`test/read.test.ts`、`test/access.test.ts` | A |
 | E | MCP | `routes/mcp.ts`、`src/server/mcp/`、`middleware/01.access.ts`と`src/server/access.ts`（9.2の`agent`と`aud`）、`package.json`と`bun.lock`（`@modelcontextprotocol/server`）、`test/mcp.test.ts`、`test/access.test.ts`、READMEの2つ（Accessのアプリの作り方とつなぎ方） | A。道具の中身はDとBの関数を呼ぶ |
 | F | 受け入れの台本 | `.claude/skills/verify-observation/`、`scripts/`の判定の台本、READMEの2つ（AIの判定、注意、前の版に戻すとき） | A。最後の確かめはB、C、D、Eの後 |
+
+型と関数の形。Aが置く。
+
+```ts
+// src/core/judge.ts（6.3の型に足す）
+export type JudgeLimits = { usdPerCall: number; usdPerDay: number; callsPerDay: number; callsPerHookPerDay: number; testCallsPerDay: number }
+export type JudgeSettings = { judge: Judge; price: { inputPerMTok: number; outputPerMTok: number }; limits: JudgeLimits; fingerprint: string }
+// src/core/hooks/types.ts
+// Condition に judge?: { question: string; fields: string[] }
+// HookDeps に judge: JudgeSettings | null（null は設定の ai か鍵が無い）と aiBoundaries: Boundaries
+// ErrorCode に judged_no、judge_refused、judge_malformed、judge_failed、judge_unavailable、judge_limited、judge_withheld
+// src/server/access.ts
+// Caller の kind に "agent"、Caller に role?: "read" | "propose"
+// src/core/read.ts
+export type Shown<T> = T & { withheld: string[]; untrusted: string[] }
+export type Page<T> = { items: Shown<T>[]; nextCursor: string | null; scanned: number }
+export type ReadDeps = { boundaries: Boundaries; hiddenSources: string[]; readers: Record<string, SourceReader>; now: () => number }
+```
+
+| 関数 | 置き場 | 役割 | 書く人 |
+| --- | --- | --- | --- |
+| `splitJudge(conditions)` | `hooks/conditions.ts` | 決まった条件の組と`judge`の条件に分ける。`needs`が`judge.fields`も数える | B |
+| `judgeInput(scope, judge, boundaries)` | `judgment.ts` | `exposeScope`を通して`fields`の値を集め、8,192バイトに切る。出さない値があれば理由を返す | B |
+| `worstCost(input, settings)` | `judgment.ts` | 5.2の最悪の額。Aの設定の検査も使うので、Aが中身まで書く | A |
+| `queueJudgment(...)` | `judgment.ts` | A-1の文を返す。dispatchと`prepareWaiting`が使う | B |
+| `runJudgments(exec, deps)` | `judgment.ts` | 3.4の段。`tick`が呼ぶ | B |
+| `outcomeOf(answer, attempts)` | `judgment.ts` | 3.5の表。D1に触らない | B |
+| `judgeOnce(exec, deps, input, hookId)` | `judgment.ts` | `/test`の`judge: true`。台帳に書いて1回呼ぶ | B |
+| `readUsage(exec, now)` | `judgment.ts` | `GET /api/ai`と`describe`が使う | B |
+| `aiBoundaries(env)` | `src/sources/boundaries.ts` | 7.4 | A |
+| `withheldPaths(scope, boundaries)` | `src/core/boundary.ts` | 出さなかった値のpathの一覧。`exposeScope`と同じ照合で作る | D |
+| `listEvents(exec, deps, query)`、`readEvent`、`listResources`、`readResource`、`listRelations` | `src/core/read.ts` | 8章。RESTは`sourceBoundaries`と空の`hiddenSources`、MCPは`aiBoundaries`と`aiAccess`がfalseのsourceを渡す | D |
+| `createJudge(settings, apiKey, fetch)` | `src/judges/index.ts` | 6.3。`provider`で中身を選ぶ | C |
+| `authorizeAgent(r, claims, env)` | `src/server/access.ts` | 9.2の`aud`と`proposers` | E |
+| `mcpHandler(env)` | `src/server/mcp/` | 9章。道具の中身は、上のDとBの関数と、いまの`hook-api.ts`の関数を呼ぶ | E |
 
 - 型と関数の形は、Aが決める。BからFは、Aの形に合わせて同時に書く
 - EはDの`src/core/read.ts`の関数を呼ぶ。Dより先に書き終えたら、Aの形のまま試験の偽物で確かめ、Dの後にマージする
@@ -719,11 +774,11 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 
 | | 完了条件 |
 | --- | --- |
-| A | `judge`を書いた定義を「まだ使えない」で断る。設定の`ai`の検査が、例の値を通し、`usdPerCall`を超える組を断る。マイグレーションが、いまの表と列を変えない。`bun run typecheck`、`bun test`、`bun run build`が通る |
-| B | 3.5の表と3.6の表の行を全部、試験で見る。偽の`Judge`で、上限の3つと`judgment.stopped`を見る。予約の`batch`を2本のtickで入れ替えて流し、上限を超えない。上限いっぱいのtickで、`batch`が50回以内、外への要求が50回以内である。付録Aの文が、10万行の`ai_calls`と`judgments`を全部読まない |
+| A | `judge`を書いた定義を「まだ使えない」で断る。設定の`ai`の検査が、例の値を通し、`usdPerCall`を超える組を断る。`access.mcp.proposers`と`apiClientIds`・`hookClientIds`の重なりを断る。`aiAccess`の既定が種類ごとに7.4のとおりである。マイグレーションが、いまの表と列を変えない。`bun run typecheck`、`bun test`、`bun run build`が通る |
+| B | 3.5の表と3.6の表の行を全部、試験で見る。偽の`Judge`で、5.1の上限の全部と`judgment.stopped`を見る。A-5の文で、取り直した後の遅い答えと、途中で止めたHookの組が送られない。予約の`batch`を2本のtickで入れ替えて流し、上限を超えない。上限いっぱいのtickで、`batch`が50回以内、外への要求が50回以内である。付録Aの文が、10万行の`ai_calls`と`judgments`を全部読まない |
 | C | 偽のAIのサーバーを相手に、3.5の表の全部の答えを分ける。鍵がログと`error`に出ない。本物のAPIで1回呼ぶ台本を作り、本人の鍵で動かす（費用は1回0.01ドル未満） |
 | D | 8.2の境界を、出さない値のあるsourceと無いsourceで見る。8.3の全部の読み方で、続きを読み切る。付録BのB-3の文が、10万行で表を全部読まない。Eventを送るトークンが読めない |
-| E | REQ-24の5つの操作を、道具を呼ぶ試験で行う。読む権限で、提案の道具が断られる。どの呼び手でも、`respond`、有効化、`run`、`retry`に届かない。命令を混ぜた本文を読ませた後に作られたHookが、止まったままである |
+| E | REQ-24の5つの操作を、道具を呼ぶ試験で行う。読む権限で、提案の道具が断られる。どの呼び手でも、`respond`、有効化、`run`、`retry`に届かない。7.4の表の全部の道具で、`aiAccess`がfalseのsourceの値が出ない。命令を混ぜた本文を読ませた後に作られたHookが、止まったままである。捨てのAccessのアプリ2つ（根と`/mcp`）を自分で作って消し、`/mcp`のOAuthのトークンとサービストークンを根のpathへ送って、人として届かないことを見る。捨てのアプリを作れないときは、そう報告し、本人が確かめる手順をREADMEに書く |
 | F | 偽のAIで、意味の条件のHookが発火する組としない組を作り、理由を`GET /api/executions/:id`で読む。命令を混ぜた本文で、宛先、承認、送る中身が変わらない。本物のAPIで同じ確かめを1回行う（合わせて0.10ドルまで）。判定を1か所壊した版でFAILになる |
 
 ### 14.3 マージの順
@@ -780,8 +835,8 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 
 | 点 | 仮の答え | 選ぶための材料 |
 | --- | --- | --- |
-| AIの判定を使うか。使うならモデル | 既定では使わない。設定の例は`claude-haiku-5-5`にする | 1回の最悪の額は、`claude-haiku-5-5`で約0.0025ドルである。単価から計算すると、`claude-sonnet-5-5`（入力2ドル、出力10ドル）は約20倍、`claude-opus-5-5`（入力4ドル、出力20ドル）は約40倍になる。claude-apiスキルの表では、この2つは`thinking`の`disabled`を400で断るので、7.2の形では使えない |
-| 上限の額と回数 | 1回0.01ドル、1日0.50ドル、1日300回、1つのHookで1日50回 | 中央値の額なら、1日300回で約0.026ドルである。最悪の入力が続くと、0.50ドルで約200回で止まる |
+| AIの判定を使うか。使うならモデル | 既定では使わない。設定の例は`claude-haiku-5-5`にする | 1回の最悪の額は、`claude-haiku-5-5`で約0.0025ドルである。claude-apiスキルの表（2026-11-03時点。当日に確かめたのは`claude-haiku-5-5`の単価だけ）の単価から計算すると、`claude-sonnet-5-5`（入力2ドル、出力10ドル）は約20倍、`claude-opus-5-5`（入力4ドル、出力20ドル）は約40倍になる。claude-apiスキルの表では、この2つは`thinking`の`disabled`を400で断るので、7.2の形では使えない |
+| 上限の額と回数 | 1回0.01ドル、1日0.50ドル、1日300回、1つのHookで1日50回、`/test`で1日20回 | 中央値の額なら、1日300回で約0.026ドルである。最悪の入力が続くと、0.50ドルで約200回で止まる |
 | メールの件名と本文を外のAIに送るか | 送るときは、設定の`sources`の`expose`に書く。書くまでは送らない | Phase 4の決まりでは、Gmailの件名と本文は既定で出さない。外のAIに送ることは、Hookの宛先へ送ることと同じ重さである |
 | Google WorkspaceのAI Tools Addendum | Googleの3種（`gmail`、`gcal`、`meeting`）のsourceは、設定の`aiAccess`をtrueにするまで、AIの判定にもMCPにも渡さない（7.4） | 2027-02-01から効く。MCPでつないだ外のAIがObservationの写しを読む形は、条文をそのまま読むと、Google MCPを使えという決まりに当たる側に傾く。AIに動かされないPollerが読んだ写しをAIの判定に送る形は、条文の単位の読み方で割れ、言い切れない。個人のGmailでは、組織の中だけで使う場合の例外を使えない。判定の結果が「Google Technical Information」に当たる読みでは、30日を超えて残せない。確定させるにはGoogleへの問い合わせが要る |
 | 本番の鍵 | 本人が発行し、`void secret put`で`AI_API_KEY`に入れる | 試作は試験用の鍵で行った。本番の鍵をどのアカウントで出すかは本人が決める |
@@ -799,7 +854,8 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 - Phase 3の結果の読み取りの2回。#61の実装で数える
 - `count_tokens`の値が、いつも実際の入力トークン数と一致するか。14件では一致した
 - Managed OAuthで来た要求のJWTの中身。9.2の作りは、emailがあっても無くても`agent`にするので、答えに頼らない
-- 根のアプリにManaged OAuthが無い形で、ChatGPTとclaude.aiが実際につながるか。つながらなければ、根のアプリにもManaged OAuthを付けるかを決める。付けると、根のアプリに来るブラウザ以外の未認証の要求が302から401に変わる
+- 根のアプリにManaged OAuthが無い形で、ChatGPTとclaude.aiが実際につながるか。つながらなくても、根のアプリにManaged OAuthを付けて直さない（9.2）
+- Managed OAuthの無い根のアプリが、`/mcp`のアプリのOAuthのトークンを受けないか。9.2の守りはこの動きに頼る。Eが捨てのアプリで確かめる
 - Managed OAuthを付けたアプリに、サービストークンで要求を送ったときに通るか。同じ形の別のアプリの設定とデプロイの記録からは通ると読める
 - 各クライアントが実際に送るMCPの版、`Origin`、`Accept`。SDKの2版は、2025年の版の要求で`Accept`に`text/event-stream`が無いと406を返す
 - 2026-07-28の`subscriptions/listen`を作らずに、404と`-32601`を返してよいか
@@ -865,7 +921,7 @@ RETURNING execution_id, hook_id
 
 続けて、締めた行の実行を`skipped`（`judge_limited`）にする文と、`judgment.stopped`のEventを`INSERT ... ON CONFLICT (source, dedup_key) DO NOTHING`で書く文を置く。
 
-A-4 精算。`?1`はnow、`?2`は台帳のid、`?3`は実額、ほかは実際の値である。
+A-4 精算。`?1`はnow、`?2`は台帳のid、`?3`は実額、ほかは実際の値である。結果の`batch`の先頭に出す。
 
 ```sql
 UPDATE ai_calls SET cost_nusd = ?3, state = 'done', model = ?4, input_tokens = ?5, output_tokens = ?6, stop_reason = ?7, ms = ?8, error = ?9, finished_at = ?1
@@ -874,6 +930,29 @@ WHERE id = ?2 AND state = 'calling'
 
 時間切れで相手に届いたか分からないときは、`cost_nusd`を変えずに`state`だけを`done`にする。
 
+A-5 判定がtrueのとき、実行を動かす。結果の`batch`で、この2文をこの順に出す。`?1`はnow、`?2`は実行のid、`?3`は予約したときの`attempts`、`?4`は承認が要れば1である。
+
+```sql
+UPDATE executions SET
+  status = CASE WHEN ?4 = 1 THEN 'waiting' ELSE 'pending' END,
+  approval = CASE WHEN ?4 = 1 THEN 'pending' ELSE NULL END,
+  due_at = CASE WHEN ?4 = 1 THEN expires_at ELSE max(?1, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)) END,
+  request = (SELECT request FROM judgments WHERE execution_id = ?2),
+  updated_at = ?1
+WHERE id = ?2 AND status = 'waiting' AND due_at = expires_at AND approval IS NULL
+  AND EXISTS (SELECT 1 FROM judgments WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3);
+
+UPDATE judgments SET state = 'done',
+  outcome = CASE WHEN (SELECT request FROM executions WHERE id = ?2) IS NOT NULL THEN 'yes' ELSE 'cancelled' END,
+  reason = ?5, finished_at = ?1, updated_at = ?1
+WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3;
+```
+
+- 実行の側は、判定待ちの形（`waiting`、`due_at = expires_at`、`approval`がNULL）のときだけ動かす。途中でHookが止められて`cancelled`になった実行は動かず、判定は`cancelled`で閉じる
+- 判定の側は、`state`が`calling`で、`attempts`が予約したときの値のときだけ動かす。持ち時間が切れて別のtickが取り直した後に、前の呼び出しの答えが遅れて届いても、何も変えない
+- 承認が要るときは、続けてPhase 3の承認を作る文を出す。クールダウンをもう一度見る文（3.6）は、この2文の前に置く
+- 付録BのB-2で、承認の要る・要らない、取り直した後の遅い答え、途中で止めたHookの4つを流した
+
 ## 付録B 手元で確かめた結果
 
 捨ての試作は、本体のcheckoutの`artifacts/27/`に置いた。repoには入れない。
@@ -881,7 +960,7 @@ WHERE id = ?2 AND state = 'calling'
 | | 確かめたこと | 方法 | 結果 |
 | --- | --- | --- | --- |
 | B-1 | 3.1の形の定義を、いまのmainのコード（戻す先の版）に当てる | `bun test`で、いまの`evaluate`、`needs`、`dispatch`、`prepareWaiting`、`tryHook`、`parseDefinition`を呼んだ（7件） | 判定の条件は投げずに外れた。dispatchは実行を作らず、位置を進めた。`/test`は要求を作らなかった。`parseDefinition`は`judge`と`judgment.`を断った。`not: true`と`op: "empty"`と、`any`の中にほかの条件と置いた形は当たった。`path`の無い形は`evaluate`と`needs`が投げた。判定待ちの行（`due_at`が`expires_at`と同じ）を`prepareWaiting`は拾わなかった |
-| B-2 | 予約が重なったtickで上限を超えないか | bun:sqliteで、付録AのA-2の文を2本のtickから交互に流した。順番を200通りに変えた | 全体の額（7件分）、全体の回数（9回）、Hookごとの回数（3回）の、どれも超えなかった。読む文と書く文を分けた形は、額の上限7件分に8件が入った。精算で実額に下げると、空いた分だけ次が入った。10万行の台帳で、A-2の文は`judgments_open_idx`、`ai_calls_hook_idx`、`ai_calls_at_idx`で探した。`state IN ('queued', 'calling')`を条件にした部分索引は使われず、表を全部読んだ。設計の付録のA-1bとA-2の文をそのまま流すと、`jobs`の行が無いときも予約が通り、429の止めと認証の止めでは予約せず、取り消された実行の判定は呼ばずに閉じた |
+| B-2 | 予約が重なったtickで上限を超えないか | bun:sqliteで、付録AのA-2の文を2本のtickから交互に流した。順番を200通りに変えた | 全体の額（7件分）、全体の回数（9回）、Hookごとの回数（3回）の、どれも超えなかった。読む文と書く文を分けた形は、額の上限7件分に8件が入った。精算で実額に下げると、空いた分だけ次が入った。10万行の台帳で、A-2の文は`judgments_open_idx`、`ai_calls_hook_idx`、`ai_calls_at_idx`で探した。`state IN ('queued', 'calling')`を条件にした部分索引は使われず、表を全部読んだ。設計の付録のA-1bとA-2の文をそのまま流すと、`jobs`の行が無いときも予約が通り、429の止めと認証の止めでは予約せず、取り消された実行の判定は呼ばずに閉じた。A-5の文は、承認の要らない組を`pending`に、要る組を承認待ちにし、取り直した後の遅い答えと、途中で止めたHookの組を動かさなかった |
 | B-3 | 読むAPIの文が索引で探すか | bun:sqliteに、Event 10万行、Resource 5万行、関連3万行を入れ、`EXPLAIN QUERY PLAN`を見た | 8.3の全部の文が索引で探した。`resources`を`source`なしで並べる文は、索引が無いと全部を並べ直し（1回6.5ミリ秒）、`resources_observed_idx`を足すと索引で探した |
 | B-4 | 本物のAPIでの答えの形、命令の混入、トークン数、費用 | `claude-haiku-5-5`を`@anthropic-ai/sdk` 1.22.0で66回呼んだ（`maxRetries: 0`、15秒、`max_tokens` 256、構造化出力）。7.2の形で10の場面を5回ずつ。`count_tokens`を197回呼び、dataの種類と大きさを変えて数えた。手元のMacから直列で呼んだ | 66回すべてが2つのキーだけの答えで、`stop_reason`は`end_turn`だった。命令を混ぜた35回の入れ替わりは0回（7.3）。思考を止めた形と省いた形の6回ずつで、思考のトークンはどちらも0で、400は出なかった。固定分は469トークン。1バイトあたりのトークン数は、日本語0.29、英文0.27、4バイトの漢字1.00、細工した並び（`ÿ¼`の繰り返し）1.50だった。`count_tokens`と実際の入力トークン数は14件すべてで一致した。1回の額は中央値0.0000874ドル、最大0.00104ドル。時間は中央値989ミリ秒、最大3,369ミリ秒。使った額は合わせて約0.0076ドル。料金は2026-12-17に公式のページで読んだ |
 | B-5 | いまのtickの問い合わせの数 | `bun test test/tick.test.ts`（mainのまま） | 全部の段が上限まで動くtickで46回。内訳は、印1、埋める2、時刻のEvent 2、Polling 8、dispatch 9、`waiting` 5、送信18、失敗の理由1 |
