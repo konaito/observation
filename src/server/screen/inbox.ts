@@ -39,17 +39,12 @@ export const listFilterOf = (status: string | undefined): ListFilter =>
 
 export type Proposal = { id: string; version: number; name: string; createdBy: string; createdAt: number }
 
-// 付録 A-2。active_since は作ったときと有効にしたときに書かれ、作ったときは版の時刻と同じ値になる
+// 付録 A-2。AI が作って止まっていて、人がまだ動かしていない Hook。active_since は作ったときと有効にしたときに書かれ、作ったときは版の時刻と同じ値になる
 const PROPOSALS = `SELECT h.id, v.version, json_extract(v.definition, '$.name') AS name, v.created_by AS createdBy, v.created_at AS createdAt
 FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
 WHERE h.enabled = 0 AND v.created_by LIKE 'mcp:%' AND v.created_at >= h.active_since
 ORDER BY v.created_at DESC LIMIT ${PROPOSALS_MAX}`
 
-/** AI が作って止まっていて、人がまだ動かしていない Hook */
-export async function proposals(exec: Executor): Promise<Proposal[]> {
-  const [found] = await exec.batch([{ sql: PROPOSALS, params: [] }])
-  return found.rows as Proposal[]
-}
 
 export type StoppedEnv = SourceEnv & { WATCHES?: string }
 export type Stopped = { hooks: number; sources: number }
@@ -61,13 +56,10 @@ export function pollJobNames(env: StoppedEnv): string[] {
 }
 
 /** 自動で止まった Hook と、止まった Source。人が止めた Hook は stopped_reason が null なので数えない */
-export async function stoppedCounts(exec: Executor, env: StoppedEnv): Promise<Stopped> {
-  const [hooks, sources] = await exec.batch([
-    { sql: "SELECT count(*) AS n FROM hooks WHERE enabled = 0 AND stopped_reason IS NOT NULL", params: [] },
-    { sql: "SELECT count(*) AS n FROM jobs WHERE name IN (SELECT value FROM json_each(?1)) AND stopped_at IS NOT NULL", params: [JSON.stringify(pollJobNames(env))] },
-  ])
-  return { hooks: hooks.rows[0].n as number, sources: sources.rows[0].n as number }
-}
+const stoppedStatements = (env: StoppedEnv) => [
+  { sql: "SELECT count(*) AS n FROM hooks WHERE enabled = 0 AND stopped_reason IS NOT NULL", params: [] },
+  { sql: "SELECT count(*) AS n FROM jobs WHERE name IN (SELECT value FROM json_each(?1)) AND stopped_at IS NOT NULL", params: [JSON.stringify(pollJobNames(env))] },
+]
 
 export type Answered = { intervention: Intervention; decision: Decision }
 
@@ -79,7 +71,8 @@ export async function readInbox(screen: Screen, env: StoppedEnv, query: { status
   const interventions = (await readInterventions(exec, { status: query.status, limit: LIST_LIMIT }, now)).map((i) => shownIntervention(i, shown))
   const found = query.done ? await readIntervention(exec, query.done, now) : null
   const done = found !== null && found.decision !== null ? { intervention: shownIntervention(found, shown), decision: found.decision } : null
-  return { interventions, done, proposals: await proposals(exec), stopped: await stoppedCounts(exec, env) }
+  const [listed, hooks, sources] = await exec.batch([{ sql: PROPOSALS, params: [] }, ...stoppedStatements(env)])
+  return { interventions, done, proposals: listed.rows as Proposal[], stopped: { hooks: hooks.rows[0].n as number, sources: sources.rows[0].n as number } }
 }
 
 export function requestLine(intervention: Intervention): string {

@@ -351,7 +351,9 @@ export const POST = defineHandler(async (c) => {
   const read = await readForm(c)
   if (!read.ok) return page(c, screen, id, { status: read.status, problems: [{ path: "", message: read.status === 413 ? TOO_LARGE : NOT_FORM }] })
   const text = read.form.get("text")
-  const body = { decision: read.form.get("decision"), ...(text ? { text } : {}) }
+  const decision = read.form.get("decision")
+  // 閉じるときに打ちかけの文を送ると、resolved の Event に入って相手へ届きうる。画面は「閉じると何も送らない」と書いている
+  const body = { decision, ...(text && decision !== "dismiss" ? { text } : {}) }
   const reply = await answerIntervention(screen.exec, screen.shown, screen.caller, id, body, screen.now)
   if (reply.status === 200) return seeOther(c, `/inbox?done=${encodeURIComponent(id)}`)
   if (reply.status === 403) return c.text(String(reply.body.error), 403)

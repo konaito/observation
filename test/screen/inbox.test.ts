@@ -189,14 +189,14 @@ describe("GET /inbox", () => {
     expect(byTestId(wrong.html, "intervention").map(({ attributes }) => attributes["data-id"])).toEqual([waiting.id])
   })
 
-  test("D1 は、done が無いと4回の batch と6文、あると5回と7文。何も書かない", async () => {
+  test("D1 は、done が無いと3回の batch と6文、あると4回と7文。何も書かない", async () => {
     const w = world()
     const { id } = await w.askApproval()
     const before = rowsOf(w.db)
     await w.page("/inbox")
-    expect(w.app.counts()).toEqual({ batches: 4, statements: 6 })
+    expect(w.app.counts()).toEqual({ batches: 3, statements: 6 })
     await w.page(`/inbox?done=${encodeURIComponent(id)}&status=all`)
-    expect(w.app.counts()).toEqual({ batches: 5, statements: 7 })
+    expect(w.app.counts()).toEqual({ batches: 4, statements: 7 })
     expect(rowsOf(w.db)).toEqual(before)
   })
 
@@ -490,6 +490,38 @@ describe("POST /inbox/:id（4.3の表）", () => {
     const late = results.find(({ status }) => status === 409)!
     expect(one(late.html, "closed")).toMatchObject({ "data-status": "resolved", "data-decision": stored.decision as string })
     expect(w.db.query("SELECT count(*) AS n FROM observation_events WHERE type = 'intervention.resolved'").get()).toEqual({ n: 1 })
+  })
+})
+
+describe("閉じる", () => {
+  test("打ちかけの文があっても、閉じるときは文を記録しない。1万文字を超える下書きでも閉じられる", async () => {
+    const w = world()
+    for (const draft of ["打ちかけの文", "あ".repeat(10_001)]) {
+      const { id } = await w.askAfterResult("question")
+      const moved = await w.answer(id, { decision: "dismiss", text: draft })
+      expect(moved.status).toBe(303)
+      expect(interventionRow(w.db, id)).toMatchObject({ status: "resolved", decision: "dismiss", text: null })
+    }
+    const after = w.db.query("SELECT json_extract(after, '$.text') AS text FROM observation_events WHERE type = 'intervention.resolved'").all()
+    expect(after).toEqual([{ text: null }, { text: null }])
+  })
+})
+
+describe("見せる境界", () => {
+  test("設定に無い source の Resource の題も、一覧、1件、done、409 の画面に出す。Hook に渡す境界では出さない値である", async () => {
+    const w = world()
+    w.db.exec("INSERT INTO resources (id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at) VALUES ('gone:acme/app#7', 'gone', 'thing', 'acme/app#7', '外した source の題', 'https://example.com/7', 'open', '{}', 1, 1, 1)")
+    const { id } = await w.askAfterResult("question", { event: { resourceId: "gone:acme/app#7" } })
+    const list = await w.page("/inbox")
+    const item = await w.page(pathTo.inbox(id))
+    expect((await w.answer(id, { decision: "answer", text: "左" })).status).toBe(303)
+    const done = await w.page(`/inbox?done=${encodeURIComponent(id)}`)
+    const late = await w.answer(id, { decision: "answer", text: "右" })
+    expect(late.status).toBe(409)
+    for (const [name, html] of [["一覧", list.html], ["1件", item.html], ["done", done.html], ["409", late.html]]) {
+      expect([name, html.includes("外した source の題")]).toEqual([name, true])
+    }
+    expect(item.html).toContain('href="https://example.com/7"')
   })
 })
 
