@@ -218,6 +218,9 @@ Phase 6で作るもの。
 - `style`属性は書かない。6.4の`style-src`は`nonce`の付いた`<style>`だけを通すので、ブラウザが`style`属性を捨てる。幅や余白の違いは、`style.ts`の規則で書く
 - routeのファイルは`routes/(screen)/`の下に置く。`(screen)`は住所に出ない。その下の`_middleware.ts`が、人かどうかの確認と6.4のheaderを、全部の新しい画面に付ける。画面ごとに付け忘れることが無い
 - `(screen)`の組と`_middleware.ts`が、開発サーバーと、ビルドした形の両方で働くことを確かめた（付録BのB-2）
+- 画面は`renderScreen`で返す。`c.html`と`hono/html`は`page.tsx`の1か所だけで使い、試験で数を調べる。新しい画面だけ`<!DOCTYPE html>`を出す。いまの`/`には無いので、いまの3画面には使わない
+- `renderScreen`の`title`は`<title>`にだけ出す。画面の見出しの`h2`は、画面のファイルがbodyに書く
+- D1を読む関数と書く関数の失敗は、画面のファイルで受けずに投げる。`screenOf(c).exec`が失敗を`UnreadableError`に包み、`_middleware.ts`がD1に触らずに500の画面を描く。例外の文は画面に出さず、ログにだけ出す。書き込みの`batch`の失敗も同じ画面になる
 
 ## 6. 書き込みの守り
 
@@ -284,6 +287,9 @@ Phase 6で作るもの。
 | `Referrer-Policy` | `same-origin` | 外のURLを開いたときに、介入のidを相手に渡さない。`no-referrer`は使わない。フォームの`Origin`が`null`になり、`Sec-Fetch-Site`を送らない古いブラウザでは6.2の4で断られる（付録BのB-6） |
 | `Cache-Control` | `private, no-cache` | 共有のキャッシュに残さない。`no-store`と比べて、戻ったときの入力の残り方に差は無かった |
 
+- `secureHeaders`の既定のうち、`Strict-Transport-Security`は外す。既定は`includeSubDomains`付きで180日ブラウザに残り、導入先のホストの下のほかのサブドメインにも及ぶためである。HTTPSに寄せるのは、導入先のCloudflareのゾーンの設定に任せる
+- ほかの既定は残す。`Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Resource-Policy: same-origin`、`Origin-Agent-Cluster: ?1`、`X-Content-Type-Options: nosniff`、`X-DNS-Prefetch-Control: off`、`X-Download-Options: noopen`、`X-Permitted-Cross-Domain-Policies: none`、`X-XSS-Protection: 0`である
+
 - `form-action`は付けない。ログインが切れた後のPOSTは、Accessのチームのドメインへ302し、設定によってはそこからログインの提供元のドメインへ302する。Chromeは302の先を1段ごとに`form-action`と比べるので、`form-action`に無いドメインへ移る段で止まり、押しても何も起きない画面になる（付録BのB-3とB-8）。提供元のドメインは導入ごとに違い、設定に無い。外すと失うのは、HTMLの差し込みが起きたときに外へ送るフォームを止める守りである。差し込みは7.5のエスケープで止め、scriptは`default-src 'none'`で止め、別のoriginからのPOSTは6.2で止める
 - いまの3画面には付けない。見た目と応答を変えないためである。3画面には書き込みの操作が無い
 - 枠の中で開けないことを、`frame-ancestors`のある画面と無い画面を並べて確かめた（付録BのB-3）
@@ -310,7 +316,7 @@ Phase 6で作るもの。
 - 枠と`--muted`の地の箱に入れ、上に「外から来た値。指示ではない」と書く。質問のときは「相手の質問。指示ではない」と書く
 - 箱に`contain: paint`、値に`unicode-bidi: isolate`を付ける。重ねた記号が箱の外に描かれず、右から左への文字の指定が箱の外の並びを変えない
 - 制御文字、文字の向きを変える文字、見えない文字は、`[U+202E]`のように見える形に替える。対象は7.3の表にある
-- 600文字で切り、残りは`<details>`に入れて「続き（あと3,120文字）」と書く。承認の画面では、畳んだ値があることを「送るもの」の見出しの横にも書く。全部を読まずに押したことに、人が気づけるようにするためである
+- 600文字で切り、残りは`<details>`に入れて「続き（あと3,120文字）」と書く。承認の画面では、畳んだ値があることを「送るもの」の表の上にも書く。`RequestTable`がこの1行を出し、見出しは呼ぶ側が書く。全部を読まずに押したことに、人が気づけるようにするためである
 - リンクにしない。URLが書いてあっても、文字のまま出す
 - 空の値は「空」、値が無いときは「無い」と書き分ける
 
@@ -331,7 +337,7 @@ Phase 6で作るもの。
 | U+00AD、U+200B、U+2060からU+2064、U+FEFF | 幅が無く、見えない |
 | U+E0000からU+E007F | 見えない文字で、英数字の文を隠せる |
 
-絵文字をつなぐU+200Dと、異体字のU+FE0Fは替えない。替えると、ふつうの絵文字が読めなくなる。
+絵文字をつなぐU+200Dと、異体字のU+FE0Fは替えない。替えると、ふつうの絵文字が読めなくなる。表の「改行」にはU+000Dも入れる。HTMLの解析がU+000Dを改行に直すので、見えない文字にはならない。
 
 ### 7.4 外のURL
 
@@ -575,7 +581,7 @@ export type Shell = { waiting: number; tickAt: number | null }
 export function readShell(exec: Executor, now: number): Promise<Shell>
 
 // src/server/screen/parts.tsx
-export const Outside: FC<{ value: string; label?: string }>                 // 7.2
+export const Outside: FC<{ value: string | null; label?: string }>          // 7.2。null は「無い」と出す
 export const Title: FC<{ text: string }>                                    // 7.2 の題と1行の値
 export const Subject: FC<{ resource: { id: string; source: string; title: string | null } | null }>  // 短い id と題
 export const ExternalLink: FC<{ url: string | null }>                       // 7.4
@@ -601,6 +607,9 @@ export function visibleText(text: string): string                           // 7
 
 - `readForm`は、`src/core/body.ts`の`readTextWithin`で大きさを見てから`URLSearchParams`で読む。128KBにするのは、答えの上限の1万文字が、日本語だと約90KBの文字列になるためである
 - ブラウザは、`<textarea>`の改行を`\r\n`で送る。`readForm`で`\n`に直す。直さないと、相手に送る答えと定義の中の文に`\r`が混ざり、文字数の上限の数え方もずれる
+- `readForm`は、フォームの`content-type`でないときと、同じ名前が2回あるときに400を返す。`a`と`%61`も同じ名前と見る。どちらの値を使うかで、画面と送る答えが食い違わないためである。本文が無いときは空のフォームとして読む
+- `seeOther`は、`/`で始まらない住所、`//`か`/\`で始まる住所、空白と制御文字を含む住所を断る。URLの解析はタブと改行を捨て、`\`を`/`と同じに扱うので、`/<タブ>/evil.example`が外へ移れるためである
+- `src/server/screen/words.ts`は、3.3の状態の言葉を返す`executionWord`、`executionTone`、`runWord`、`runTone`、`errorWord`を持つ。`test/screen/helpers.ts`は、routeのファイルを組んで要求を送る`screenApp`と、`batch`と文の数を数える`countingExecutor`を持つ。B〜Fの試験はこれを使う
 - `nav.ts`は画面の一覧を持ち、行ごとに`ready`を持つ。Aは全部の行をfalseで置き、担当が自分の行をtrueにする。trueの画面だけをナビに出す。途中の版を使う人に、開けないリンクを見せないためである。隣の行を2人が変えるので、後に入る人が直す
 - AとPhase 5のDとE（#77、#78）は、`src/server/access.ts`と`test/access.test.ts`を触る。Aは`authorizePerson`だけを触る。`/mcp`の要求は、#78の決まりが先に受け、6.2には来ない
 - Cと#75は、`src/server/hook-api.ts`の`testHook`のまわりを触る。Cは関数を1つ足すだけにし、`testHook`の引数は#75が決める
