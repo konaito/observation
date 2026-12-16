@@ -3,7 +3,7 @@
 # 流すのは hooks-drive.ts、判定は hooks-check.ts。判定は、偽の宛先が受けた要求、D1 の行、API の応答だけを見る。
 set -euo pipefail
 CRASHES="event-crash core-gap in-flight"
-SCENES="basic api copied-first old overlap limited failing late stop delay schedule chain watch yonabe"
+SCENES="basic api copied-first old overlap limited failing late stop delay approval cooldown schedule chain watch yonabe"
 LAST="off"
 usage() {
   echo "usage: hooks-local.sh [--only <場面>[,<場面>…]] [版]"
