@@ -485,7 +485,15 @@ After the move, the results still appear on the same issue's page. Until the hoo
 To go back, follow this order.
 
 1. Leave the hook on, remove `yonabe.hook`, and [deploy again](#update). From here, both ask again
-2. Wait about two minutes. Then check that `executions` is empty in both `api "executions?hook=$HOOK&status=pending"` and `api "executions?hook=$HOOK&status=waiting"`. If not, wait until it is. Answer the ones that wait for your approval. If you stop the hook first, a label you added just before you deployed is never asked for by either way
+2. Wait about two minutes. Then check that no request is left to send
+
+   ```sh
+   api hooks                                    # lastRunAt of tick is later than your deploy
+   api "executions?hook=$HOOK&status=pending"   # {"executions":[]}
+   api "executions?hook=$HOOK&status=waiting"   # {"executions":[]}
+   ```
+
+   `lastRunAt` is in UTC. If something is left, wait until both are empty. Answer the ones that wait for your approval. If you stop the hook without checking, a label you added just before you deployed is never asked for by either way
 3. Stop the hook. `version` is its current version
 
    ```sh

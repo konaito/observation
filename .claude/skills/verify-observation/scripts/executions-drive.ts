@@ -482,6 +482,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
 
   // README の戻す手順の2。出し直す直前のラベルを Hook が送るまで待ってから、Hook を止める
   async "move:back"(f) {
+    const deployed = Date.now()
     const left = async () => {
       const lists = await Promise.all(["pending", "waiting"].map((status) => must("GET", `/api/executions?hook=${f.hook}&status=${status}`)))
       return lists.flatMap((l) => l.executions).length
@@ -490,7 +491,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     keep(f, "backBoth", "move", both)
     await answered(both.delivery)
     await ticks(2)
-    f.back = { left: await left() }
+    f.back = { left: await left(), ticked: Date.parse((await must("GET", "/api/hooks")).tick.lastRunAt) >= deployed }
     await patch(f.hook, { enabled: false })
     const only = await label("move")
     keep(f, "backNow", "move", only)

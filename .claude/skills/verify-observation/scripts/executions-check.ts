@@ -73,7 +73,7 @@ check("move", "許していない人のラベルは、どの設定でも頼ま�
 check("move", "422 で断られ続けても Hook は止まらず、1件ずつ「断られた」と出て、README の Hook が知らせる", (f) => [f.refused.posts, f.refused.enabled, f.refused.pages, f.refused.told, f.stops], (f: F) => [f.refused.wanted, 1, times(f.refused.wanted, "rejected"), f.refused.wanted, 0])
 check("move", "承認を付けると、人が approve するまで頼まない。画面は「承認待ち」の行になる", (f) => [f.screen.held, f.screen.answer, f.screen.approved, f.counts.approved], [{ page: ["approval"], posts: 0 }, ANSWERED, ["accepted"], { posts: 1, runs: 1 }])
 check("move", "頼まない理由が画面で分かれる（条件に合わない、429、Hook が止まっている、有効にする前）", (f) => [f.screen.unmatched, f.screen.paused, f.screen.stopped, f.screen.beforeHook, f.screen.offPosts], [{ page: ["unmatched"], posts: 0 }, { page: ["limited"], until: true }, ["stopped"], ["before-hook"], 0])
-check("move", "戻す手順の2の後は、送る前の実行が残っていない", (f) => [f.back.left, f.counts.beforeBack], [0, { posts: 1, runs: 1 }])
+check("move", "戻す手順の2の後は、送る前の実行が残っていない", (f) => [f.back.ticked, f.back.left, f.counts.beforeBack], [true, 0, { posts: 1, runs: 1 }])
 check("move", "戻した後は、いまの経路だけが頼み、画面に run が出る", (f) => [f.back.page.map((p: F) => [p.outcome, p.hook, p.run !== ""]), f.counts.backNow], [[["accepted", null, true]], { posts: 1, runs: 1 }])
 check("move", "戻す前に開かなかった issue は「送信中」のまま残る", (f) => f.back.unopened.map((p: F) => [p.outcome, p.hook, p.result]), [["pending", null, "送信中"]])
 check("move", "yonabe.hook を書き直して開くと正しい結果になり、もう一度戻しても残る", (f) => [f.reopened.map(tableRow), f.kept.map(tableRow)], (f: F) => times(2, [issueRow(f, "unopened", { run: f.unopened.run })]))

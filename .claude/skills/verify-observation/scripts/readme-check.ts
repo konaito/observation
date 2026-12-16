@@ -1,5 +1,5 @@
 // README.md と README.ja.md の JSON の例を、設定の検査（parseSettings）、Hook の定義の検査（parseDefinition）、HOOK_SECRETS の読み取り（hookDeps）に通す。
-// どれにも当たらない例は、API の応答として行番号を出す。英日で、例の数とキーの並びが同じかも見る。
+// API の応答の例は行番号だけを出し、どれにも当たらない例は FAIL にする。英日で、例の数とキーの並びが同じかも見る。
 // 使い方: bun readme-check.ts <版の dir>
 import { jsonExamples, type Example } from "./readme-json"
 
@@ -14,7 +14,8 @@ const { hookDeps } = await import(`${app}/src/server/hook-env.ts`)
 
 const root = `${import.meta.dir}/../../../..`
 const REQUIRED = { name: "observation", allowedAccounts: ["example"] }
-const SETTINGS = ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources"]
+const SETTINGS = ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources", "ai"]
+const RESPONSES = ["items", "prs"]
 // 「手順2のトークンのClient ID」のような説明の文が入っている所だけ、形の合う値にして検査する
 const filled = (value: Record<string, any>) => (value.access?.hookClientIds ? { ...value, access: { ...value.access, hookClientIds: value.access.hookClientIds.map(() => `${"0".repeat(32)}.access`) } } : value)
 const problems: string[] = []
@@ -50,10 +51,10 @@ for (const name of ["README.md", "README.ja.md"]) {
       attempt("track", example, () => definitionProblems({ name: "例", trigger: { event: "github.issue.created" }, conditions: [], action: { type: "http", target: Object.keys(targets)[0], method: "POST", path: "/jobs", track: value.track } }))
     else if (isSettings(example)) attempt("設定", example, () => (parseSettings({ ...REQUIRED, ...filled(value) }), []))
     else if (isSecrets(example)) attempt("秘密の値", example, () => (hookDeps({ HOOK_TARGETS: JSON.stringify(targets), HOOK_SECRETS: JSON.stringify(value).replaceAll(/[^\x20-\x7e]/g, "x") }, {}), []))
-    else {
+    else if (RESPONSES.some((key) => Object.hasOwn(value, key))) {
       kinds.応答++
       replies.push(example.line)
-    }
+    } else problems.push(`${name}:${example.line}: どの検査に通すか分からない例（${Object.keys(value).join("、")}）`)
   }
   shapes.push(examples.map((e) => JSON.stringify(keysOf(e.value))))
   console.log(`${name}: ${examples.length} 個（${Object.entries(kinds).map(([kind, n]) => `${kind} ${n}`).join("、")}）。応答とみなした行: ${replies.join(", ")}`)
