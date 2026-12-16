@@ -36,7 +36,7 @@ Phase 4で作らないもの。
 | 問い | 選んだ形 | 章 |
 | --- | --- | --- |
 | Coreを変えずにAdapterを足せるか | 足せない。不足を10個に分け、Adapterより先に1本のPRで入れる | 4 |
-| Sourceごとの観測 | Slackだけ Webhook、ほかの4つはPolling | 7 |
+| Sourceごとの観測 | SlackだけWebhook、ほかの4つはPolling | 7 |
 | 認証の値 | Sourceの種類ごとのsecret。freeeの入れ替わる更新トークンだけD1に暗号文で置く | 5 |
 | データ境界 | Adapterが項目ごとの決まりを持ち、Coreの`exposeScope`がHookとAIの両方の前で絞る | 8 |
 | 未信頼の印 | 同じ決まりに`untrusted`を持ち、Hookの要求に`x-observation-untrusted`を付ける | 8 |
@@ -228,7 +228,7 @@ export type Poller = {
 }
 ```
 
-- Pollerは`fetch`を直接呼ばず、`ctx.fetch`を使う。`src/sources/`の中に`fetch(`をそのまま呼ぶ行が無いことを、テストで見る
+- Pollerは`fetch`を直接呼ばず、`ctx.fetch`を使う。Phase 4で足す`src/sources/<kind>/`の中に、`fetch(`をそのまま呼ぶ行が無いことを、テストで見る
 - `ctx.previous`は、`resources`を主キーで引く。100件を超えて渡したら投げる。束縛は100個までのためである
 - Pollerは`position`に秘密の値を入れない。`position`はPhase 2の4.6の`GET /api/hooks`が返すためである
 
@@ -246,8 +246,11 @@ Phase 2の9.3の動きに、次を足す。
 - 止まったPollerは、`fingerprint`が`stopped_fingerprint`と違えば、次のtickで戻す。`stopped_*`を消し、`next_at`を今にする。認証の値を入れ直すか、設定を直して出し直せば、それだけで戻る。戻すAPIは作らない
 - `fingerprint`は、Sourceの設定のJSONと認証の値のJSONをつないだもののSHA-256の先頭16文字である。指紋から元の値は戻せない
 - `last_error`は200文字で切る。Adapterは、応答の本文とトークンを`last_error`に入れない。`GET /api/sources`が返すためである
-- 1回のtickでPollerに使える量は、D1の問い合わせ8回と外への要求30までにする（12章）。期限の来たPollerを`next_at`の順に見て、残りの量に`2 + cost.queries`と`cost.requests`が収まるものだけを動かす。収まらないものは次のtickに回す
-- 1つのPollerの`cost`が、1回のtickの量を超えるなら、登録の時点で投げる。テストで見る
+- 1回のtickでPollerに使える量は、D1の問い合わせ8回と外への要求30までにする（12章）
+- 始めに、登録したPollerの`jobs`の行を、主キーの1つの文でまとめて読む（1回）。期限と、止まった行の`stopped_fingerprint`は、この読みで見る
+- 期限の来たPollerを`next_at`の順に見て、残りの量に`2 + cost.queries`と`cost.requests`が収まるものだけを動かす。2は取り合いと結果の書き込みである。収まらないものは次のtickに回す
+- 止まったPollerを戻すときは、取り合いの文で`stopped_*`を消す。問い合わせは増えない
+- 1つのPollerの`1 + 2 + cost.queries`か`cost.requests`が、1回のtickの量を超えるなら、登録の時点で投げる。テストで見る
 
 ### 4.3 Sourceが止まったことのEvent
 
@@ -355,7 +358,9 @@ freeeの更新トークンは1回しか使えない。使うたびに新しい�
 - 鍵は、そのcredentialの`clientSecret`からHKDF（SHA-256）で作る。新しいsecretは要らない。D1の写しだけが漏れても、更新トークンは読めない。`clientSecret`を作り直したときは、どのみち認可し直すので、読めなくなってよい
 - pollの始めに行を読む（D1を1回）。行が無いか、`secret_fingerprint`がいまのsecretの指紋と違えば、secretの`refreshToken`を使う。入れ直した値を優先するためである
 - アクセストークンが5分以上残っていれば、それを使う。残っていなければ更新し、応答を受けたらすぐ行を書く（D1を1回）。pollの結果を書く`batch`とは分ける。結果の`batch`が失敗しても、新しい更新トークンを失わないためである
-- 書く文は`WHERE name = ? AND version = ?`で、読んだ版のときだけ書き換える。0行なら、ほかのtickが先に更新したので、読み直す
+- 書く文は`WHERE name = ? AND version = ?`で、読んだ版のときだけ書き換える。0行なら、ほかのtickが先に更新している
+- 0行のときと、更新が`invalid_grant`を返したときは、行を1回だけ読み直す。版が進んでいれば、その値でpollを続ける。`jobs`の取り合いがあるので、同じPollerが2つのtickで同時に動くのは、持ち時間が切れたときだけである
+- 問い合わせは、読む、書く、読み直す、`ctx.previous`の4回を`cost.queries`に数える
 - 更新は6時間に1回ほどになる。2026-12-15からトークンのエンドポイントにも429があるので、pollのたびに更新しない
 - 更新トークンの期限（90日）は、6時間ごとの更新で延び続ける。読んだ文書の範囲では、90日は発行から数える
 - `invalid_grant`なら`PollError`の`auth`にする。人が`scripts/freee-auth.ts`で認可し直し、`SOURCE_FREEE`を入れ直すと、指紋が変わって戻る
@@ -413,10 +418,10 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 | `resource.data`の`lastMessageId`、`labelIds` | 残す | 出す | いいえ |
 | 本文、snippet、添付 | 残さない | | |
 
-- 取りこぼし: `history.list`が404を返したら、`labels`のそれぞれを`messages.list`の`q=newer_than:<最後に成功してからの日数+1>d`で100件まで読み、`pending`に足す。新しい位置は`getProfile`で取る。`gmail.sync.reset`のEventの`after`に、古い位置、新しい位置、足した件数、100件で切ったかを書く。重複の鍵がメッセージのidなので、重なった分は二重にならない
+- 取りこぼし: `history.list`が404を返したら、残りの`history.list`と`messages.get`を呼ばない。`labels`のそれぞれを`messages.list`の`q=newer_than:<最後に成功してからの日数+1>d`で100件まで読み、`pending`に足して`more`をtrueにする。新しい位置は`getProfile`で取る。このpollの外への要求は、トークン1、`history.list`4まで、`messages.list`3まで、`getProfile`1で、9までになる。`gmail.sync.reset`のEventの`after`に、古い位置、新しい位置、足した件数、100件で切ったかを書く。重複の鍵がメッセージのidなので、重なった分は二重にならない
 - 遅れ: 届いてから最大で間隔とtickの分（約6分）
 - 429: 429と、403の`rateLimitExceeded`、`userRateLimitExceeded`は`limited`にする。`Retry-After`が無ければ5分後にする
-- 1日の回数: 5分おきの288回に、トークン1回と`history.list`2回（`INBOX`と`SENT`）。1日100通なら`messages.get`が100回。合わせて約960回で、units は約3,200である。上限は1分6,000 unitsなので、1回のpollの最大（約216 units）でも届かない
+- 1日の回数: 5分おきの288回に、トークン1回と`history.list`2回（`INBOX`と`SENT`）。1日100通なら`messages.get`が100回。合わせて約960回で、unitsは約3,200である。上限は1分6,000 unitsなので、1回のpollの最大（約216 units）でも届かない
 
 ### 7.2 Google Calendar
 
@@ -427,7 +432,7 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 | 種類ごとのキー | `minutesSource`（省ける）。議事録の実体のid。10章の関連に使う |
 | Resource | type `event`。external_idは`<カレンダーのid>/<予定のid>`。titleは`summary`、urlは`htmlLink`、stateは`status`（`confirmed`、`tentative`、`cancelled`）。createdAtは`created`、updatedAtは`updated` |
 | Event | `gcal.event.created`、`gcal.event.updated`、`gcal.event.cancelled`、`gcal.event.started`、`gcal.event.ended`、`gcal.sync.reset` |
-| 重複の鍵 | created、updated、cancelledは`<カレンダーのid>/<予定のid>:<updated>`。startedは`<カレンダーのid>/<予定のid>:started:<開始のミリ秒>`、endedは同じ形で`ended`。resetは`<カレンダーのid>:reset:<時刻>` |
+| 重複の鍵 | created、updated、cancelledは`<カレンダーのid>/<予定のid>:<updated>`。startedは`<カレンダーのid>/<回のid>:started:<開始のミリ秒>`、endedは同じ形で`ended`。resetは`<カレンダーのid>:reset:<時刻>` |
 | before、after | `ctx.previous`に前の行があれば、`summary`、`start`、`end`、`status`、`attendeeCount`のうち変わったものを、beforeとafterに入れる。前の行が無ければbeforeはnull |
 | 初めて | 全体を取り、Eventを作らない |
 
@@ -436,10 +441,17 @@ createdとupdatedの分け方。前の行が無く、`created`がこのSourceを
 1回のpollの手順。
 
 1. アクセストークンを取る
-2. カレンダーごとに、`events.list`を`syncToken`（全体を取っている間は`pageToken`）、`showDeleted=true`、`singleEvents=false`、`maxResults=250`で1ページ呼ぶ。次のページがあれば`more`をtrueにする
-3. 変わった予定のidで`ctx.previous`を引く（全カレンダーで100件まで。超えた分は次のpollに回す）
-4. カレンダーごとに、`events.list`を`singleEvents=true`、`timeMin=<前に見た時刻>`、`timeMax=<今>`で呼ぶ。開始か終わりがこの間に入る予定から、startedとendedを作る。終日の予定と、自分が断った予定は除く。前に見た時刻は、24時間より前なら24時間前にする。Phase 2の5.5で24時間を過ぎたEventは送らないので、それより古い分は作らない
+2. カレンダーを順に、`events.list`を`syncToken`（全体を取っている間は`pageToken`）、`showDeleted=true`、`singleEvents=false`、`maxResults=100`で1ページ呼ぶ。変わった予定が合わせて100件に届いたら、残りのカレンダーは次のpollに回す。次のページか残りのカレンダーがあれば`more`をtrueにする
+3. 変わった予定のidで`ctx.previous`を1回引く。2の決まりで100件を超えない
+4. カレンダーごとに、`events.list`を`singleEvents=true`、`timeMin=<前に見た時刻>`、`timeMax=<今>`、`maxResults=100`で1ページ呼ぶ。開始か終わりがこの間に入る回から、startedとendedを作る。終日の予定と、自分が断った予定は除く。前に見た時刻は、24時間より前なら24時間前にする。Phase 2の5.5で24時間を過ぎたEventは送らないので、それより古い分は作らない
 5. 3と4で見た予定のResourceを書く
+
+startedとendedは、その回のResourceに付ける。`singleEvents=true`が返す1回ごとのidを、回のidと呼ぶ。
+
+- 繰り返さない予定では、回のidは予定のidと同じである。startedとendedは、2の同期で書いたResourceに付く
+- 繰り返しの予定では、回ごとに`<カレンダーのid>/<回のid>`のResourceを4で書く。元の予定の`<カレンダーのid>/<recurringEventId>`へ、type `instance_of`、origin `gcal.recurrence`の関連を書く。`recurringEventId`は予定のデータにある値なので、推測ではない
+- 繰り返しの予定の1回だけを変えたときは、同期の応答に、`recurringEventId`を持つ別の予定として届く。この予定にも同じ関連を書く
+- 元の予定に付けない理由は2つある。回ごとに題や時刻を変えられること、元の予定のResourceは変化が無ければ書き直さず、保持期間で先に消えうること（9.3）である
 
 全体を取るとき。
 
@@ -501,7 +513,7 @@ createdとupdatedの分け方。前の行が無く、`created`がこのSourceを
 - 取りこぼし: 2日より長く止まったときは、止まっていた日数まで検索を広げる。30日を超えた分は読まない
 - 遅れ: サービスがメールを送るまでの時間（Firefliesは10分以内、Otterは2時間以内と書かれている。MeetとZoomは書かれていない）に、最大で約11分を足した時間
 - 429: Gmailと同じ
-- 1日の回数: 10分おきの144回に、トークン1回と`messages.list`1回。議事録が1日3通なら`messages.get`が3回。約290回で、units は約900である
+- 1日の回数: 10分おきの144回に、トークン1回と`messages.list`1回。議事録が1日3通なら`messages.get`が3回。約290回で、unitsは約900である
 
 ### 7.4 Slack
 
@@ -522,9 +534,9 @@ createdとupdatedの分け方。前の行が無く、`created`がこのSourceを
 
 1. 503。`SOURCE_SLACK`に、このSourceの`credential`の値が無い
 2. 401。`X-Slack-Request-Timestamp`が無いか、今と5分を超えてずれている
-3. 401。`X-Slack-Signature`が、`v0:<timestamp>:<本文>`のHMAC-SHA256と合わない。比べるのはWeb Cryptoの`timingSafeEqual`である
+3. 401。`X-Slack-Signature`が、`v0:<timestamp>:<本文>`のHMAC-SHA256と合わない。`v0=`の後の16進をバイトに戻し、`crypto.subtle.verify("HMAC", ...)`で比べる。標準のWeb Cryptoだけで書け、WorkersとBunの両方で動く
 4. 400。JSONでない
-5. `type`が`url_verification`なら、`Rejection`の形で200と`{"challenge": ...}`を返す。何も書かない。`ingest`を変えずに済む
+5. `type`が`url_verification`なら、`Rejection`の形で200と`{"challenge": ...}`を返す。何も書かない。`Rejection`は`{ status, body }`で、`ingest`はそのまま応答にするので、`ingest`を変えずに済む
 
 `normalize`の扱い。
 
@@ -532,7 +544,8 @@ createdとupdatedの分け方。前の行が無く、`created`がこのSourceを
 | --- | --- |
 | `message`で、subtypeが無い、`thread_broadcast`、`file_share`、`me_message` | received |
 | `message`の`bot_message`か、`bot_id`を持つもの | `includeBots`がtrueのときだけreceived |
-| `message_changed` | edited。Resourceの本文を編集後の値にする |
+| `message_changed`で、`message.edited`があるもの | edited。Resourceの本文を編集後の値にする |
+| `message_changed`で、`message.edited`が無いもの | 書かない。重複の鍵を作る値が無い。人が本文を直したときは`edited`が付くと見ている（17章） |
 | `message_deleted` | deleted。Resourceの`data.text`を消す |
 | `channel_join`などほかのsubtype | 書かない |
 | `app_rate_limited` | `slack.delivery.rate_limited`。上限で配送が止まったことを残す |
@@ -560,7 +573,7 @@ createdとupdatedの分け方。前の行が無く、`created`がこのSourceを
 | Resource | type `deal`（収入の取引）。external_idは`<事業所のid>/deal/<取引のid>`。type `wallet_txn`（入金の明細）。external_idは`<事業所のid>/wallet_txn/<明細のid>`。どちらもtitleとurlはnull |
 | Event | `freee.deal.unsettled`、`freee.deal.settled`、`freee.deal.removed`、`freee.wallet_txn.received` |
 | 重複の鍵 | 取引は`<事業所>/deal/<取引のid>:<動き>:<回数>`。回数は、前の行の`data.transitions`に1を足した値。明細は`<事業所>/wallet_txn/<明細のid>:received` |
-| before、after | settledは、beforeが`{"status": "unsettled", "dueAmount"}`、afterが`{"status": "settled", "dueAmount": 0, "paymentDate"}`。unsettledは、beforeが前の状態か null、afterが`{"status", "amount", "dueAmount", "dueDate"}` |
+| before、after | settledは、beforeが`{"status": "unsettled", "dueAmount"}`、afterが`{"status": "settled", "dueAmount": 0, "paymentDate"}`。unsettledは、beforeが前の状態かnull、afterが`{"status", "amount", "dueAmount", "dueDate"}` |
 | 初めて | 未決済の取引のidの集まりと、7日分の明細のidを覚え、Eventを作らない |
 
 freeeの一覧には更新時刻が無い（2章）。そのため、状態で絞った一覧を毎回取り、前回のidの集まりと比べて変化を作る。
@@ -575,6 +588,8 @@ freeeの一覧には更新時刻が無い（2章）。そのため、状態で�
 6. 口座の明細を`entry_side=income`、`start_date=<7日前>`、`limit=100`で読み、覚えていないidをreceivedにする
 
 重複の鍵に回数を入れるのは、同じ取引が決済済みから未決済に戻り、また決済済みになることがあるためである。回数はD1の前の行から決めるので、結果の`batch`が失敗して次のpollで同じ変化を見つけ直しても、同じ鍵になる。pollの時刻を鍵に入れると、見つけ直すたびに別のEventになる。
+
+未決済のまま保持期間を過ぎた取引は、Resourceが先に消える。`lookbackDays`の既定180日は、`retentionDays`の既定90日より長いためである。その取引が後で決済済みになると、回数は1から数え直し、beforeはnullになる。重複の鍵は重ならない。9.3の消し方では、そのSourceの期間を過ぎたEventが残っている間はResourceを消さないので、Resourceが消えたときには、同じ取引の前の鍵のEventも消えている。
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
@@ -641,12 +656,12 @@ Phase 2のHookの動きを変えないよう、既にあるSourceには全部を
 | source | 出す | 未信頼 |
 | --- | --- | --- |
 | `github`（と`github-`で始まる実体） | `**` | `event.payload.*.title`、`event.payload.*.body`、`event.after.title`、`event.before.title`、`resource.title` |
-| `POST /api/events`の各source | `**` | `**` |
+| `POST /api/events`の各sourceと`manual` | `**` | `**` |
 | `watch` | `**` | `**` |
 | `schedule`、`hook`、`source` | `**` | 無し |
 
 - GitHubのissueとPRの題と本文は、外の人が書けるので未信頼にする。Hookの要求の中身は変わらず、`x-observation-untrusted`のheaderだけが増える
-- `POST /api/events`とwatchの中身は、何が入るかをObservationが知らないので、全部を未信頼にする
+- `POST /api/events`とwatchの中身は、何が入るかをObservationが知らないので、全部を未信頼にする。人が送った`manual`も同じ受け口を通るので、同じ扱いにする
 
 ### 8.4 未信頼の印の使い方
 
@@ -682,7 +697,7 @@ AIの判定（Phase 5で作る。ここでは決まりだけを決める）。
 ### 9.2 保持期間
 
 - `retentionDays`で決める。既定は90日、1〜3650日である
-- 消すのは、`sources`にあるSourceの行だけである。`github`と、Phase 2からあるsource（`schedule`、`watch`、`hook`、`POST /api/events`の各source）の行は、今までどおり消さない
+- 消すのは、`sources`にあるSourceの行だけである。`github`と、Phase 2からあるsource（`schedule`、`watch`、`manual`、`hook`、`POST /api/events`の各source）の行は、今までどおり消さない
 - 90日にするのは、四半期ごとの振り返りと、Phase 5の横断の分析に3か月分あれば足りると見たためである。Hookの送信は24時間で切れる（Phase 2の5.5）ので、保持期間がそれより長ければHookは困らない
 
 ### 9.3 消し方
@@ -694,19 +709,23 @@ DELETE FROM observation_events WHERE rowid IN (
   SELECT rowid FROM observation_events WHERE source = ? AND received_at < ? ORDER BY received_at LIMIT 200);
 
 DELETE FROM resource_relations WHERE from_id IN (
-  SELECT id FROM resources WHERE source = ? AND observed_at < ? ORDER BY observed_at LIMIT 100);
+  SELECT id FROM resources WHERE source = ? AND observed_at < ? ORDER BY observed_at LIMIT 100)
+  AND NOT EXISTS (SELECT 1 FROM observation_events WHERE source = ? AND received_at < ?);
 
 DELETE FROM resources WHERE id IN (
-  SELECT id FROM resources WHERE source = ? AND observed_at < ? ORDER BY observed_at LIMIT 100);
+  SELECT id FROM resources WHERE source = ? AND observed_at < ? ORDER BY observed_at LIMIT 100)
+  AND NOT EXISTS (SELECT 1 FROM observation_events WHERE source = ? AND received_at < ?);
 ```
+
+- `batch`の文は順に流れるので、2つ目と3つ目の`NOT EXISTS`は、1つ目で消した後の表を見る。期間を過ぎたEventが残っている間は、Resourceと関連を消さない。EventはResourceを書いたときか、その前に受けたものなので、Resourceを消す時点で、そのResourceのEventは消えている。7.5の回数は、この順番を前提にする
 
 - `resources`に`(source, observed_at)`の索引を足す。`observation_events`の`(source, received_at)`は4.4で足す
 - 1つのsourceで、Eventを200件、Resourceを100件まで消す。消した数が上限に届いたら、次のtickでまた動く。上限の無いループは作らない
-- `jobs`の`retention`の行で1時間に1回動かし、Pollerと同じ量（12章）から問い合わせを1回使う
+- 消す処理は、Eventを返さないPoller（name `retention`、`everyMinutes` 60）として登録する。`cost.queries`は消す`batch`の1回で、取り合いと結果の書き込みを足して3回になる（12章）。消した数が上限に届いたら`more`をtrueにする
 - Resourceは、最後に観測した時刻（`observed_at`）が期間より古いものを消す。動き続けているSlackのスレッドやCalendarの予定は、観測のたびに`observed_at`が新しくなるので残る
 - 関連は、消したResourceが`from_id`のものだけを消す。ほかのSourceが、消したResourceを指す関連は残す。それはほかのSourceの言い分で、そのSourceの保持期間で消える
 - `executions`は消さない（Phase 2の18.2）。`event_id`が消えたEventを指すことになるが、`retry`は`executions.request`を送るので動く
-- 8.3の索引を使い、`observation_events`と`resources`を全部読む文が無いことを、`EXPLAIN QUERY PLAN`のテストで見る
+- 4.4と9.3の索引を使い、`observation_events`と`resources`を全部読む文が無いことを、`EXPLAIN QUERY PLAN`のテストで見る
 
 ### 9.4 Sourceを設定から外したとき
 
@@ -778,7 +797,7 @@ DELETE FROM resources WHERE id IN (
 }
 ```
 
-- 載せるのは、`sources`の実体、`github`、Phase 2のwatchと`access.eventClients`のsourceである。`schedule`、`hook`、`source`は載せない
+- 載せるのは、`sources`の実体、`github`、Phase 2のwatch、`access.eventClients`のsource、`manual`である。`schedule`、`hook`、`source`は載せない
 - `state`は、`stopped`（止まった）、`failing`（`failures`が1以上）、`active`のどれかである
 - 1回の`batch`で読む。`jobs`の`tick`と`poll:<id>`の行を主キーで引く文と、4.4の`lastReceived`の文である。`observation_events`を全部読む文は無い
 - `lastError`は4.2のとおり200文字までで、トークンと応答の本文を含まない
@@ -794,25 +813,25 @@ Phase 2の8.2の表のうち、Pollingの段を次のように変える。ほか
 | 段 | 1回のtickで行う量 | D1の問い合わせ |
 | --- | --- | --- |
 | Phase 2の8.2のPolling | 2つまで。取り合いと、結果の書き込み | 4 |
-| Phase 4のPollingと保持期間 | 4.2の量。Pollerごとに`2 + cost.queries`を数え、8回まで | 8 |
+| Phase 4のPollingと保持期間 | 4.2の量。`jobs`を読む1回に、Pollerごとの`2 + cost.queries`を足し、8回まで | 8 |
 
 合計は、Phase 2の45から4増えて49になる。無料プランの50に収まる。実装でこの数を超えないことを、15章のGのテストで見る。
 
 Pollerごとの量。
 
-| Poller | D1（`cost.queries`） | 外への要求（`cost.requests`） |
-| --- | --- | --- |
-| Gmail | 1（`ctx.previous`） | 15（トークン1、`history.list`4まで、`messages.get`10まで） |
-| Calendar | 1（`ctx.previous`） | 11（トークン1、カレンダー5つまでの2回ずつ） |
-| 議事録 | 0 | 7（トークン1、`messages.list`1、`messages.get`5まで） |
-| freee | 3（認証の値の読み書きと`ctx.previous`） | 12（トークン1、取引の一覧5まで、詳細5まで、明細1） |
-| 保持期間 | 1 | 0 |
-| Phase 2のwatch | 0 | 1 |
+| Poller | D1（`cost.queries`） | 取り合いと書き込みを足した数 | 外への要求（`cost.requests`） |
+| --- | --- | --- | --- |
+| Gmail | 1（`ctx.previous`） | 3 | 15（トークン1、`history.list`4まで、`messages.get`10まで） |
+| Calendar | 1（`ctx.previous`） | 3 | 11（トークン1、カレンダー5つまでの2回ずつ） |
+| 議事録 | 0 | 2 | 7（トークン1、`messages.list`1、`messages.get`5まで） |
+| freee | 4（認証の値の読む、書く、読み直す、`ctx.previous`） | 6 | 12（トークン1、取引の一覧5まで、詳細5まで、明細1） |
+| 保持期間 | 1（消す`batch`） | 3 | 0 |
+| Phase 2のwatch | 0 | 2 | 1 |
 
-- D1の8回には、freee（5回）とGmail（3回）が同じtickに入る。freeeとCalendarでも8回である
+- `jobs`を読む1回を足すと、同じtickに入るのは、GmailとCalendar（7回）か、Gmailと議事録とwatch（8回）のような組である。freeeは1つで7回なので、ほかと同じtickには入らない
 - 外への要求は、Phase 2の送信の10と、Pollingの30で、40になる。無料プランの50に収まる
-- 期限の来たPollerが量を超えて溜まっても、次のtickに回るだけである。1日のtickは1,440回で、5つのSourceの1日のpoll（Gmail 288、Calendar 288、議事録144、freee 96、保持期間24）の合計840回より多い
-- 無料プランのCPU時間（1回10ミリ秒）に収まるかは、確かめていない。`messages.get`の10件と、Calendarの250件のJSONを読むためである（17章）
+- 期限の来たPollerが量を超えて溜まっても、次のtickに回るだけである。1日のtickは1,440回で、1回に2つ動けば2,880回になる。5つのSourceの1日のpoll（Gmail 288、Calendar 288、議事録144、freee 96、保持期間24）の合計は840回である
+- 無料プランのCPU時間（1回10ミリ秒）に収まるかは、確かめていない。`messages.get`の10件と、Calendarの200件までのJSONを読むためである（17章）
 
 ### 12.2 1日の量
 
@@ -873,10 +892,16 @@ Pollerごとの量。
 
 ### 15.1 始める時点
 
-Phase 4は、Phase 2の次のissueがマージされてから始める。Phase 4のAが、それらのファイルの型を変えるためである。
+Phase 4の単位は、同じファイルを触るPhase 2の単位の後に始める。Phase 2のAは#37でマージ済みである。
 
-- Phase 2のA（表と骨組み）、B（設定と権限）、C（判定と差し込み）、H（Polling）
-- Phase 4のGは、さらにPhase 2のE（tickとAPI）とF（`readTextWithin`）の後に始める
+| Phase 4 | 先に要るPhase 2の単位 | 重なるファイル |
+| --- | --- | --- |
+| A | B、F、H | `lib/settings.ts`、`env.ts`（B）、`src/core/store.ts`（F）、`src/core/poll.ts`（H） |
+| B | C、D、F、H | `hooks/template.ts`、`dispatch.ts`、`try.ts`（C）、`hooks/send.ts`（D）、`store.ts`（F）、`poll.ts`（H） |
+| C〜F、H | なし（Phase 4のAの後） | |
+| G | B、E、F | `middleware/01.access.ts`、`src/server/access.ts`（B）、`src/server/tick.ts`、`src/sources/registry.ts`（E）、`src/sources/push/adapter.ts`（F） |
+
+マージを待たずに、先に要る単位のブランチをbaseにして始めてよい。つなぎ方は、stackにしたPRの決まりに従う。
 
 ### 15.2 単位
 
@@ -884,16 +909,17 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 
 | | 仕事 | 触るファイル | 依存 |
 | --- | --- | --- | --- |
-| A | 骨組み | `db/schema.ts`、`db/migrations/`、`env.ts`、`lib/settings.ts`、`observation.config.example.json`、`test/settings.test.ts`、`src/core/poll.ts`・`boundary.ts`・`retention.ts`・`store.ts`・`hooks/types.ts`（型と関数の形だけで、中身は投げる）、`src/sources/<kind>/`の各ファイルの形、`src/sources/google/oauth.ts`と`src/sources/credentials.ts`の形、`src/sources/github/url.ts`（中身まで）と、そのテスト、`test/core/schema.test.ts` | Phase 2のA、B、C、H |
+| A | 骨組み | `db/schema.ts`、`db/migrations/`、`env.ts`、`lib/settings.ts`、`observation.config.example.json`、`test/settings.test.ts`、`src/core/poll.ts`・`boundary.ts`・`retention.ts`・`store.ts`・`hooks/types.ts`（型と関数の形だけで、中身は投げる）、`src/sources/<kind>/`の各ファイルの形、`src/sources/google/oauth.ts`と`src/sources/credentials.ts`の形、`src/sources/github/url.ts`（中身まで）と、そのテスト、`test/core/schema.test.ts`、`README.md`と`README.ja.md`（設定のキーの行だけ） | 15.1の表 |
 | B | Core | `src/core/poll.ts`、`store.ts`、`boundary.ts`、`retention.ts`、`hooks/template.ts`、`hooks/dispatch.ts`、`hooks/try.ts`、`hooks/send.ts`と、`test/core/`の同じ名前のテスト | A |
 | C | Gmailと議事録 | `src/sources/google/oauth.ts`、`src/sources/gmail/`、`src/sources/meeting/`、`scripts/google-auth.ts`、`test/sources/gmail/`、`test/sources/meeting/`、`docs/sources/gmail*.md`、`meeting*.md` | A |
 | D | Calendar | `src/sources/gcal/`、`test/sources/gcal/`、`docs/sources/gcal*.md` | A。トークンはAの`oauth.ts`の形を使い、テストでは偽の関数を渡す |
 | E | Slack | `src/sources/slack/`、`test/sources/slack/`、`docs/sources/slack*.md`、`docs/sources/slack-manifest.yml` | A |
 | F | freee | `src/sources/freee/`、`src/sources/credentials.ts`、`scripts/freee-auth.ts`、`test/sources/freee/`、`docs/sources/freee*.md` | A |
-| G | つなぎと読み取り | `src/sources/registry.ts`、`routes/webhook/[source].ts`、`middleware/01.access.ts`、`src/server/access.ts`、`src/server/tick.ts`、`routes/api/sources.ts`、`scripts/purge-source.ts`、`docs/adding-a-source.md`、`test/fixtures/example-source/`、`test/sources/example.test.ts`、`test/access.test.ts`、`README.md`、`README.ja.md`、`AGENTS.md` | B。通すにはC〜Fが要る |
+| G | つなぎと読み取り | `src/sources/registry.ts`、`routes/webhook/[source].ts`、`middleware/01.access.ts`、`src/server/access.ts`、`src/server/tick.ts`、`routes/api/sources.ts`、`src/sources/push/adapter.ts`（3.2のtypeの頭の予約）、`scripts/purge-source.ts`、`docs/adding-a-source.md`、`test/fixtures/example-source/`、`test/sources/example.test.ts`、`test/access.test.ts`、`README.md`、`README.ja.md`（Sourceの章）、`AGENTS.md` | Bと15.1の表。通すにはC〜Fが要る |
 | H | 偽のサービスの台本 | `.claude/skills/verify-observation/`（`sources-local.sh`、偽のGoogle、Slackの送り手、偽のfreee、`SKILL.md`、`features/sources.md`） | 書くのはなし。通すにはC〜Gが要る |
 
 - `src/sources/github/url.ts`は小さい純粋な関数で、CとEが使うので、Aが中身まで書く
+- 設定のキーを足すときはREADMEの2つもそろえる決まりなので、Aが`sources`のキーの行を書く。Gは、その後にSourceの章を足す
 - C〜Fは、`src/sources/registry.ts`に登録しないので、マージしても動かない。登録はGが行う
 - `src/server/tick.ts`は、Phase 2の骨組みでは`targets`が空だとPollerの前で返る。Hookの宛先を持たずに観測だけする導入では、何も読まれない。Gが、`targets`と`sources`の両方が空のときだけ返す形に直す（16.2）
 
@@ -907,7 +933,7 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 | D | 全体の取得が1ページずつ`more`で進み、Eventを作らない。差分でcreated、updated、cancelledとbeforeができる。410でやり直し、`updated`が新しい分のEventだけを作る。startedとendedが、終日、断った予定、24時間の切り捨てのとおりになる。`minutesSource`で添付の関連ができる。`cost`を超えない |
 | E | 7.4の断る順番の全部、`url_verification`が署名の後だけで答えること、送り直し（`event_id`が違っても同じ鍵）、`channels`の外を書かないこと、subtypeの表の全部、スレッドとGitHubの関連、`app_rate_limited` |
 | F | 5.4の認証の値の読み書き（暗号、版の比べ、secretの入れ直し）、期限内なら更新しないこと、`invalid_grant`が`auth`、トークンのエンドポイントの429が`limited`になること。取引の集まりの比べ、詳細の読み残しの持ち越し、500件を超えたときの`config`、結果の`batch`が失敗した後に同じ鍵ができること、明細 |
-| G | `POST /webhook/<id>`が設定の実体だけに届き、`%`を含むpathとPOSTのほかを断る。`/webhook/github`の応答が変わらない（`replay-compare.sh`がPASS）。`GET /api/sources`の形と、10.2の表に足した行の権限をテストで見る。`targets`が空で`sources`があればPollerが動き、両方が空ならtickがD1を1回も呼ばない。全部のSourceの期限が来たtickで、`batch`が50回以内である。`purge-source.ts`の数えると消す。見本のテストが、`src/core/`を変えずに通る。READMEの英日に、Sourceの章、Accessのpathの足し方、保持期間、境界の`expose`の書き方を書く。Hの台本がPASS |
+| G | `POST /webhook/<id>`が設定の実体だけに届き、`%`を含むpathとPOSTのほかを断る。`/webhook/github`の応答が変わらない（`replay-compare.sh`がPASS）。`GET /api/sources`の形と、Phase 2の10.2の表に足した行の権限をテストで見る。`POST /api/events`が、3.2で予約したtypeの頭を断る。`targets`が空で`sources`があればPollerが動き、両方が空ならtickがD1を1回も呼ばない。全部のSourceの期限が来たtickで、`batch`が50回以内である。`purge-source.ts`の数えると消す。見本のテストが、`src/core/`を変えずに通る。READMEの英日に、Sourceの章、Accessのpathの足し方、保持期間、境界の`expose`の書き方を書く。Hの台本がPASS |
 | H | Adapterごとに、偽のサービスを相手に手元の開発サーバーで、初めて、変化、変化なし、429、認証の失効と入れ直しによる戻り、取りこぼしを埋める道を判定する。Slackは署名つきの要求を送る。判定を1か所変えた版でFAILになる |
 
 ### 15.4 マージの順
@@ -970,8 +996,9 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 - Gmailの検索の`newer_than:`と`from:(a OR b)`を、APIの`q`で使ったときの動き。Gmailの検索窓と同じ書式とだけ書かれている
 - Gmailの`history.list`を`labelId`で絞ったとき、ラベルが後から付いたメッセージが`messageAdded`に出るか
 - Calendarの`events.list`の応答に、Meetのメモが`attachments[]`のどの`title`と`mimeType`で入るか。本物の予定を読む必要がある
-- Calendarの`syncToken`で、`singleEvents=false`のまま繰り返しの予定の1回だけを変えたときに、どの形で届くか
+- Calendarの`syncToken`で、`singleEvents=false`のまま繰り返しの予定の1回だけを変えたときに、どの形で届くか。その予定のidが、`singleEvents=true`で返る回のidと同じか
 - Slackの送り直しで`event_id`が同じか。1時間30,000件を超えた間のeventが捨てられるか
+- Slackの`message_changed`で、人が本文を直したときに必ず`message.edited`が付くか。リンクの展開だけのときに付かないか
 - Slackのmanifestに受け口のURLを書いたとき、`url_verification`がいつ走るか。Delayed Eventsをmanifestで有効にできるか
 - freeeの認可で、手元の台本のリダイレクト先に`127.0.0.1`を使えるか。文書は、手元の試験の外では自分の`https`のURLを使うよう書いている
 - freeeの取引の画面のURLの形。そのためurlをnullにした
