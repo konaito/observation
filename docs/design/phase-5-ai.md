@@ -428,10 +428,14 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | 道具 | falseのsourceの扱い |
 | --- | --- |
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations` | そのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがそのsourceなら、`resource.`の値を返さない |
-| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す |
+| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す。実行のEventは、下の「実行から派生したEvent」と同じく元までさかのぼって見る |
 | `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件で読む定義は、決まりで出さない値として断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである |
 | `describe` | そのsourceのpathを、使えるpathに入れない |
 
+- 実行から派生したEventも、元のEventのsourceで決める。実行の結果（`execution`）、介入（`intervention`）、`causedBy`を付けてPOSTしたEventは、きっかけのEventのResourceを引き継ぎ、結果の本文、相手の`error`、介入の質問の文を持つ。`execution`と`intervention`のsourceには決まりがあるので、そのsourceだけで見ると、上の表の2行目で隠した値が`list_events`と`get_event`から読める
+  - `cause_execution_id`から実行ときっかけのEventをたどり、`cause_execution_id`の無い元のEventまでさかのぼる。元のsourceに決まりが無ければ、Eventを丸ごと返さない
+  - 途中のEventか実行が保持期間で消えて元が分からないときも、返さない。Hookの連鎖の深さ（`DEPTH_MAX`）より深い鎖も、分からないものとして扱う
+  - Eventの中身だけを隠してidと時刻を返す形は採らない。隠したsourceで何かが起きたことが分かり、`status`も`after`の中にあって残らないためである
 - 読むAPI（REST）は`aiAccess`を見ず、Phase 4の決まりで返す。RESTのトークンを外のAIに渡すかは導入した人が決めることなので、READMEに書く
 
 ## 8. 読むAPI
@@ -491,6 +495,9 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
   - そのResourceを指すEventの`resourceId`はnullにし、`withheld`に`event.resourceId`を入れる
   - `source`と`resource`の引数が隠すsourceを指すときは、問い合わせずに空の一覧を返す。断ると、有る無しが分かる
   - Resourceのidのsourceは、最初の`:`の前で読む。idは`<source>:<external_id>`の形で作り、sourceのidは設定の検査（`lib/settings.ts`の`SOURCE_ID`）で`:`を含まない
+- MCPの読み方では、実行から派生したEvent（`cause_execution_id`のあるEvent）を、元のEventのsourceに決まりがあるときだけ返す（7.4）。元が分からないときも返さない
+  - 一覧の3つの読み方、1件の口、1件のResourceの直近のEventの全部で同じ条件を当てる
+  - `get_event`で返さないEventを名指ししたときは、無いidと同じ応答にする。有る無しを当てさせないためである
 - RESTの読み方（`hidesUnknown: false`）は、どのsourceのidも返す。Phase 6の画面も同じ関数で読む
 
 ### 8.3 続きの読み方
@@ -509,13 +516,23 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - `since`を付けたときは、窓の一番古い行が`since`より古ければ、`nextCursor`をnullにする
 - 索引で読む口に、索引に無い条件（`resource`の口の`type`と`since`、`source`の口の`type`、Resourceの`type`、`state`、`q`）を足したときは、その口も窓で読む。索引で範囲を決めた1,000行（`q`は2,000行）に条件を当てる。当たらない条件で、範囲の行を全部歩かないためである
 - `resource`と`source`の両方を書いたときは、`resource`の索引で読み、`source`を窓の条件にする
-- MCPの読み方は、決まりのあるsourceの一覧を窓の条件に足すので、`source`の口のほかは窓で読む
+- MCPの読み方は、決まりのあるsourceの一覧と、派生したEventの元のsourceを窓の条件に足すので、Eventはどの口も窓で読む。Resourceは`source`の口のほかを窓で読む
 - 付録BのB-3で、10万行のEventと5万行のResourceに対して、どの文も索引で探し、表を全部読まないことを確かめた。索引の無い`resources`の並びは、表を全部読んで並べ直していた
 
 ### 8.4 読む行の数
 
-- 1回の呼び出しで読む行は、窓の口で約1,000行（`q`は約2,000行）、索引の口で`limit`件と少しである
-- MCPから1日に200回呼ぶと、多くて約40万行になる。無料プランの1日の量（500万行）の約8%である。呼ぶ回数は外のAIが決めるので、READMEに目安を書く
+- 1回の呼び出しで調べる行は、窓の口で約1,000行（`q`は約2,000行）、索引の口で`limit`件と少しである。D1の`rows_read`は、窓の口では窓の行を内側と外側で2回数えるので、約2倍になる
+- MCPの読み方で派生したEventの元をさかのぼるのは、窓の中の`cause_execution_id`のある行だけである。1行ごとに実行と元までのEventを主キーで引き、多くて`DEPTH_MAX`段ぶんになる。窓の行数で頭打ちになる
+- workerdのD1（miniflare）で`limit: 200`の一覧を1回読み、`rows_read`を測った。1回ずつ測った値である
+
+| 窓の1,000行 | MCP | REST |
+| --- | --- | --- |
+| 派生していないEvent | 2,003行 | 201行 |
+| 1段の連鎖から派生したEvent | 7,006行 | 201行 |
+| 5段（`DEPTH_MAX`）の連鎖から派生したEvent | 19,006行 | 201行 |
+
+- 窓の全部が5段の連鎖から派生したEventのとき、MCPから1日に200回呼ぶと約380万行になる。無料プランの1日の量（500万行）の約76%である。1段の連鎖なら約140万行（約28%）である
+- 窓に派生したEventが無ければ、MCPから1日に200回呼んで約40万行になる。無料プランの1日の量（500万行）の約8%である。呼ぶ回数は外のAIが決めるので、READMEに目安を書く
 - 関連の`depth: 2`は、1段目を50件までにし、全部で1,000行までにする
 
 ### 8.5 権限
