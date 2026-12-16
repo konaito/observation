@@ -24,6 +24,7 @@ check("chain", "条件に書いていない Hook の仕事も終わっている�
 
 check("question", "質問で止まった仕事が needs_input になり、質問の文が介入の一覧に出る", (f) => [f.states, f.listed], (f: F) => [["queued", "needs_input"], [{ id: `${f.id}:question`, kind: "question", question: f.error, runId: f.runId }]])
 check("question", "人の番が来たことを、README の Hook が1回だけ知らせる", (f) => f.told, ["intervention.requested"])
+check("question", "issue などの元の物が無い Event の承認でも、README の Hook が知らせる", (f) => f.bareTold, ["intervention.requested: question-bare（）"])
 check("question", "文の無い answer は 400 で、続きを頼まない", (f) => [f.empty, f.early], [400, 0])
 check("question", "人の答えを、同じ run の /messages へ1回だけ送る", (f) => [f.given, f.messages.map(request), f.replies], (f: F) => [{ ...ANSWERED, decision: "answer" }, [{ ...askedFor("", 0), path: `/api/runs/${f.runId}/messages`, body: { text: "B にする" } }], 1])
 check("question", "【受け入れ条件3】答えの後の仕事が succeeded まで進み、結果の Event ができる", (f) => [f.resumed, f.sameThread, f.artifacts, f.events], [["queued", "succeeded"], true, [pull("question-ask")], [["execution.succeeded", 1]]])

@@ -849,7 +849,7 @@ Then create a hook with this content.
 | `GET /api/executions` | Lists requests, newest first. Filter with `hook`, `status`, `runState` and `limit` (50 by default, 200 at most) |
 | `GET /api/executions/<id>` | One request, with what was sent and the start of the response |
 | `POST /api/executions/<id>/retry` | Sends the same request again, if it is `failed`, `cancelled` or `expired` |
-| `GET /api/interventions` | What waits for a person, the one that expires first at the top. Filter with `status` (`pending`, `resolved`, `expired`, `cancelled` or `all`) and `limit` |
+| `GET /api/interventions` | What waits for a person, the one that expires first at the top. Filter with `status` (`pending`, `resolved`, `expired`, `cancelled` or `all`) and `limit`. All but `pending` come newest first |
 | `GET /api/interventions/<id>` | One of them |
 | `POST /api/interventions/<id>/respond` | [Answers it](#answering-from-a-terminal). The body is `{"decision": "approve", "text": "optional"}` |
 

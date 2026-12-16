@@ -849,7 +849,7 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 | `GET /api/executions` | 実行の一覧。新しい順です。`hook`、`status`、`runState`、`limit`（既定は50、最大は200）で絞れます |
 | `GET /api/executions/<id>` | 1つの実行と、送った要求、応答の先頭 |
 | `POST /api/executions/<id>/retry` | `failed`、`cancelled`、`expired`の実行を、同じ要求でもう一度送ります |
-| `GET /api/interventions` | 人の答えを待っているもの。期限の近い順です。`status`（`pending`、`resolved`、`expired`、`cancelled`、`all`）と`limit`で絞れます |
+| `GET /api/interventions` | 人の答えを待っているもの。期限の近い順です。`status`（`pending`、`resolved`、`expired`、`cancelled`、`all`）と`limit`で絞れます。`pending`のほかは新しい順です |
 | `GET /api/interventions/<id>` | そのうちの1つ |
 | `POST /api/interventions/<id>/respond` | [答えます](#端末から答える)。本文は`{"decision": "approve", "text": "省けます"}` |
 

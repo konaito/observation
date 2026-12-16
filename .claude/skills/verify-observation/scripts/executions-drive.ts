@@ -184,6 +184,12 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const listed = (await must("GET", "/api/interventions")).interventions.filter((i: Row) => i.executionId === id)
     const stopped = await shown(id)
     const question = `${id}:question`
+    // 元になる Resource の無い Event でも、人の番の知らせが届くか
+    const bare = await addHook({ ...issueHook("question-bare"), trigger: { event: "ci.deploy.asked" }, conditions: [], action: { ...issueHook("question-bare").action, body: { text: "{{event.type}}" } } })
+    await must("POST", "/api/events", { type: "ci.deploy.asked", deduplicationKey: "question-bare" })
+    await settle(bare.id)
+    await settle(tell.id)
+    const bareTold = told().filter((m) => m.detail?.hookId === bare.id).map((m) => m.text)
     const empty = await as(person("one@example.com"), "POST", respondPath(question), { decision: "answer" })
     const messagesTo = (runId: string) => seen().filter((c) => c.method === "POST" && c.path === `/api/runs/${runId}/messages`)
     const early = messagesTo(stopped.runId).length
@@ -200,6 +206,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       id,
       runId: stopped.runId,
       told: told().filter((m) => m.detail?.executionId === id).map((m) => m.text.split(":")[0]),
+      bareTold,
       empty: empty.status,
       early,
       given: shownAnswer(given),
@@ -210,7 +217,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       events: eventsFrom(next.id).map((e) => [e.type, e.depth]),
       replies: executions(reply.id).length,
     })
-    clear(ask.id, reply.id, tell.id)
+    clear(ask.id, reply.id, tell.id, bare.id)
   },
 
   async review(f) {
