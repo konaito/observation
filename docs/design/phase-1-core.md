@@ -65,7 +65,7 @@ Phase 1で作らないもの。Hook、Polling、Cron、`POST /api/events`、外�
 
 新版のコードはsourceの列で絞れても、戻した旧版は絞らない。events、items、linksのどれも、案(b)では2章の条件を満たさない。
 
-案(c)は、Eventのtypeを読むたびにSQLのCASEで作るので、typeでの絞り込みに索引が使えない。100MBを超えるeventsを毎回すべて読むことになる。対応の決まりがSQLとTypeScriptの2か所にでき、新しいSourceの行は別の表になるので、読む側はunionを書くことになる。これも採らない。
+案(c)は、Eventのtypeを読むたびにSQLのCASEで作るので、typeでの絞り込みに索引が使えない。payloadを持つ大きいeventsを、毎回すべて読むことになる。対応の決まりがSQLとTypeScriptの2か所にでき、新しいSourceの行は別の表になるので、読む側はunionを書くことになる。これも採らない。
 
 案(a)を採る。
 
@@ -125,9 +125,10 @@ PRの本文を持たないdeliveryでは、合わせて5〜6行である。`rout
 
 - 索引は`(source, dedup_key)`の一意の索引と、`(resource_id, occurred_at)`の2つにする。後者はResourceごとの履歴を、表を全部読まずに引くために使う
 - idをAUTOINCREMENTにするのは、行を消した後に同じidが再び使われないようにするためである。Phase 2で過去のEventを読み直すとき（REQ-08）、idを読み進めの位置に使える
-- GitHubのEventのpayloadはnullにする。本文は既存のevents.payloadにあり、Adapterの`loadPayload`がdeliveryのidで読む。100MBを超える本文を写さない
+- GitHubのEventのpayloadはnullにする。本文は既存のevents.payloadにあり、deliveryのid（dedup_key）で引ける。大きい本文を2か所に持たないためである
+- payloadの列は、REQ-06のpayloadを持つために置く。Phase 1ではテスト用の2つ目のAdapter（9.3）が使う。Coreの外に本文の置き場を持たないSourceは、ここに本文を書く
 - 写した過去の行は、新版が出た後の行より大きいidを持つ。並べるときはoccurred_atかreceived_atを使う
-- `ON CONFLICT DO NOTHING`と`INSERT OR IGNORE`は、入れなかった行の分もAUTOINCREMENTの番号を進める（手元で確かめた）。写すSQLは`NOT EXISTS`で既にある行を先に除き、番号を進めない。`ingest`が受けた重複は番号を1つ進めるが、idに抜けができるだけである
+- `ON CONFLICT DO NOTHING`と`INSERT OR IGNORE`は、入れなかった行の分もAUTOINCREMENTの番号を進める（bun:sqliteで両方を確かめた）。写すSQLは`NOT EXISTS`で既にある行を先に除き、番号を進めない。`ingest`が受けた重複は番号を1つ進めるが、idに抜けができるだけである
 
 ### 4.3 resource_relations
 
@@ -136,7 +137,7 @@ Resourceの間の関連を持つ（REQ-05）。
 | 列 | 型 | 中身 |
 | --- | --- | --- |
 | from_id | text NOT NULL | 関連を言っている側のResourceのid（PRの本文ならPR） |
-| origin | text NOT NULL | 関連をどこから導いたか。入れ直す範囲の鍵になる。GitHubのPRの本文は`github.body` |
+| origin | text NOT NULL | 関連をどこから導いたか。入れ直す範囲の鍵になる。`<書いたSourceのsourceの値>.<名前>`の形にする。GitHubのPRの本文は`github.body` |
 | to_id | text NOT NULL | 指されている側のResourceのid |
 | type | text NOT NULL | 関連の種類（7章） |
 
@@ -204,7 +205,6 @@ export type SourceAdapter<Env, Accepted> = {
   statesKeptOnTie?: readonly string[]
   accept(request: IncomingRequest, env: Env): Promise<{ ok: true; value: Accepted } | { ok: false; rejection: Rejection }>
   normalize(accepted: Accepted, env: Env, receivedAt: number): Observation
-  loadPayload?(dedupKey: string, exec: Executor): Promise<string | null>
 }
 ```
 
@@ -212,7 +212,6 @@ export type SourceAdapter<Env, Accepted> = {
 - `normalize`は受け取った1件をEventとResourceとRelationの下書きにし、DBに触らない。1件から複数のResourceを返してよい（GitHubのtransferredは移した元と移し先の2つ）
 - 重複の鍵は`EventDraft.dedupKey`でAdapterが決める
 - `statesKeptOnTie`は、同じupdatedAtの下書きが後から来ても上書きしないstateである。GitHubは`["transferred"]`にする。いまのitemsの決まりと同じで、移したissueの行が同じ時刻の別のdeliveryでopenに戻らないようにするためである
-- `loadPayload`は、本文をCoreの外に持つSourceだけが書く。Coreの`readEvents`は、payloadがnullの行についてこれを呼び、REQ-06のpayloadを返す
 
 ### 5.2 Coreの関数
 
@@ -221,9 +220,9 @@ export type SourceAdapter<Env, Accepted> = {
 | `src/core/ids.ts` | `resourceId(source, externalId)` | `<source>:<externalId>`を返す |
 | `src/core/store.ts` | `planRecord(adapter, observation, receivedAt)` | 書き込みの文の列を作る純粋な関数。1件のdeliveryを1回のbatchにする |
 | `src/core/store.ts` | `record(exec, adapter, observation, receivedAt)` | 上の文を流し、Eventごとの新規か重複か、Resourceごとの書いたか書かなかったかを返す |
-| `src/core/store.ts` | `readResource`、`readEvents`、`readRelations` | 共通の形で読む。履歴は`(resource_id, occurred_at)`、関連は主キーと`(to_id)`の索引で引き、件数に上限を付ける。`readEvents`はAdapterを引数に取り、`loadPayload`でpayloadを埋める |
+| `src/core/store.ts` | `readResource`、`readEvents`、`readRelations` | 共通の形で読む。履歴は`(resource_id, occurred_at)`、関連は主キーと`(to_id)`の索引で引き、件数に上限を付ける。`readEvents`はpayloadを返さない。#2の完了条件「共通の形でも読める」をテストで示すために置く |
 | `src/core/store.ts` | `assertD1Limits(statement)` | 束縛が100個、文が100KBを超える文を、流す前に投げる |
-| `src/core/intake.ts` | `ingest(adapter, request, env, exec, receivedAt)` | `accept`、`normalize`、`record`を順に呼び、statusと本文を返す |
+| `src/core/intake.ts` | `ingest(adapter, request, env, exec, receivedAt)` | `accept`、`normalize`、`record`を順に呼び、statusと本文を返す。REQ-03のとおり、Coreを変えずに足したAdapterがこれだけで受けられるようにする。Phase 1ではテスト用のAdapterが使う |
 | `src/core/d1.ts` | `d1Executor(binding)` | D1のbindingの`batch`で`Executor`を作る |
 
 `record`の1回のbatchの中身は次の順である。
@@ -422,7 +421,7 @@ SQLでの対応（type、id、after）は、`src/sources/github/map.ts`のTypeSc
 
 - 付録AのSQLで流した。写した後の件数は、observation_events 50,016、resources 10,006、resource_relations 4,951で、既存の表と同じだった。2回流した後もobservation_eventsのAUTOINCREMENTの番号は50,016のままだった
 - DBは204.1MBから218.8MBになった
-- 共通の形で読むと、改名したrepoの行はstoredの名前（`github:example/old-name#3`）にまとまり、題は新しい名前で受けたeditedのものだった。transferredの元の行はtransferredのまま、移し先はopenだった。同じ時刻に届いたclosedのEventはafterがclosedで、Resourceはtransferredのままだった。PRの関連はlinksと同じ1行（closes）だった。mergedは`github.pr.merged`、reviewは`github.pr.review_submitted`、pingはresource_idがnullの`github.ping`になった
+- 2回流した後のDBを共通の形で読むと、改名したrepoの行はstoredの名前（`github:example/old-name#3`）にまとまり、題は新しい名前で受けたeditedのものだった。transferredの元の行はtransferredのまま、移し先はopenだった。同じ時刻に届いたclosedのEventはafterがclosedで、Resourceはtransferredのままだった。PRの関連はlinksと同じ1行（closes）だった。mergedは`github.pr.merged`、reviewは`github.pr.review_submitted`、pingはresource_idがnullの`github.ping`になった
 
 ### 10.4 案(b)の確かめ
 
@@ -458,7 +457,7 @@ issue 1が置く関数の形は、5.1の型と5.2の表に加えて次の2つで
 | 依存 | なし | issue 1 | issue 1 | issue 1。9.2の台本を流すにはissue 2と3が要る |
 | マージの順 | 1番目 | 2番目か3番目 | 2番目か3番目 | 4番目 |
 
-- issue 4はissue 1のブランチから始め、`accept`と`loadPayload`とテストを先に書く。issue 2と3がマージされたら取り込み、`record`を呼ぶ行を足して9.2の台本を流す
+- issue 4はissue 1のブランチから始め、`accept`とテストを先に書く。issue 2と3がマージされたら取り込み、`record`を呼ぶ行を足して9.2の台本を流す
 - 写す台本の手順（8.1）はissue 3がREADMEに書く。導入先が新しい版に移るときに流すためである
 - AGENTS.mdには、Coreは`src/core/`、Sourceごとの処理は`src/sources/<id>/`に置き、CoreにSourceの名前を書かないという決まりを足す（issue 1）
 - どのissueもD1を読み書きするので、PR本文のcloudflare-do-safetyの欄に、全件の読み取りと上限の無いループが無いことを書く。写す台本はitemsのkeyを全部読むが、手で流す1回きりの台本で、Workerの中では流さない
@@ -472,7 +471,7 @@ issue 1が置く関数の形は、5.1の型と5.2の表に加えて次の2つで
 | 3 Execution | YonabeをSourceにし、runをResource、結果をEvent、runからPRへの関連をresource_relationsに置く（REQ-20） | 要らない |
 | 4外部サービス | Adapterを足す。`routes/webhook/[source].ts`と、Accessを通さない受け口の一覧（いまは`middleware/01.access.ts`が`/webhook/github`だけを通す）が要る。導入先のAccessの設定にも同じ道を足す必要がある | 要らない |
 | 5 AI | resourcesとobservation_eventsを読む。ResourceのdataにSourceごとの値を足す | 要らない |
-| 6 Dashboard | 読み取りのAPI（REQ-23）を足し、一覧に要る索引を足す | 要らない |
+| 6 Dashboard | 読み取りのAPI（REQ-23）を足し、一覧に要る索引を足す。Eventを1件返すとき、payloadがnullのGitHubの行は、既存のevents.payloadをdedup_keyで引いて返す | 要らない |
 | 非機能要件の権限、データ管理 | resourcesとobservation_eventsはsourceの列を持ち、resource_relationsはoriginの頭でSourceが分かるので、Sourceごとに絞れる。保持期間で消すときはreceived_atの索引を足す | 要らない |
 
 Phase 1の表に、作り直しが要る形（後から変える主キー、外すNOT NULL）は無い。resource_relationsの主キーにoriginを入れたのは、このためである（4.3）。
