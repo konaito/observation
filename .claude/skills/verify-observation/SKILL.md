@@ -71,7 +71,7 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 - 判定: 元の版の応答が、各 webhook の期待（status と本文の一部）と合うこと（`expect.txt`）。元の版の D1 が、900KB の境目、断った webhook、`foreign_installations`、17件の links、改名、番号だけの参照、transferred、遅れた delivery、merged と deleted、yonabe の行について期待と合うこと（`replay-seq.ts` の `d1Checks`）。そのうえで `old/` と `new/` の全部のファイルを1バイトずつ比べ、1つでも違えば FAIL にする
 - FAIL のときは `diff.txt` に違う場所を出す。webhook は step の番号と名前、GET はパス、D1 は表と主キーと列で出す
 - 送っている間に JST の日付が変わると、統計の窓が変わるので比べずに終了コード3で止める。走らせ直す
-- 1回にかかる時間は、手元の Mac で16〜26秒だった（2026-12-16 に PASS になった5回を、それぞれ1回ずつ測った値。bun install はキャッシュが効いた状態）
+- 1回にかかる時間は、手元の Mac で14〜26秒だった（2026-12-16 に PASS になった5回を、それぞれ1回ずつ測った値。bun install はキャッシュが効いた状態で、ほかの作業も同時に走っていた）
 
 ### 伏せる値
 
