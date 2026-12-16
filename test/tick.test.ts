@@ -118,10 +118,11 @@ test("Cron は毎分で、ファイルの既定の export が tick を呼ぶ", a
   expect(tickJob(db)).toEqual({ updated_at: clock.now, last_error: null })
 })
 
-test("targets が空なら、ほかの設定がどうであっても D1 を1回も呼ばない", async () => {
+test("targets と sources の両方が空なら、ほかの設定がどうであっても D1 を1回も呼ばない", async () => {
   world()
   const DB = new Proxy({}, { get: (_, key) => { throw new Error(`D1 の ${String(key)} を呼んだ`) } }) as D1Database
-  for (const HOOK_TARGETS of [undefined, "", "{}"]) await tick({ DB, HOOK_TARGETS, HOOK_SECRETS: "{", WATCHES: watchesOf(1) }, Date.now())
+  for (const HOOK_TARGETS of [undefined, "", "{}"])
+    for (const SOURCES of [undefined, "", "[]"]) await tick({ DB, HOOK_TARGETS, HOOK_SECRETS: "{", WATCHES: watchesOf(1), SOURCES, DEV_SOURCE_ORIGIN: "https://x.example.com" }, Date.now())
 })
 
 test("有効な Hook が無ければ、動いた印を書いて Polling だけを動かす", async () => {

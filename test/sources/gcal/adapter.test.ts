@@ -575,7 +575,6 @@ describe("断られたとき", () => {
   })
 
   test.each([
-    ["404", () => googleError(404, "notFound"), "config"],
     ["403 insufficientPermissions", () => googleError(403, "insufficientPermissions"), "auth"],
   ])("%s は、設定か認証の値を直すまで止める", async (_, answer, reason) => {
     const t = setup()
@@ -585,6 +584,7 @@ describe("断られたとき", () => {
   })
 
   test.each([
+    ["404", () => googleError(404, "notFound")],
     ["401", () => googleError(401, "authError")],
     ["403 accessNotConfigured", () => googleError(403, "accessNotConfigured", "usageLimits")],
     ["最初の要求の400", () => googleError(400, "badRequest")],

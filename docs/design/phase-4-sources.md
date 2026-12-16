@@ -396,7 +396,8 @@ freeeの更新トークンは1回しか使えない。使うたびに新しい�
 | Slack | Signing Secretの作り直し | 届いた要求の署名が合わない | Workerは401を返す。最後に受けた時刻が古くなる |
 | Gmail、Calendar、議事録 | 認可のときに許したスコープが足りない | 403の`insufficientPermissions` | `source.stopped`（`auth`） |
 | Gmail、Calendar、議事録 | Googleの側でAPIを有効にしていない | 403のほかの理由 | 止めない。間隔を伸ばして続け、理由が`last_error`に残る（4.2） |
-| どれも | 設定のラベルやカレンダーが無い | 404など、Adapterが`config`と決めたもの | `source.stopped`（`config`） |
+| どれも | 設定の値が読めない、secretに`credential`の名前が無い | Adapterが`config`と決めたもの | `source.stopped`（`config`） |
+| Calendar | 設定のカレンダーが無いか、共有されていない | 404 | 止めない。Googleの側で共有を直すと、指紋が変わらないまま戻る必要があるため（#53） |
 
 ## 6. Eventのtypeと重複の鍵の決まり
 
@@ -435,6 +436,7 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
 | `event.payload.messageId`、`threadId`、`labelIds`、`internalDate`、`direction`、`event.after.direction` | 残す | 出す | いいえ |
+| `event.after.oldHistoryId`、`newHistoryId`、`added`、`truncated`（gmail.sync.resetの位置と件数） | 残す | 出す | いいえ |
 | `resource.url` | 残す | 出す | いいえ |
 | `event.payload.subject`、`event.after.subject`、`resource.title` | 残す | 出さない | はい |
 | `event.payload.from`、`to`、`cc`、`event.after.from`、`event.actor` | 残す | 出さない | はい |
@@ -530,7 +532,7 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 - 取りこぼし: 410のときは上のとおり埋める。startedとendedは、Pollerが24時間を超えて止まると、その分を作らない
 - 遅れ: 最大で約6分。startedとendedも同じだけ遅れる
 - 429: 403と429の`usageLimits`（`rateLimitExceeded`）は5分後の`limited`、403の`quotaExceeded`は1時間後の`limited`にする
-- 止める失敗: 404は`config`、スコープの不足の403は`auth`にする。401と、APIを有効にしていない403は、ふつうの失敗にして間隔を伸ばす。止めると、Googleの側で直しても指紋が変わらず、戻らないためである。失効は、次のアクセストークンの取得の`invalid_grant`で分かる
+- 止める失敗: スコープの不足の403は`auth`にする。404と401と、APIを有効にしていない403は、ふつうの失敗にして間隔を伸ばす。止めると、Googleの側で直しても指紋が変わらず、戻らないためである。失効は、次のアクセストークンの取得の`invalid_grant`で分かる
 - 1日の回数: カレンダー2つなら、288回に、トークン1回と`events.list`4回。約1,440回である。上限は1ユーザー1分600回である
 
 ### 7.3 議事録
@@ -885,7 +887,7 @@ DELETE FROM resources WHERE id IN (
 - 1回の`batch`で読む。`jobs`の`tick`と`poll:<id>`の行を主キーで引く文と、4.4の`lastReceivedStatements`の文である。`observation_events`を全部読む文は無い
 - `lastError`は4.2のとおり200文字までで、トークンと応答の本文を含まない
 - 権限はPhase 2の10.2の表に1行足す。GETは、人、`apiClientIds`、`hookClientIds`が読める。`eventClients`は読めない
-- `scope`は設定の値をそのまま返す。ラベル、カレンダー、チャンネルのidは本人の導入の中の値で、Accessの裏で返す
+- `scope`は設定の値を返す。ただし`@`を含む値（カレンダーのid、議事録の送り主）は、`@`の前を先頭1文字と`***`にする。トークンの利用者（Phase 5のAIとMCPを含む）も読むので、設定の値でもメールアドレスを出さない。全部を見せるのはPhase 6の画面にする（#53）。`lastError`の中のメールアドレスも同じく伏せる
 
 ## 12. 枠と費用
 

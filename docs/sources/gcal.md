@@ -2,8 +2,6 @@
 
 Records events that are added, changed, or cancelled, and when events start and end. It never writes to your calendar.
 
-> This does not work yet. This version only checks the settings and reads nothing.
-
 日本語: [gcal.ja.md](gcal.ja.md)
 
 ## What it reads and keeps
@@ -69,12 +67,12 @@ If you authorized only Gmail before, add the calendar source to the settings and
 | Reason in `source.stopped` | What happened | How to fix it |
 | --- | --- | --- |
 | `auth` | You revoked access, changed your password, did not use it for 6 months, or authorized without `calendar.readonly` | Authorize again and replace `SOURCE_GOOGLE` |
-| `config` | `SOURCE_GOOGLE` has no entry named by `credential`, or a calendar in `calendars` does not exist or cannot be read | Fix the value or the settings, then deploy |
+| `config` | `SOURCE_GOOGLE` has no entry named by `credential` | Fix the value, then deploy |
 
 After the fix it continues from where it stopped. Starts and ends are created only for the last 24 hours.
 
-Fixing the sharing of a calendar on Google's side is not enough to continue. Change something in the settings of this source, for example raise `everyMinutes` by one, and deploy.
+If a calendar in `calendars` does not exist or cannot be read, it does not stop. It keeps trying at longer and longer intervals, and continues once you fix the sharing on Google's side.
 
-If the Google Calendar API is not enabled, it does not stop. It keeps trying at longer and longer intervals. `calendars[0]` in an error message means the first entry of `calendars`.
+If the Google Calendar API is not enabled, it does not stop either. It keeps trying at longer and longer intervals. `calendars[0]` in an error message means the first entry of `calendars`.
 
 It takes up to about 6 minutes from a change until it is recorded.

@@ -2,8 +2,6 @@
 
 Records messages that are posted, edited, or deleted in the channels you choose. It never writes to Slack.
 
-> This does not work yet. This version only checks the settings and receives nothing.
-
 日本語: [slack.ja.md](slack.ja.md)
 
 ## What it receives and keeps
