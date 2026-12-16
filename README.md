@@ -55,7 +55,7 @@ It is a [Void](https://void.cloud) app. `lib/settings.ts` turns `observation.con
 
 The order matters: Cloudflare Access comes before the first deployment, so that the login exists before the address does.
 
-The examples use `observation.example.com`. Replace it with your hostname. Do not open or look up the hostname until the first deployment in step 4 has finished. Your computer may then remember that the name does not exist, and the deployment can time out.
+The examples use `observation.example.com`. Replace it with your hostname. Do not open or look up the hostname until the first deployment in step 4 has finished. If you do, your own DNS may remember that the name does not exist, and the deployment can time out.
 
 ### 1. Get the code
 
@@ -132,7 +132,7 @@ bunx void deploy --platform cloudflare
 This creates the D1 database, applies the migrations in `db/migrations/`, uploads the Worker and connects the hostname. At the end it checks that the new Worker answers at the hostname. If that check times out:
 
 - Run `dig @1.1.1.1 observation.example.com`. If it returns an address, the name exists, and your own DNS may still remember that it did not. Wait about 30 minutes and run the last command again. The 30 minutes is an estimate from the zone's SOA record, not a measured time
-- If it returns no address, the hostname is still being set up. Wait and run the last command again
+- If it returns no address, Cloudflare may not have finished setting up the hostname. Wait and run the last command again
 - Do not run the `void db restore` that the error message suggests. [Roll back](#roll-back-to-the-previous-version) explains why
 
 **Keep `void.lock.json` and `observation.config.json`.** `bunx void connect` creates `void.lock.json`, and the deployment writes the ID of your database to it. Git ignores both files here, so make your own copy. You need them to update.
