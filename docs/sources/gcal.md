@@ -68,10 +68,12 @@ If you authorized only Gmail before, add the calendar source to the settings and
 
 | Reason in `source.stopped` | What happened | How to fix it |
 | --- | --- | --- |
-| `auth` | You revoked access, changed your password, did not use it for 6 months, or the permission to read calendars is missing | Authorize again and replace `SOURCE_GOOGLE` |
+| `auth` | You revoked access, changed your password, did not use it for 6 months, or authorized without `calendar.readonly` | Authorize again and replace `SOURCE_GOOGLE` |
 | `config` | `SOURCE_GOOGLE` has no entry named by `credential`, or a calendar in `calendars` does not exist or cannot be read | Fix the value or the settings, then deploy |
 
 After the fix it continues from where it stopped. Starts and ends are created only for the last 24 hours.
+
+Fixing the sharing of a calendar on Google's side is not enough to continue. Change something in the settings of this source, for example raise `everyMinutes` by one, and deploy.
 
 If the Google Calendar API is not enabled, it does not stop. It keeps trying at longer and longer intervals. `calendars[0]` in an error message means the first entry of `calendars`.
 
