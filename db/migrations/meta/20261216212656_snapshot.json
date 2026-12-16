@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "54782656-e46c-4de5-8169-8a1ced5e8f16",
+  "id": "bd78911a-3b89-452c-95cb-9d49dee371fd",
   "prevId": "9aeb00bb-bf4f-4526-9bc3-79f8b74b95b7",
   "tables": {
     "ai_calls": {
@@ -1182,6 +1182,20 @@
         "error": {
           "name": "error",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "model": {
+          "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "cost_nusd": {
+          "name": "cost_nusd",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

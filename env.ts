@@ -17,4 +17,6 @@ export default defineEnv({
   SOURCE_GOOGLE: string().optional(),
   SOURCE_SLACK: string().optional(),
   SOURCE_FREEE: string().optional(),
+  // AI の判定の鍵。設定の ai とそろうまで判定は動かない。ai.provider を変えても名前を変えずに済むよう、会社の名前を入れない
+  AI_API_KEY: string().optional(),
 })

@@ -30,6 +30,8 @@ CREATE TABLE `judgments` (
 	`due_at` integer NOT NULL,
 	`lease_until` integer,
 	`error` text,
+	`model` text,
+	`cost_nusd` integer,
 	`created_at` integer NOT NULL,
 	`updated_at` integer NOT NULL,
 	`finished_at` integer

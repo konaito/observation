@@ -14,6 +14,13 @@ export type Boundary = { rules: readonly FieldRule[]; expose: readonly string[] 
 /** 鍵は source の値 */
 export type Boundaries = Record<string, Boundary>
 
+declare const forAi: unique symbol
+/** AI に渡してよい source の決まりだけの境界。boundariesForAi のほかに作る道は無いので、ふつうの Boundaries を AI に送る値の境界に使うと型の誤りになる */
+export type AiBoundaries = Boundaries & { readonly [forAi]: true }
+
+/** hidden の source の決まりを除く */
+export const boundariesForAi = (boundaries: Boundaries, hidden: readonly string[]): AiBoundaries => Object.fromEntries(Object.entries(boundaries).filter(([source]) => !hidden.includes(source))) as AiBoundaries
+
 type Pattern = { segments: string[]; rule: FieldRule | null }
 type Verdict = { exposed: boolean; untrusted: boolean; forced: boolean }
 type JsonObject = { [key: string]: Json }
@@ -76,9 +83,14 @@ function filter(value: Json, path: string[], verdict: Verdict, patterns: Pattern
   return shown || kept.length > 0 ? Object.fromEntries(kept) : undefined
 }
 
-export type Exposed = { scope: Scope; untrusted: string[] }
+/** Hook の外で読むときは、hook と execution が無い */
+export type Sides = Pick<Scope, "event" | "resource">
+export type Exposed<S extends Sides = Scope> = { scope: S; untrusted: string[] }
 
 const boundaryOf = (boundaries: Boundaries, source: Json | undefined): Boundary | undefined => (typeof source === "string" && Object.hasOwn(boundaries, source) ? boundaries[source] : undefined)
+
+/** source の決まりが無いか。AI の判定と MCP は、AiBoundaries にこれを聞き、true の source は type や id も AI に渡さない */
+export const isUnknownSource = (boundaries: Boundaries, source: Json | undefined): boolean => boundaryOf(boundaries, source) === undefined
 
 function exposeSide(root: "event" | "resource", value: JsonObject, boundary: Boundary | undefined, untrusted: string[]): JsonObject {
   const patterns = under(boundary ? patternsOf(boundary) : [], 0, root)
@@ -99,7 +111,7 @@ function exposeSide(root: "event" | "resource", value: JsonObject, boundary: Bou
  * event の値には Event の source の決まり、resource の値には Resource 自身の source の決まりを使う。実行の結果の Event は、別の source の Resource を指す。
  * 決まりが無い source では、Source の中身を持つ値を1つも出さない
  */
-export function exposeScope(scope: Scope, boundaries: Boundaries): Exposed {
+export function exposeScope<S extends Sides>(scope: S, boundaries: Boundaries): Exposed<S> {
   const untrusted: string[] = []
   return {
     scope: {
@@ -120,4 +132,9 @@ export function exposeResource(resource: { source: string } & Record<string, Jso
 export function withheldReason(scope: Scope, boundaries: Boundaries, path: string): string {
   const source = path.startsWith("resource.") ? scope.resource?.source : scope.event.source
   return boundaryOf(boundaries, source) ? `${path} は、source ${source} の決まりで出さない。出すなら、設定の sources の expose に書く` : `${path} を出さない。source ${source} の境界の決まりが無い`
+}
+
+/** exposeScope が除いた値の path を、上から並べる。null の値と、値の無い path は入れない */
+export function withheldPaths(scope: Sides, boundaries: Boundaries): string[] {
+  throw new Error("まだ無い: #77")
 }

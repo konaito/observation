@@ -333,7 +333,7 @@ export const interventions = sqliteTable(
   ],
 )
 
-// 位置を進めながらくり返す仕事。name は tick、dispatch、catchup:<source>、poll:<name>
+// 位置を進めながらくり返す仕事。name は tick、dispatch、catchup:<source>、poll:<name>、judge
 export const jobs = sqliteTable("jobs", {
   name: text("name").primaryKey(),
   // 中身は仕事ごとに決める文字列
@@ -343,7 +343,7 @@ export const jobs = sqliteTable("jobs", {
   failures: integer("failures").notNull().default(0),
   lastError: text("last_error"),
   updatedAt: integer("updated_at").notNull(),
-  // 以下は Poller だけが使う（docs/design/phase-4-sources.md の4.2）。auth か config。動いていれば null
+  // 以下は Poller と AI の判定が使う（docs/design/phase-4-sources.md の4.2、phase-5-ai.md の3.5）。auth か config。動いていれば null
   stoppedReason: text("stopped_reason"),
   stoppedAt: integer("stopped_at"),
   // 止まったときの設定と認証の値の指紋。いまの指紋と違えば戻す
@@ -376,7 +376,7 @@ export const judgments = sqliteTable(
     outcome: text("outcome"),
     // AI に送った値の JSON。作ってから30日で null にする
     input: text("input"),
-    // 判定で true のときに送る要求。true になったら executions.request に写す
+    // 判定で true のときに送る要求。true になったら executions.request に写し、判定が終わったら null にする
     request: text("request"),
     // AI の理由。未信頼の本文から書かれた文で、作ってから30日で null にする
     reason: text("reason"),
@@ -384,6 +384,9 @@ export const judgments = sqliteTable(
     dueAt: integer("due_at").notNull(),
     leaseUntil: integer("lease_until"),
     error: text("error"),
+    // 精算のときに ai_calls から写す。ai_calls の行は35日で消える
+    model: text("model"),
+    costNusd: integer("cost_nusd"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
     finishedAt: integer("finished_at"),

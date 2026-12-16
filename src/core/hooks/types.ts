@@ -1,4 +1,4 @@
-import type { Boundaries } from "../boundary"
+import { boundariesForAi, type AiBoundaries, type Boundaries } from "../boundary"
 import type { JudgeSettings } from "../judge"
 import type { Executor, Json } from "../types"
 
@@ -102,17 +102,17 @@ export type HookDeps = {
   secrets: Record<string, Record<string, string>>
   readers: Record<string, SourceReader>
   boundaries: Boundaries
-  /** 無ければ、設定の ai か鍵が無い */
+  /** 無いか null なら、設定の ai か鍵が無い */
   judge?: JudgeSettings | null
   /** AI の判定に送る値の境界。読むときは aiBoundariesOf を通す */
-  aiBoundaries?: Boundaries
+  aiBoundaries?: AiBoundaries
   fetch: (input: string, init: RequestInit) => Promise<Response>
   now: () => number
   log: (line: string) => void
 }
 
-// 無いときに boundaries へ落とすと、aiAccess が false の source の値を AI に送る。何も出さない境界にする
-export const aiBoundariesOf = (deps: Pick<HookDeps, "aiBoundaries">): Boundaries => deps.aiBoundaries ?? {}
+/** 無ければ、どの source の値も AI に渡さない */
+export const aiBoundariesOf = (deps: Pick<HookDeps, "aiBoundaries">): AiBoundaries => deps.aiBoundaries ?? boundariesForAi({}, [])
 
 // executions の2つの部分索引の WHERE と同じ式。SQLite は、問い合わせの WHERE から索引の WHERE を導けるときだけ部分索引を使う（https://sqlite.org/partialindex.html）。
 // 書く所ごとに式を変えると導けなくなるので、この定数をつなぐ

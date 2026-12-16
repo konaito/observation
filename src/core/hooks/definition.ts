@@ -1,4 +1,4 @@
-import { FIELDS_MAX, QUESTION_MAX_CHARS } from "../judge"
+import { FIELDS_MAX, FIELDS_MAX_BYTES, promptBytes, QUESTION_MAX_CHARS } from "../judge"
 import type { Json } from "../types"
 import { nextRun, SCHEDULE_TYPE } from "./schedule"
 import { byteLength, isSecret, pathProblem, splitTemplate, UNTRUSTED_HEADER } from "./template"
@@ -112,6 +112,7 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
       if (typeof path !== "string" || !isReadable(path)) fail(under(where, i), "event. か resource. の、読める値にする")
       else if (fields.indexOf(path) !== i) fail(under(where, i), `${path} は2回書いてある`)
     })
+    if (promptBytes(fields) > FIELDS_MAX_BYTES) fail(where, `path は、合わせて ${FIELDS_MAX_BYTES} バイトまでにする`)
   }
 
   const condition = (value: unknown, at: string, inAny = false) => {

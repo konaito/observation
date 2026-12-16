@@ -3,7 +3,8 @@
 import { existsSync, readFileSync } from "node:fs"
 import type { defineConfig } from "void/config"
 import type { Targets } from "../src/core/hooks/types"
-import { costCeiling, DATA_MAX_BYTES, nanoUsd, QUESTION_MAX_CHARS, type JudgeLimits, type JudgePrice } from "../src/core/judge"
+import { costCeiling, DATA_MAX_BYTES, nanoUsd, QUESTION_MAX_CHARS } from "../src/core/judge"
+import { AI_LIMITS, AI_PROVIDERS, withLimits, type AiProvider, type AiSetting } from "../src/judges/settings"
 import { KINDS, withDefaults, type SourceKind, type SourceSetting } from "../src/sources/kinds"
 import { each, fail, list, object, text, wholeNumber } from "./checks"
 
@@ -58,16 +59,6 @@ export type Settings = {
   /** AI の判定。鍵（secret の AI_API_KEY）とそろうまで動かない */
   ai?: AiSetting
 }
-
-/** 設定ファイルに書く形。limits は省いたキーを AI_LIMITS で埋めて、vars の AI に入れる */
-export type AiSetting = { provider: AiProvider; model: string; baseUrl?: string; price: JudgePrice; limits?: Partial<JudgeLimits> }
-/** vars の AI の JSON の形 */
-export type AiVar = Omit<AiSetting, "limits"> & { limits: JudgeLimits }
-export type AiProvider = (typeof AI_PROVIDERS)[number]
-
-export const AI_PROVIDERS = ["anthropic"] as const
-/** 仮の値。導入する人が決める（docs/design/phase-5-ai.md の5.1と16.3） */
-export const AI_LIMITS: JudgeLimits = { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 300, callsPerHookPerDay: 50, testCallsPerDay: 20 }
 
 export type Watch = {
   id: string
@@ -177,15 +168,13 @@ function checkAi(value: unknown): void {
   if (given.callsPerDay !== undefined) wholeNumber(given.callsPerDay, "ai.limits.callsPerDay", 1)
   if (given.callsPerHookPerDay !== undefined) wholeNumber(given.callsPerHookPerDay, "ai.limits.callsPerHookPerDay", 1)
   if (given.testCallsPerDay !== undefined) wholeNumber(given.testCallsPerDay, "ai.limits.testCallsPerDay", 0)
-  const limits = { ...AI_LIMITS, ...given } as JudgeLimits
+  const { price: checked, limits } = withLimits(ai as AiSetting)
   if (limits.usdPerCall > limits.usdPerDay) fail("ai.limits.usdPerCall must not be more than ai.limits.usdPerDay")
   if (limits.callsPerHookPerDay > limits.callsPerDay) fail("ai.limits.callsPerHookPerDay must not be more than ai.limits.callsPerDay")
   if (limits.testCallsPerDay > limits.callsPerDay) fail("ai.limits.testCallsPerDay must not be more than ai.limits.callsPerDay")
-  const worst = costCeiling(price as JudgePrice)
+  const worst = costCeiling(checked)
   if (!(worst <= nanoUsd(limits.usdPerCall))) fail(`ai.limits.usdPerCall must cover the worst cost of one call, ${worst / 1e9} US dollars at ai.price (a ${QUESTION_MAX_CHARS}-character question and ${DATA_MAX_BYTES} bytes of data). Check that ai.price is per million tokens`)
 }
-
-const aiVar = (ai: AiSetting): AiVar => ({ ...ai, limits: { ...AI_LIMITS, ...ai.limits } })
 
 export function parseSettings(input: unknown): Settings {
   const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources", "ai"])
@@ -321,7 +310,7 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         HOOK_TARGETS: Object.keys(s.targets ?? {}).length > 0 ? JSON.stringify(s.targets) : "",
         WATCHES: s.watches?.length ? JSON.stringify(s.watches.map((w) => ({ ...w, everyMinutes: w.everyMinutes ?? WATCH_EVERY_MINUTES }))) : "",
         SOURCES: sourcesVar(s.sources),
-        AI: s.ai ? JSON.stringify(aiVar(s.ai)) : "",
+        AI_SETTINGS: s.ai ? JSON.stringify(withLimits(s.ai)) : "",
         CF_ACCESS_MCP_AUD: s.access?.mcp?.aud ?? "",
         ACCESS_MCP_PROPOSERS: (s.access?.mcp?.proposers ?? []).join(","),
       },
