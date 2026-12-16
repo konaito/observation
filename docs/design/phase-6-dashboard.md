@@ -18,7 +18,7 @@ Phase 6で作るもの。
 
 | 問い | 選んだ形 | 章 |
 | --- | --- | --- |
-| 画面の一覧と住所 | `/inbox`、`/overview`、`/hooks`、`/executions`、`/events`、`/resources`、`/settings`と、それぞれの1件。`/`、`/item`、`/stats`は変えない | 3 |
+| 画面の一覧と住所 | `/inbox`、`/overview`、`/hooks`、`/executions`、`/events`、`/resources`、`/settings`と、それぞれの1件。`/item`と`/stats`は変えず、`/`はナビに入口を1つ足すだけにする | 3 |
 | 画面の数と、自分の番の速さ | Sourcesは`/settings`の中の節にする。通知のリンクから開けば、1回押して答え終わる。1件の画面は、何が起きるか、何を送るか、の順に並べる | 3、4 |
 | 作り方 | サーバーのHTMLだけで作る。クライアントのJSは0行で、ライブラリも足さない。操作は`<form method="post">`で行う | 5 |
 | 書き込みの守り | 画面のPOSTは、`Sec-Fetch-Site`が`same-origin`のときだけ通す。画面はAPIと同じ関数を呼び、Coreの書く関数を直接呼ばない。ほかのサイトの枠の中では開けない | 6 |
@@ -33,7 +33,8 @@ Phase 6で作るもの。
 
 #28と、前のPhaseから引き継ぐ条件。
 
-- `/`、`/item`、`/stats`、`/api/items`、`/api/links`、`/webhook/github`の住所、応答、見た目を変えない
+- `/item`、`/stats`、`/api/items`、`/api/links`、`/webhook/github`の住所、応答、見た目を変えない
+- `/`は、ナビに「自分の番」へのリンクを1つ足す。住所、ほかの応答、ほかの見た目は変えない。#28は`/`の見た目も変えないと書いているが、`/`のブックマークで使っている人が新しい画面にたどり着けないので、この1つだけを例外にする。要件の14章の「既存のGitHub観測機能がそのまま動作する」は、リンクが1つ増えても満たす
 - 既存の表と列、vars、secret、`DB`のbindingの名前を変えない。足すだけにする
 - 承認と回答ができるのは人だけである。サービストークンは画面を開けない
 - 画面からの操作も、APIと同じ権限の確認を通す。ほかのサイトから書かせない
@@ -65,7 +66,8 @@ Phase 6で作るもの。
 - 新しい画面の上に、共通のナビを置く。並びは「自分の番」「概要」「Hook」「実行」「Event」「Resource」「設定」「issueとPR」である。「自分の番」には、待っている介入の数を出す。51件以上は「50+」にする
 - 390の幅では、ナビを1段のまま横に送る。2段に折ると、読む場所がその分だけ下がる
 - 見出しの`observation`は`/inbox`へ、「issueとPR」は`/`へのリンクである
-- `/`、`/item`、`/stats`にはリンクを足さない。`/inbox`へは、通知のリンクかブックマークで入る（15.1）
+- `/`のナビの最後に、`/inbox`への入口を1つ足す。形は`<a href="/inbox" data-testid="inbox-entry">自分の番</a>`に決める。最後に置くのは、いまの3つのリンクの位置を動かさないためである。件数は出さない。出すと、`/`を開くたびに読む行が増え、版を比べる台本で外す値が毎回変わる
+- `/item`と`/stats`にはリンクを足さない。`/inbox`へは、`/`の入口か、通知のリンクで入る
 - Sourcesを独立の画面にしない。Sourceを直す場所は設定ファイルとsecretなので、鍵と宛先と同じ画面に並べたほうが、1回で直せる。止まったSourceは`/overview`にも出る
 - 住所のidは`encodeURIComponent`で書く。`github:example/app#12`は`/resources/github%3Aexample%2Fapp%2312`になる。`%2F`と`%23`を含むidが、`[id]`のrouteに元の文字で届くことを確かめた（付録BのB-2）
 
@@ -534,12 +536,12 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 
 | | 仕事 | 触るファイル | 依存 |
 | --- | --- | --- | --- |
-| A | 骨組み | `db/schema.ts`、`db/migrations/`（11.2の索引2つ）、`src/core/boundary.ts`（`*`の行）、`src/sources/boundaries.ts`（`personBoundaries`）、`src/server/access.ts`と`middleware/01.access.ts`（6.2）、`src/server/layout.tsx`（`css`の`export`）、`routes/(screen)/_middleware.ts`、`src/server/screen/`の`context.ts`、`page.tsx`、`style.ts`、`nav.ts`、`parts.tsx`、`form.ts`、`shell.ts`、`words.ts`（3.3の言葉）、`test/access.test.ts`、`test/screen/` | #74と#53の後。マイグレーションの番号と`access.ts`が重なるため |
+| A | 骨組み | `db/schema.ts`、`db/migrations/`（11.2の索引2つ）、`src/core/boundary.ts`（`*`の行）、`src/sources/boundaries.ts`（`personBoundaries`）、`src/server/access.ts`と`middleware/01.access.ts`（6.2）、`src/server/layout.tsx`（`css`の`export`）、`routes/(screen)/_middleware.ts`、`src/server/screen/`の`context.ts`、`page.tsx`、`style.ts`、`nav.ts`、`parts.tsx`、`form.ts`、`shell.ts`、`words.ts`（3.3の言葉）、`test/access.test.ts`、`test/screen/`、この文書（下の「Aが本物のAccessで確かめること」の結果） | #74と#53の後。マイグレーションの番号と`access.ts`が重なるため |
 | B | 自分の番 | `routes/(screen)/inbox/index.tsx`、`routes/(screen)/inbox/[id].tsx`、`src/server/screen/inbox.ts`、`test/screen/inbox.test.ts` | A |
 | C | Hookの3画面 | `routes/(screen)/hooks/index.tsx`、`new.tsx`、`[id].tsx`、`src/server/screen/hooks.ts`、`samples.ts`、`reading.ts`（読み下し）、`src/server/hook-api.ts`（`checkDefinition`）、`test/screen/hooks.test.ts`、`test/hook-api.test.ts` | A。AIの判定の試しだけ#75 |
 | D | 実行と概要 | `routes/(screen)/overview.tsx`、`routes/(screen)/executions/index.tsx`、`[id].tsx`、`src/server/screen/executions.ts`、`overview.ts`、`src/core/hooks/store.ts`（`before`）、`test/screen/executions.test.ts` | A。概要の「AIの判定を止めているか」だけ#75 |
 | E | Event、Resource、関連 | `routes/(screen)/events/index.tsx`、`[id].tsx`、`routes/(screen)/resources/index.tsx`、`[id].tsx`、`src/server/screen/observed.ts`、`src/server/relation-api.ts`、`test/screen/observed.test.ts`、`test/relation-api.test.ts` | A、#77（`src/core/read.ts`と`withheldPaths`） |
-| F | 設定、台本、文書 | `routes/(screen)/settings.tsx`、`src/server/screen/settings.ts`、`secrets.ts`、`.claude/skills/verify-observation/`（`screens-local.sh`、`screens-drive.ts`、`screens-check.ts`、`acceptance-local.sh`、`SKILL.md`）、READMEの2つ、`docs/requirements.md`の14章、`test/screen/settings.test.ts` | A。AIの節は#75。最後の確かめはBからEと#64、#54の後 |
+| F | 設定、台本、文書 | `routes/(screen)/settings.tsx`、`src/server/screen/settings.ts`、`secrets.ts`、`.claude/skills/verify-observation/`（`screens-local.sh`、`screens-drive.ts`、`screens-check.ts`、`acceptance-local.sh`、`replay-mask.ts`、`replay-drive.ts`、`SKILL.md`）、`routes/index.tsx`（`/`の入口の1要素だけ）、READMEの2つ、`docs/requirements.md`の14章、`test/screen/settings.test.ts` | A。AIの節は#75。最後の確かめはBからEと#64、#54の後 |
 
 型と関数の形。Aが置く。
 
@@ -610,12 +612,28 @@ export function visibleText(text: string): string                           // 7
 
 | | 完了条件 |
 | --- | --- |
-| A | 6.2の5つの決まりの全部の組を試験で見る。`Sec-Fetch-Site`の4つの値、`Origin`だけ、どちらも無い、`Origin`が`null`、ポートだけ違う、`content-type`が違う、を含む。`/api/`の書き込みの判定が変わらない。サービストークンが新しい画面を開けない。`replay-compare.sh`がPASSし、いまの3画面の応答が1バイトも変わらない。`hooks-local.sh`がPASSし、手元のtickが動く。`sourceBoundaries`を渡した`exposeScope`の結果が変わらない。7.3の文字と`</textarea>`と`<script>`と`javascript:`のURLを入れた値が、HTMLとして働かない。付録AのA-3とA-4の文が、10万行で表を全部読まない。`void db generate`を流し直しても差分が出ない |
+| A | 6.2の5つの決まりの全部の組を試験で見る。`Sec-Fetch-Site`の4つの値、`Origin`だけ、どちらも無い、`Origin`が`null`、ポートだけ違う、`content-type`が違う、を含む。`/api/`の書き込みの判定が変わらない。サービストークンが新しい画面を開けない。`replay-compare.sh`がPASSし、いまの3画面の応答が1バイトも変わらない。`hooks-local.sh`がPASSし、手元のtickが動く。`sourceBoundaries`を渡した`exposeScope`の結果が変わらない。7.3の文字と`</textarea>`と`<script>`と`javascript:`のURLを入れた値が、HTMLとして働かない。付録AのA-3とA-4の文が、10万行で表を全部読まない。`void db generate`を流し直しても差分が出ない。下の「Aが本物のAccessで確かめること」の2つの結果をこの文書に書き、`form-action`と、idの住所の形を決めている。捨ての資源が残っていない |
 | B | 4.3の表の全部の行を見る。2つの答えを同時に送ると、303が1つと409が1つで、409の画面に先の答えが出る。きっかけのEventが保持期間で消えた介入も開ける。答えを待つHookの無い質問で、その知らせが出る。`?done=`に、ほかの文字列と、まだ答えの無いidを入れても何も出ない |
 | C | 画面の操作だけで、作る、確かめる、試す、有効にする、止める、直す、消す、ができる。7つの見本が`parseDefinition`を通る。誤りのある定義で、打った文字が残る。版が進んだ後の保存と有効化が409になり、打った定義が残る。`mcp:`の作り手の版で、印と値の差が出る。「確かめる」がD1に1行も書かず、外へ送らない |
 | D | 3.2の2つの実行の画面と概要を、3.3の全部の状態で見る。`before`で、1,200件の実行を重なりも抜けも無く最後まで読む。やり直しが、承認の要るHookで承認待ちになる。tickが5分より前なら、概要に赤で出る |
 | E | 出さない値に「外には出さない」の印が付き、値も見える。設定から外したSourceのEventが開け、全部の値が未信頼になる。`%`、`/`、`#`、`?`、日本語を含むidのResourceが開ける。9.2の断る4つを見る。同じ関連を2回足しても、行とEventが1つである。Adapterの入れ直しの後も、人の関連が残る |
-| F | 秘密の値を入れた環境で`/settings`を開き、HTMLにどの値の一部も出ない。有効なHookが使う、設定に無い秘密の名前が「足りないもの」に出る。13.4の2本の台本がPASSし、判定を1か所変えた版でFAILになる |
+| F | 秘密の値を入れた環境で`/settings`を開き、HTMLにどの値の一部も出ない。有効なHookが使う、設定に無い秘密の名前が「足りないもの」に出る。13.4の2本の台本がPASSし、判定を1か所変えた版でFAILになる。`/`の入口を足した版で、`replay-compare.sh`と`core-failure.sh`がPASSする。入口の文言、属性、数のどれかを変えた版と、`/`のほかの1文字を変えた版で、`replay-compare.sh`がFAILになる |
+
+Aが本物のAccessで確かめること。手元では確かめられない2つを、Aの実装の中で見る。
+
+1. 捨てのWorkerを、導入先と別の名前で出す。その前に、捨てのAccessのアプリを置く。導入先のWorker、D1、Accessのアプリには触らない
+2. 承認の画面はBが作るので、まだ無い。6.4のheaderと、同じ住所へPOSTするフォームを持つ、確かめ用のrouteを捨ての版にだけ足す。PRには入れない
+3. ログインが切れた後の承認を見る。画面を開いてから、Accessのcookieを消し、ボタンを押す。ログインの提供元を選ぶ画面が出る設定と、提供元へ直接移る設定の両方で見る。記録するのは、応答の番号、移る先、ブラウザのCSPの誤り、ログインした後に開く画面である
+4. idの住所を見る。`/`、`#`、`%`を含むidを`encodeURIComponent`で書いた住所をGETとPOSTで開き、`c.req.param("id")`が元の文字と同じかを見る。同じときに、`Sec-Fetch-Site`と`Origin`が変わらずに届くかも見る
+5. 終わったら、捨てのWorkerとAccessのアプリを両方消す。D1を作ったなら、それも消す。一覧を読み直して、残っていないことを確かめる
+
+結果で決めること。
+
+| 結果 | 決めること |
+| --- | --- |
+| ログインへ移るのが`form-action`で止まる | `form-action`をCSPから外す。6.4の表も直す |
+| idが元の文字で届かない | `/resources/:id`を`/resources/one?id=<id>`に替える。`pathTo.resource`と3.1を直す。Eはその形で作る |
+| `Sec-Fetch-Site`が届かない | `Origin`の一致だけで動くかを見る。それも届かなければ、6.2を作り直すので、Bを始める前に止めて相談する |
 
 ### 13.3 マージの順
 
@@ -623,7 +641,7 @@ export function visibleText(text: string): string                           // 7
 2. A
 3. B、C、D。互いに同じファイルを触らないので、順番は問わない
 4. #77の後に、E
-5. F。設定の画面は先に入れてよい。台本は最後に、全部を通してから入れる
+5. F。設定の画面は先に入れてよい。台本は最後に、全部を通してから入れる。`/`の入口は、Fの最後のコミットで足す。そこまでに`/inbox`から先の画面がそろっているので、開けないリンクや作りかけの画面に人を送らない
 
 `nav.ts`の行と`SKILL.md`のほかに、BからFが同じファイルを触る所は無い。画面を1つずつ入れても、途中の版は動く。
 
@@ -643,7 +661,7 @@ export function visibleText(text: string): string                           // 7
 | `token` | 偽のAccessに向けて立て直す。人のJWTでは画面が開き、承認した人のメールが介入に残る。読むトークンとHookのトークンは、画面のGETもPOSTも403。読むトークンでHookを作れず、どのトークンでも介入に答えられない |
 | `hostile` | `<script>`、`</textarea>`、向きを変える文字、`javascript:`のURLを入れたEventとResourceで、どの画面のHTMLにも要素と実行できるURLが増えない |
 | `relate` | 関連を足し、外す。Eventが1つずつ増える |
-| `phone` | 390の幅の本物のブラウザで、`/inbox`から1件を開いて承認する。ボタンが画面の中にあり、横にはみ出さない |
+| `phone` | 390の幅の本物のブラウザで、`/`の`[data-testid="inbox-entry"]`を押して`/inbox`へ移り、1件を開いて承認する。新しい画面のボタンが画面の中にあり、横にはみ出さない |
 
 `token`の場面の偽のAccessは、台本が作った鍵でJWTを署名し、公開鍵を`/cdn-cgi/access/certs`で返す小さいサーバーである。`.env`の`CF_ACCESS_TEAM_DOMAIN`と`CF_ACCESS_AUD`をそこへ向け、`DEV_NO_AUTH`を書かない。Workerの確かめは本物と同じ道を通る。いまの台本は`DEV_NO_AUTH`で確かめを飛ばすので、トークンの権限を通しで見るのはこれが初めてである。この形で動くことを確かめた（付録BのB-5）。
 
@@ -651,7 +669,7 @@ export function visibleText(text: string): string                           // 7
 
 | 受け入れ条件 | 使う台本と場面 |
 | --- | --- |
-| 既存のGitHub観測機能がそのまま動作する | `replay-compare.sh`（Phase 1の前の版と比べる）、`local.sh` |
+| 既存のGitHub観測機能がそのまま動作する | `replay-compare.sh`（Phase 1の前の版と比べる。`/`の入口の1要素だけを外す）、`local.sh` |
 | yonabeラベルによる起動が汎用Hookとして動作する | `executions-local.sh`（#64）の、ラベルの場面 |
 | 任意の外部イベントをAPIから登録できる | `hooks-local.sh`の`chain`（`POST /api/events`と、断る要求） |
 | Webhook以外にPolling・Cronで観測できる | `hooks-local.sh`の`watch`と`schedule`、#54の台本 |
@@ -663,6 +681,10 @@ export function visibleText(text: string): string                           // 7
 | 重複イベント・無限ループ・権限外実行を防止できる | `hooks-local.sh`の`overlap`（重なったtickと再送）、`chain`（深さ5で止まる）、`approval`（承認の無い送信）、`screens-local.sh`の`forge`と`token` |
 
 - 条件ごとに、どの証拠のファイルで判定したかを`acceptance.txt`に書く
+- `replay-compare.sh`は、`/`の入口の1要素だけを外してから比べる。外すものは、`replay-mask.ts`に`ADDED_HTML`の名前で、住所（`/`）、`data-testid`（`inbox-entry`）、要素の全文を書く。`SKILL.md`の伏せる値の節にも、同じ1行を足す
+- 外すのは、`/`の応答に、書いてある全文と同じ要素がちょうど1つあるときだけである。文言か属性が違う、2つある、別の住所にある、のときは外さないので、違いとして出る。ほかのバイトは、今までどおり全部比べる
+- 外した数は、比べるファイル（`old/`と`new/`の下）に書かない。足す前の版では0、足した版では1になり、それだけでFAILになるためである。証拠のdirの直下の`added-html.txt`に、版ごとの数を書く
+- 入口が無くなっても、`replay-compare.sh`はPASSする。入口があることは、`screens-local.sh`の`phone`が見る
 - `local.sh`は作業ツリーの`.env`と`.void`を使うので、先に1本だけ流す。残りは互いに別の場所で動くので、2本ずつ同時に流す
 - 通ったら、`docs/requirements.md`の14章の`0 / 10`を実際の数に書き換え、通った条件に印を付け、流した日と版のコミットを1行足す。通らなかった条件は印を付けず、理由を書く
 
@@ -693,8 +715,7 @@ export function visibleText(text: string): string                           // 7
 
 | 点 | 仮の答え | 理由 |
 | --- | --- | --- |
-| いまの3画面から新しい画面へのリンク | 足さない | 見た目を変えない決まりに従う。足すなら、`/`のナビに「自分の番」を1つ足すだけで済む。そのときは`replay-compare.sh`が比べる版を、足した後の版に進める |
-| `/`を開いたときの画面 | いまのまま、issueとPRの一覧 | 同上 |
+| `/`を開いたときの画面 | いまのまま、issueとPRの一覧 | `/`をブックマークしている人の画面を変えない |
 | 承認の前の確認の画面 | 置かない | 4.3 |
 | Hookを作るときに有効にする道 | 置かない | 8.3 |
 | 1画面の件数 | 50件 | APIの既定と同じ |
@@ -705,6 +726,7 @@ export function visibleText(text: string): string                           // 7
 
 | 点 | 答え |
 | --- | --- |
+| いまの3画面から新しい画面への入口 | `/`のナビの最後に「自分の番」を1つ足す。`/item`と`/stats`には足さない。足すのはFの最後のコミットである（2章、13.3） |
 | クライアントのJS | 使わない。CSPでscriptを全部止める |
 | ライブラリ | 足さない。`hono/secure-headers`は、いまの依存の中にある |
 | CSRFの守り | `Sec-Fetch-Site`と`Origin`。トークンは使わない |
@@ -731,9 +753,9 @@ export function visibleText(text: string): string                           // 7
 
 ### 15.4 確かめていないこと
 
-- ログインが切れた後のPOSTに、Accessが302を返すか。返す先が、チームのドメインを通らずに、ログインの提供元へ直接移る設定のとき、6.4の`form-action`で止まらないか。手元では、別のoriginへの302を自分で作って試した。Aの後に、捨てのAccessのアプリか導入先で1回見る。止まるときは、`form-action`を外す。HTMLの差し込みは、エスケープと`default-src 'none'`で止まっている
-- 本番のAccessの裏で、`Sec-Fetch-Site`が変わらずにWorkerへ届くか。手元の開発サーバーで見た
-- `%2F`と`%23`の入ったpathが、本番のCloudflareとAccessの裏で変わらずに届くか。手元でしか見ていない。GitHubのResourceのidは必ず`/`を含むので、Aを入れた後に1回見る。届かないときは、`/resources/one?id=<id>`のように、idを問い合わせの値に移す。住所を作る関数を1つ（`nav.ts`の`pathTo.resource`）にまとめておけば、直すのは1か所で済む
+- Aで確かめる（13.2）。ログインが切れた後のPOSTに、Accessが302を返すか。返す先が、チームのドメインを通らずに、ログインの提供元へ直接移る設定のとき、6.4の`form-action`で止まらないか。手元では、別のoriginへの302を自分で作って試した。止まるときは、`form-action`を外す。HTMLの差し込みは、エスケープと`default-src 'none'`で止まっている
+- Aで確かめる（13.2）。本番のAccessの裏で、`Sec-Fetch-Site`が変わらずにWorkerへ届くか。手元の開発サーバーで見た
+- Aで確かめる（13.2）。`%2F`、`%23`、`%25`の入ったpathが、本番のCloudflareとAccessの裏で変わらずに届くか。手元でしか見ていない。GitHubのResourceのidは必ず`/`を含む。届かないときは、`/resources/one?id=<id>`のように、idを問い合わせの値に移す。替えるかは、結果を見てAが決める。住所を作る関数を1つ（`nav.ts`の`pathTo.resource`）にまとめておけば、直すのは1か所で済む
 - ChromeのほかのブラウザでのPOSTのheader、戻ったときの入力の残り方、読み直したときの値
 - iOSのSafariで、キーボードを出したときに、貼り付いたボタンがどこに出るか。390の幅のChromeだけで見た
 - 画面を作るCPU時間が、無料プランの1回10ミリ秒に収まるか。64KBの要求や大きい`payload`を出す画面でとくに分からない。Aの後に、導入先のWorkersの記録で見る
@@ -843,3 +865,4 @@ WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 AND status IN ('failed'
 | B-4 | 見た目 | いまの`css`に規則を足したHTMLを書き、自分の番の一覧、1件（承認、質問、敵対的な本文）、Hookの1件（人、AI）、Hookを作る、実行の一覧を、1280と390の幅で撮った。4つの画面（自分の番の一覧、承認の1件、Hookの1件、実行の一覧）は両方の幅で見た。ほかは片方の幅で見た。いまの`/`を1280、`/item`を390で見て比べた。横のはみ出しは、全部の画像を撮るときに`scrollWidth`で測った | 同じ字、同じ表、同じ余白で、同じアプリに見えた。390で横にはみ出す画面は無かった（いまの`/`と`/item`は、表がはみ出す）。最初の版は、承認の1件で送るものが最初の1画面に入らなかったので、Hookなどの情報を送るものの下へ移した。ナビが2段になったので、1段で横に送る形にした。題はHookの名前とResourceの題をつないだ1行だったが、外から来た文との境が読めないので2行に分けた。重ねた記号は箱の外に出なかった |
 | B-5 | 偽のAccessで、人とトークンの権限を通しで見られるか | 捨ての写しで、`.env`の`CF_ACCESS_TEAM_DOMAIN`を手元の小さいサーバーに向け、`DEV_NO_AUTH`を外して開発サーバーを立てた。自分の鍵で署名したJWTを`cf-access-jwt-assertion`に付けて`curl`で送った | JWTの無い要求は403だった。人は`GET /api/hooks`と捨ての画面が200だった。読むトークンは`GET /api/hooks`が200、`POST /api/hooks`が403だった。Hookのトークンは`POST /api/hooks`が400（中身の検査まで届いた）、`POST /api/interventions/:id/respond`と画面のGETが403だった |
 | B-6 | 6.2の決まりと、`/__void/`、`no-referrer` | 捨ての写しの`authorizePerson`に6.2の5つの決まりを入れ、`curl`とChromeで送った | `same-origin`と、`Sec-Fetch-Site`の無い自分の`Origin`は200。`same-site`、`cross-site`、`none`、ポートの違う`Origin`、`null`、どちらも無い、JSONは403だった。`/__void/`を外さないと`POST /__void/scheduled`が403になり、外すと200になった。`no-referrer`の画面のフォームは、`Origin: null`と`Sec-Fetch-Site: same-origin`を送った |
+| B-7 | `/`の入口を外すと、足す前の版と同じになるか | いまの`/`のナビと同じ形のHTMLを`hono/jsx`で作り、`replay-mask.ts`の`maskHtml`を通した後に、決めた全文の要素を外して比べた。`/`の画像に入口を足し、1280と390の幅で見た | 決めた形の1つを外すと、足す前と1バイトも違わなかった。文言が違う、属性が1つ多い、2つある、ほかの所も1か所変わった、の4つは、どれも違いとして残った。ナビは390の幅でも1段に収まった。本物の`/`の応答と`replay-compare.sh`では、まだ試していない |
