@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { assertD1Limits, D1_MAX_PARAMS, D1_MAX_SQL_BYTES, planRecord, READ_LIMIT_MAX, readEvents, readRelations, readResource, record, RELATIONS_PER_INSERT } from "../../src/core/store"
+import { assertD1Limits, D1_MAX_PARAMS, D1_MAX_SQL_BYTES, executionExists, planRecord, READ_LIMIT_MAX, readEvents, readRelations, readResource, record, RELATIONS_PER_INSERT } from "../../src/core/store"
 import type { EventDraft, Executor, Observation, RelationSet, ResourceDraft, Statement } from "../../src/core/types"
 import { TEST_ORIGIN, testAdapter } from "../fixtures/test-adapter"
 import { migratedExecutor } from "../helpers/sqlite"
@@ -308,5 +308,67 @@ describe("読み取り", () => {
       "SEARCH resource_relations USING COVERING INDEX sqlite_autoindex_resource_relations_1 (from_id=?)",
       "SEARCH resource_relations USING INDEX resource_relations_to_idx (to_id=?)",
     ])
+  })
+})
+
+const execution = (db: Database, id: string, depth: number, status = "pending") =>
+  db
+    .query(
+      "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, created_at, updated_at) VALUES (?, 'h_000000000001', 1, 1, ?, ?, 0, 3, 0, 0, 0, 0)",
+    )
+    .run(id, depth, status)
+
+const caused = (db: Database, dedupKey: string) =>
+  db.query("SELECT cause_execution_id AS cause, depth FROM observation_events WHERE dedup_key = ?").get(dedupKey) as { cause: string | null; depth: number | null }
+
+describe("causedBy", () => {
+  test("causedBy のある Event だけ、因果の2列を足した文になり、ほかの文は前と同じ文字列のまま", () => {
+    const [plainEvent, causedEvent, , again] = planRecord(
+      { id: "test" },
+      { events: [event({ dedupKey: "d-1" }), event({ dedupKey: "d-2", causedBy: "h_000000000001:7" }), event({ dedupKey: "d-3" })], resources: [] },
+      9_000,
+    ).concat(planRecord({ id: "test" }, { events: [event({ dedupKey: "d-3" })], resources: [] }, 9_000))
+    const before = planRecord({ id: "test" }, { events: [event()], resources: [] }, 9_000)[0].sql
+    expect(plainEvent.sql).toBe(before)
+    expect(again.sql).toBe(before)
+    expect(causedEvent.sql).toBe(
+      "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT depth + 1 FROM executions WHERE id = ?)) ON CONFLICT(source, dedup_key) DO NOTHING RETURNING id",
+    )
+    expect(causedEvent.params.slice(0, 10)).toEqual(planRecord({ id: "test" }, { events: [event({ dedupKey: "d-2" })], resources: [] }, 9_000)[0].params)
+    expect(causedEvent.params.slice(10)).toEqual(["h_000000000001:7", "h_000000000001:7"])
+  })
+
+  test("深さ4の実行を名乗った Event は深さ5になり、名乗らない Event の2列は NULL のまま", async () => {
+    const { db, exec } = migratedExecutor()
+    execution(db, "h_000000000001:7", 4)
+    const result = await record(exec, plain, { events: [event({ dedupKey: "d-1", causedBy: "h_000000000001:7" }), event({ dedupKey: "d-2" })], resources: [] }, 9_000)
+    expect(result.events).toEqual([
+      { dedupKey: "d-1", id: 1 },
+      { dedupKey: "d-2", id: 2 },
+    ])
+    expect(caused(db, "d-1")).toEqual({ cause: "h_000000000001:7", depth: 5 })
+    expect(caused(db, "d-2")).toEqual({ cause: null, depth: null })
+  })
+
+  test("終わった実行を名乗っても、その深さに1を足す。同じ鍵の再送は id を返さず、前の行を変えない", async () => {
+    const { db, exec } = migratedExecutor()
+    execution(db, "h_000000000001:m0a1b2c", 0, "sent")
+    execution(db, "h_000000000001:9", 3, "failed")
+    await record(exec, plain, { events: [event({ dedupKey: "d-1", causedBy: "h_000000000001:m0a1b2c" })], resources: [] }, 9_000)
+    expect(caused(db, "d-1")).toEqual({ cause: "h_000000000001:m0a1b2c", depth: 1 })
+    const again = await record(exec, plain, { events: [event({ dedupKey: "d-1", causedBy: "h_000000000001:9" })], resources: [] }, 9_500)
+    expect(again.events).toEqual([{ dedupKey: "d-1", id: null }])
+    expect(caused(db, "d-1")).toEqual({ cause: "h_000000000001:m0a1b2c", depth: 1 })
+    expect(count(db, "observation_events")).toBe(1)
+  })
+
+  test("executionExists は主キーで引き、状態を問わない", async () => {
+    const { db, exec } = migratedExecutor()
+    execution(db, "h_000000000001:7", 2, "expired")
+    expect(await executionExists(exec, "h_000000000001:7")).toBe(true)
+    expect(await executionExists(exec, "h_000000000001:8")).toBe(false)
+    expect(await executionExists(exec, "")).toBe(false)
+    const plan = db.query("EXPLAIN QUERY PLAN SELECT 1 AS found FROM executions WHERE id = ?").all("x") as { detail: string }[]
+    expect(plan.map((r) => r.detail)).toEqual(["SEARCH executions USING COVERING INDEX sqlite_autoindex_executions_1 (id=?)"])
   })
 })

@@ -1,0 +1,164 @@
+import type { Database } from "bun:sqlite"
+import { describe, expect, test } from "bun:test"
+import { Hono, type Handler } from "hono"
+import * as execution from "../routes/api/executions/[id]"
+import * as executionRetry from "../routes/api/executions/[id]/retry"
+import * as executions from "../routes/api/executions/index"
+import * as hook from "../routes/api/hooks/[id]"
+import * as hookRun from "../routes/api/hooks/[id]/run"
+import * as hookTest from "../routes/api/hooks/[id]/test"
+import * as hooks from "../routes/api/hooks/index"
+import type { HookDefinition } from "../src/core/hooks/types"
+import { migratedDatabase, sqliteD1 } from "./helpers/sqlite"
+
+const SECRET = "s3cr3t-value"
+const definition: HookDefinition = {
+  name: "example",
+  trigger: { event: "test.thing.updated" },
+  conditions: [{ path: "event.after.title", op: "eq", value: "合う" }],
+  action: { type: "http", target: "notify", method: "POST", path: "/messages", headers: { authorization: "Bearer {{secret.token}}" }, body: { text: "{{event.after.title}}" } },
+}
+
+const ROUTES = {
+  "/api/hooks": hooks,
+  "/api/hooks/:id": hook,
+  "/api/hooks/:id/test": hookTest,
+  "/api/hooks/:id/run": hookRun,
+  "/api/executions": executions,
+  "/api/executions/:id": execution,
+  "/api/executions/:id/retry": executionRetry,
+}
+
+function api(env: Record<string, string> = {}) {
+  const db = migratedDatabase()
+  const { binding, batches } = sqliteD1(db)
+  const app = new Hono()
+  app.use(async (c, next) => {
+    c.set("caller" as never, { kind: "person", id: "someone@example.com", source: "manual" } as never)
+    await next()
+  })
+  for (const [path, handlers] of Object.entries(ROUTES)) for (const [method, handler] of Object.entries(handlers)) app.on(method, path, handler as unknown as Handler)
+  const bindings = { DB: binding, HOOK_TARGETS: '{"notify":{"origin":"https://notify.example.com"}}', HOOK_SECRETS: JSON.stringify({ notify: { token: SECRET } }), ...env }
+  const call = async (method: string, path: string, body?: unknown) => {
+    const response = await app.request(`/api${path}`, { method, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) }, bindings)
+    const text = await response.text()
+    expect(text).not.toContain(SECRET)
+    return { status: response.status, body: JSON.parse(text) as any }
+  }
+  return { db, batches, call }
+}
+
+function addEvent(db: Database, title = "合う"): number {
+  return Number(
+    db.prepare("INSERT INTO observation_events (source, type, dedup_key, occurred_at, received_at, after) VALUES ('test', 'test.thing.updated', ?, 0, ?, ?)").run(crypto.randomUUID(), Date.now(), JSON.stringify({ title })).lastInsertRowid,
+  )
+}
+
+const rowCounts = (db: Database) => ["hooks", "hook_versions", "executions", "jobs"].map((t) => (db.query(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n)
+
+test("作る、試す、有効にする、動かす、実行を読む、送り直す、止める、消すまで", async () => {
+  const { db, call } = api()
+  const event = addEvent(db)
+  const made = await call("POST", "/hooks", { definition })
+  expect(made).toMatchObject({ status: 201, body: { hook: { version: 1, enabled: false, definition, afterEventId: event, nextRunAt: null, stoppedAt: null } } })
+  expect(new Date(made.body.hook.activeSince).toISOString()).toBe(made.body.hook.activeSince)
+  const { id } = made.body.hook
+
+  const before = rowCounts(db)
+  const tried = await call("POST", `/hooks/${id}/test`)
+  expect(tried).toMatchObject({
+    status: 200,
+    body: { results: [{ eventId: event, evaluation: { matched: true }, error: null, request: { target: "notify", path: "/messages", headers: { authorization: "Bearer {{secret.token}}" }, body: { text: "合う" } } }] },
+  })
+  expect(rowCounts(db)).toEqual(before)
+
+  expect(await call("PATCH", `/hooks/${id}`, { version: 1, enabled: true })).toMatchObject({ status: 200, body: { hook: { version: 1, enabled: true } } })
+  const run = await call("POST", `/hooks/${id}/run`, { eventId: event })
+  expect(run).toMatchObject({ status: 201, body: { execution: { hookId: id, eventId: event, status: "pending", request: { headers: { authorization: "Bearer {{secret.token}}" } }, startedAt: null } } })
+  const execution = run.body.execution
+  for (const path of [execution.id, encodeURIComponent(execution.id)]) expect(await call("GET", `/executions/${path}`)).toEqual({ status: 200, body: { execution } })
+  const { request, responseExcerpt, ...summary } = execution
+  expect(await call("GET", `/executions?hook=${id}&status=pending&limit=1`)).toEqual({ status: 200, body: { executions: [summary] } })
+
+  expect(await call("PATCH", `/hooks/${id}`, { version: 1, enabled: false })).toMatchObject({ status: 200, body: { hook: { enabled: false } } })
+  expect((await call("POST", `/executions/${execution.id}/retry`)).status).toBe(409)
+  await call("PATCH", `/hooks/${id}`, { version: 1, enabled: true, definition: { ...definition, name: "直した" } })
+  expect(await call("POST", `/executions/${execution.id}/retry`)).toMatchObject({ status: 200, body: { execution: { id: execution.id, status: "pending", attempts: 0 } } })
+  expect(await call("GET", `/hooks/${id}`)).toMatchObject({ status: 200, body: { hook: { version: 2 }, versions: [{ version: 2, createdBy: "someone@example.com" }, { version: 1, createdBy: "someone@example.com" }] } })
+  expect(await call("DELETE", `/hooks/${id}`)).toEqual({ status: 200, body: { ok: true } })
+  expect(await call("GET", "/hooks")).toEqual({ status: 200, body: { hooks: [], tick: null, polls: [] } })
+})
+
+test("一覧に、毎分の処理と Polling の状態を入れる", async () => {
+  const { db, call } = api()
+  db.exec("INSERT INTO jobs (name, position, next_at, failures, last_error, updated_at) VALUES ('tick', NULL, NULL, 0, 'dispatch: だめ', 1000), ('poll:watch:status', '{}', 2000, 1, '500', 1000), ('dispatch', '3', NULL, 0, NULL, 0)")
+  expect((await call("GET", "/hooks")).body).toEqual({
+    hooks: [],
+    tick: { lastRunAt: "1970-01-01T00:00:01.000Z", lastError: "dispatch: だめ" },
+    polls: [{ name: "watch:status", nextAt: "1970-01-01T00:00:02.000Z", failures: 1, lastError: "500", updatedAt: "1970-01-01T00:00:01.000Z" }],
+  })
+})
+
+test("版の違う PATCH は409で、いまの版を返す", async () => {
+  const { call } = api()
+  const { id } = (await call("POST", "/hooks", { definition })).body.hook
+  await call("PATCH", `/hooks/${id}`, { version: 1, definition: { ...definition, name: "先" } })
+  const late = await call("PATCH", `/hooks/${id}`, { version: 1, definition: { ...definition, name: "後" }, enabled: true })
+  expect(late).toEqual({ status: 409, body: { error: "版が違う。いまの版は 2。読み直してから変える" } })
+  expect((await call("GET", `/hooks/${id}`)).body.hook).toMatchObject({ version: 2, enabled: false, definition: { name: "先" } })
+})
+
+describe("形の違う要求", () => {
+  test("400で、誤りの全部を、本文の中の場所と一緒に返す。何も書かない", async () => {
+    const { db, call } = api()
+    const { id } = (await call("POST", "/hooks", { definition })).body.hook
+    const before = rowCounts(db)
+    const paths = async (method: string, path: string, body?: unknown) => {
+      const reply = await call(method, path, body)
+      expect([reply.status, typeof reply.body.error]).toEqual([400, "string"])
+      return (reply.body.details as { path: string; message: string }[] | undefined)?.map((d) => d.path) ?? null
+    }
+    const broken = { ...definition, extra: 1, action: { ...definition.action, target: "nowhere" } }
+    expect(await paths("POST", "/hooks", { definition: broken, enable: true, enabled: "yes" })).toEqual(["enable", "enabled", "definition.extra", "definition.action.target"])
+    expect(await paths("POST", "/hooks", {})).toEqual(["definition"])
+    for (const body of [null, [], "1"]) expect((await paths("POST", "/hooks", body === "1" ? "1" : JSON.stringify(body)))?.[0]).toBe("")
+    expect(await paths("POST", "/hooks", "{")).toBe(null)
+    expect(await paths("PATCH", `/hooks/${id}`, { version: 1, enable: false })).toEqual(["enable"])
+    expect(await paths("PATCH", `/hooks/${id}`, { version: 1 })).toEqual([""])
+    expect(await paths("PATCH", `/hooks/${id}`, { enabled: true })).toEqual(["version"])
+    expect(await paths("PATCH", `/hooks/${id}`, { version: "1", definition: null })).toEqual(["version", "definition"])
+    expect(await paths("PATCH", `/hooks/${id}`, "null")).toEqual([""])
+    expect(await paths("POST", `/hooks/${id}/test`, { eventId: "1" })).toEqual(["eventId"])
+    expect(await paths("POST", `/hooks/${id}/run`)).toEqual(["eventId"])
+    for (const limit of ["0", "201", "1.5", "x", ""]) expect(await paths("GET", `/executions?limit=${limit}&status=done`)).toEqual(["limit", "status"])
+    expect(rowCounts(db)).toEqual(before)
+  })
+
+  test("無い id は404", async () => {
+    const { db, call } = api()
+    const { id } = (await call("POST", "/hooks", { definition })).body.hook
+    addEvent(db)
+    const calls: [string, string, unknown?][] = [
+      ["GET", "/hooks/h_none"],
+      ["PATCH", "/hooks/h_none", { version: 1, enabled: true }],
+      ["DELETE", "/hooks/h_none"],
+      ["POST", "/hooks/h_none/test"],
+      ["POST", "/hooks/h_none/run", { eventId: 1 }],
+      ["POST", `/hooks/${id}/test`, { eventId: 999 }],
+      ["GET", "/executions/none"],
+      ["POST", "/executions/none/retry"],
+    ]
+    for (const [method, path, body] of calls) expect([method, path, (await call(method, path, body)).status]).toEqual([method, path, 404])
+  })
+})
+
+test("宛先が1つも無ければ、Hook を作れない", async () => {
+  const { call } = api({ HOOK_TARGETS: "" })
+  expect(await call("POST", "/hooks", { definition })).toMatchObject({ status: 400, body: { details: [{ path: "definition.action.target" }] } })
+})
+
+test("HOOK_SECRETS の形が違っても、Hook を読んで止められる", async () => {
+  const { call } = api({ HOOK_SECRETS: `{"notify":"${SECRET}"}` })
+  const { id } = (await call("POST", "/hooks", { definition, enabled: true })).body.hook
+  expect((await call("PATCH", `/hooks/${id}`, { version: 1, enabled: false })).body.hook.enabled).toBe(false)
+})
