@@ -2,16 +2,16 @@
 # yonabe ラベルの手元の検証。偽の Yonabe（fake-yonabe.ts）を立て、開発サーバーの YONABE_URL をそこへ向けて、
 # 条件（他人のラベル、別のラベル、閉じた issue、許可していないアカウント、再送、付け直し）と応答（401、409、422、429、5xx、時間切れ）ごとに
 # 署名つきの issues.labeled を送る。偽の Yonabe が受けた回数、D1 の yonabe_requests の行、/item の [data-testid=yonabe] の行で判定する。
-# 使い方: .claude/skills/verify-observatory/scripts/yonabe-local.sh
+# 使い方: .claude/skills/verify-observation/scripts/yonabe-local.sh
 set -euo pipefail
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-OUT="$MAIN/artifacts/verify-observatory/$(date -u +%Y%m%dT%H%M%SZ)-yonabe-local"
+OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-yonabe-local"
 mkdir -p "$OUT"
 cd "$REPO"
-# 自分の observatory.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
-export OBSERVATORY_CONFIG="$REPO/observatory.config.example.json"
-HERE="$REPO/.claude/skills/verify-observatory/scripts"
+# 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
+export OBSERVATION_CONFIG="$REPO/observation.config.example.json"
+HERE="$REPO/.claude/skills/verify-observation/scripts"
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
 
 # .env は検証用に作り、終わりに消す。.env が既にあれば上書きしない

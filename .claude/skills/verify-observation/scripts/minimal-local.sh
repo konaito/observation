@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # 必須の値だけの設定（name と allowedAccounts）で開発サーバーを立て、省ける機能が無い状態の動きを確かめる。
 # yonabe ラベルに何もしない、改名の別名が無い、/api/links の repo の既定が無い、番号だけの参照を読まない、許可していないアカウントを積まない。
-# 使い方: .claude/skills/verify-observatory/scripts/minimal-local.sh
+# 使い方: .claude/skills/verify-observation/scripts/minimal-local.sh
 set -euo pipefail
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-OUT="$MAIN/artifacts/verify-observatory/$(date -u +%Y%m%dT%H%M%SZ)-minimal-local"
+OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-minimal-local"
 mkdir -p "$OUT"
 cd "$REPO"
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
 [ -f .env ] && fail ".env がある。YONABE_URL などが入っていると結果が変わるので、退けてから走らせる"
-echo '{ "name": "issue-observatory", "allowedAccounts": ["example"] }' > "$OUT/observatory.config.json"
-export OBSERVATORY_CONFIG="$OUT/observatory.config.json"
+echo '{ "name": "observation", "allowedAccounts": ["example"] }' > "$OUT/observation.config.json"
+export OBSERVATION_CONFIG="$OUT/observation.config.json"
 
 PORT=""
 for p in $(seq 5320 5340); do lsof -i ":$p" >/dev/null 2>&1 || { PORT=$p; break; }; done

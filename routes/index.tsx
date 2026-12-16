@@ -15,10 +15,10 @@ export const GET = defineHandler(async (c) => {
   // count(*) は events を毎回全部読むので使わない。events_received_idx で最後の1件だけ読む
   const last = await db.select({ receivedAt: events.receivedAt }).from(events).orderBy(desc(events.receivedAt)).limit(1).get()
   return c.html(
-    <Layout title="issue-observatory">
+    <Layout title="observation">
       <header>
         <h1>
-          <a href="/">issue-observatory</a>
+          <a href="/">observation</a>
         </h1>
         <span class="sub" data-testid="last-received">
           最後に受けた時刻 {last ? formatTime(last.receivedAt) : "なし"}

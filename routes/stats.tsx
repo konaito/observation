@@ -73,10 +73,10 @@ export const GET = defineHandler(async (c) => {
   const q = (k: Kind) => quantiles(durations[k])
 
   return c.html(
-    <Layout title="統計 - issue-observatory">
+    <Layout title="統計 - observation">
       <header>
         <h1>
-          <a href="/">issue-observatory</a>
+          <a href="/">observation</a>
         </h1>
         <span class="sub" data-testid="collection-start" data-ms={first?.receivedAt ?? ""}>
           集計の開始 {first ? formatTime(first.receivedAt) : "まだ無い"}

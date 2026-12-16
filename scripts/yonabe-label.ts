@@ -11,7 +11,7 @@ import { appJwt, ghList, installationToken, installations } from "./lib/github-a
 
 const LABEL = "yonabe"
 const COLOR = "5319e7"
-const DESCRIPTION = "付けると Yonabe が PR を出す（issue-observatory）"
+const DESCRIPTION = "付けると Yonabe が PR を出す（observation）"
 
 const args = process.argv.slice(2)
 
@@ -33,7 +33,7 @@ if (args[0] === "--list") {
   console.log(["repo", "公開", "最後の push", "open の issue と PR", "yonabe ラベル"].join("\t"))
   for (const { repo, token } of repos.slice(0, limit)) {
     const res = await fetch(`https://api.github.com/repos/${repo.full_name}/labels/${LABEL}`, {
-      headers: { accept: "application/vnd.github+json", authorization: `token ${token}`, "user-agent": "issue-observatory" },
+      headers: { accept: "application/vnd.github+json", authorization: `token ${token}`, "user-agent": "observation" },
     })
     const has = res.status === 200 ? "あり" : res.status === 404 ? "なし" : `不明(${res.status})`
     console.log([repo.full_name, repo.private ? "private" : "public", repo.pushed_at ?? "", String(repo.open_issues_count), has].join("\t"))

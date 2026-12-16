@@ -1,4 +1,4 @@
-# issue-observatory の機能の地図
+# observation の機能の地図
 
 | 機能 | ファイル | 台本 |
 | --- | --- | --- |

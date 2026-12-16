@@ -1,4 +1,4 @@
-// 導入ごとに違う値（observatory.config.json）を読み、Void の設定に直す。値の例は observatory.config.example.json。
+// 導入ごとに違う値（observation.config.json）を読み、Void の設定に直す。値の例は observation.config.example.json。
 // 特定の人の値をこのファイルに書かない（test/no-private-values.test.ts が見る）
 import { existsSync, readFileSync } from "node:fs"
 import type { defineConfig } from "void/config"
@@ -32,7 +32,7 @@ export type Settings = {
 }
 
 /** 設定ファイルが無いときの値。手元の開発とテストとビルドのためのもので、公開先は持たない。example は test/fixtures の送り主 */
-export const LOCAL_SETTINGS: Settings = { name: "issue-observatory", allowedAccounts: ["example"] }
+export const LOCAL_SETTINGS: Settings = { name: "observation", allowedAccounts: ["example"] }
 
 const TEAM_DOMAIN = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/
 const AUD = /^[0-9a-f]{64}$/
@@ -46,7 +46,7 @@ const PREFIX = /^[^\s,]([^,\r\n]{0,38}[^\s,])?$/
 /** 間違った値は、黙って既定に戻さずに止める */
 export function parseSettings(input: unknown): Settings {
   const fail = (what: string): never => {
-    throw new Error(`observatory.config.json: ${what}`)
+    throw new Error(`observation.config.json: ${what}`)
   }
   const object = (value: unknown, at: string, keys: string[]) => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return fail(`${at || "the file"} must be a JSON object`)
@@ -105,10 +105,10 @@ export function parseSettings(input: unknown): Settings {
   return input as Settings
 }
 
-/** 設定ファイルが無ければ null。OBSERVATORY_CONFIG は、手元の検証の台本が自分の設定ファイルを使わせるためのパス */
+/** 設定ファイルが無ければ null。OBSERVATION_CONFIG は、手元の検証の台本が自分の設定ファイルを使わせるためのパス */
 export function readSettings(): Settings | null {
-  const given = process.env.OBSERVATORY_CONFIG
-  const file = given || new URL("../observatory.config.json", import.meta.url)
+  const given = process.env.OBSERVATION_CONFIG
+  const file = given || new URL("../observation.config.json", import.meta.url)
   if (!given && !existsSync(file)) return null
   return parseSettings(JSON.parse(readFileSync(file, "utf8")))
 }

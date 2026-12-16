@@ -33,8 +33,8 @@ export const ownValues = (root: string): string[] =>
  */
 export const KEPT: [file: string, line: string][] = [
   ["LICENSE", "Copyright (c) 2026 {name}"],
-  ["README.md", "git clone https://github.com/{name}/issue-observatory.git"],
-  ["README.ja.md", "git clone https://github.com/{name}/issue-observatory.git"],
+  ["README.md", "git clone https://github.com/{name}/observation.git"],
+  ["README.ja.md", "git clone https://github.com/{name}/observation.git"],
 ]
 
 /** 行のどこにあってもよい URL。README から Yonabe（公開の repo）へのリンク */

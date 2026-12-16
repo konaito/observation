@@ -19,7 +19,7 @@ const headers: Record<string, string> = {
   "content-type": "application/json",
   "x-github-event": event,
   "x-github-delivery": deliveryArg && !deliveryArg.startsWith("--") ? deliveryArg : crypto.randomUUID(),
-  "user-agent": "GitHub-Hookshot/issue-observatory-test",
+  "user-agent": "GitHub-Hookshot/observation-test",
 }
 if (realMode === "--bad-signature") headers["x-hub-signature-256"] = await signBody(secret + "x", body)
 else if (realMode !== "--unsigned") headers["x-hub-signature-256"] = await signBody(secret, body)

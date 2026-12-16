@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "issue-observatory",
+      "name": "observation",
       "dependencies": {
         "hono": "^4",
         "jose": "^6.2.17",

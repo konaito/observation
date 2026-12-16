@@ -51,10 +51,10 @@ export const GET = defineHandler(async (c) => {
   })
   const title = item?.title ?? history[0]?.title ?? ""
   return c.html(
-    <Layout title={`${shown}#${number} - issue-observatory`}>
+    <Layout title={`${shown}#${number} - observation`}>
       <header>
         <h1>
-          <a href="/">issue-observatory</a>
+          <a href="/">observation</a>
         </h1>
       </header>
       <h2 data-testid="item-title">

@@ -1,26 +1,26 @@
 ---
-name: verify-observatory
-description: issue-observatory（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Cloudflare のアカウントも GitHub App も要らない。
+name: verify-observation
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
-# verify-observatory
+# verify-observation
 
-issue-observatory を手元で動かして、証拠を `artifacts/verify-observatory/<UTC時刻>-<台本の名前>/` に残す。`artifacts/` は本体の checkout にあり、gitignore してある。worktree から走らせても証拠は本体に残る。
+observation を手元で動かして、証拠を `artifacts/verify-observation/<UTC時刻>-<台本の名前>/` に残す。`artifacts/` は本体の checkout にあり、gitignore してある。worktree から走らせても証拠は本体に残る。
 
 要るものは `bun`、`python3`、`agent-browser`（画面を開くのは local.sh だけ）。Cloudflare と GitHub にはつながない。
 
 | 台本 | 設定 | 確かめること |
 | --- | --- | --- |
-| `scripts/local.sh` | `observatory.config.example.json` | 署名、追記、一覧、履歴、links、改名した repo、items、統計 |
+| `scripts/local.sh` | `observation.config.example.json` | 署名、追記、一覧、履歴、links、改名した repo、items、統計 |
 | `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける | yonabe ラベルの条件、やり直し、記録、画面 |
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
 
-どの台本も環境変数 `OBSERVATORY_CONFIG` で設定ファイルを渡すので、自分の `observatory.config.json` があっても結果は変わらない。
+どの台本も環境変数 `OBSERVATION_CONFIG` で設定ファイルを渡すので、自分の `observation.config.json` があっても結果は変わらない。
 
 ## local.sh
 
 ```sh
-.claude/skills/verify-observatory/scripts/local.sh
+.claude/skills/verify-observation/scripts/local.sh
 ```
 
 - Launch: `bun install`、`bunx void db migrate`、`bunx vite --port <5320〜5340 の空き> --strictPort`。一覧が 200 を返したら使える
@@ -36,7 +36,7 @@ issue-observatory を手元で動かして、証拠を `artifacts/verify-observa
 ## yonabe-local.sh
 
 ```sh
-.claude/skills/verify-observatory/scripts/yonabe-local.sh
+.claude/skills/verify-observation/scripts/yonabe-local.sh
 ```
 
 - 偽の Yonabe（`scripts/fake-yonabe.ts`）を 5341〜5360 の空きに立て、開発サーバーの `.env` の `YONABE_URL` をそこへ向ける。`.env` があれば止まる
@@ -47,7 +47,7 @@ issue-observatory を手元で動かして、証拠を `artifacts/verify-observa
 ## minimal-local.sh
 
 ```sh
-.claude/skills/verify-observatory/scripts/minimal-local.sh
+.claude/skills/verify-observation/scripts/minimal-local.sh
 ```
 
 - 必須の値だけの設定ファイルを証拠のディレクトリに作って使う。`.env` があれば止まる
