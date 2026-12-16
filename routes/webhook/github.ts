@@ -1,42 +1,32 @@
 // POST /webhook/github: GitHub App の webhook。ここだけ Cloudflare Access の外（bypass のアプリ）。
 // 認証は X-Hub-Signature-256（生の本文の HMAC-SHA256）だけ。署名の合わない要求は何も保存しない。
 import { foreignInstallations, events, itemMeta, items, links } from "@schema"
+import type { ContentfulStatusCode } from "hono/utils/http-status"
 import { defineHandler } from "void"
 import { and, db, eq, sql } from "void/db"
-import { isInstallationEvent, itemKey, metaOf, parseAllowed, summarize, targetOf, transferTarget, verifySignature, type Meta, type Summary } from "../../src/server/github"
+import { d1Executor } from "../../src/core/d1"
+import { record } from "../../src/core/store"
+import type { Rejection } from "../../src/core/types"
+import { isInstallationEvent, itemKey, metaOf, parseAllowed, summarize, targetOf, transferTarget, type Meta, type Summary } from "../../src/server/github"
 import { extractLinks, linkRules, prBodyOf } from "../../src/server/links"
 import { linkYonabePr, startYonabe, type YonabeEnv } from "../../src/server/yonabe-db"
+import { acceptBeforeBody, github, type GithubEnv } from "../../src/sources/github/adapter"
 
-// GitHub の webhook 本文の上限は 25MB。それより手前で断る
-const BODY_MAX_BYTES = 5 * 1024 * 1024
 // D1 の1行は 2MB まで。本文を残すのはこの大きさまで
 const PAYLOAD_MAX_BYTES = 900 * 1024
 // D1 の1文の束縛パラメータの上限（100）を links の列の数（6）で割った行数
 const LINKS_PER_INSERT = 16
 
-type Env = YonabeEnv & Parameters<typeof linkRules>[0] & { GITHUB_WEBHOOK_SECRET?: string; ALLOWED_ACCOUNTS?: string }
+type Env = YonabeEnv & GithubEnv & { ALLOWED_ACCOUNTS?: string; DB: D1Database }
 
 export const POST = defineHandler(async (c) => {
   const env = c.env as Env
-  const secret = env.GITHUB_WEBHOOK_SECRET
-  if (!secret) return c.json({ error: "GITHUB_WEBHOOK_SECRET is not set" }, 503)
-  if (Number(c.req.header("content-length") ?? 0) > BODY_MAX_BYTES) return c.json({ error: "too large" }, 413)
-  const raw = await c.req.text()
-  const bytes = new TextEncoder().encode(raw).length
-  if (bytes > BODY_MAX_BYTES) return c.json({ error: "too large" }, 413)
-  if (!(await verifySignature(secret, raw, c.req.header("x-hub-signature-256")))) {
-    return c.json({ error: "bad signature" }, 401)
-  }
-
-  const deliveryId = c.req.header("x-github-delivery")
-  const event = c.req.header("x-github-event")
-  if (!deliveryId || !event) return c.json({ error: "missing delivery or event header" }, 400)
-  let payload: Record<string, any>
-  try {
-    payload = JSON.parse(raw)
-  } catch {
-    return c.json({ error: "bad json" }, 400)
-  }
+  const refuse = (r: Rejection) => c.json(r.body, r.status as ContentfulStatusCode)
+  const before = acceptBeforeBody(c.req.raw.headers, env)
+  if (!before.ok) return refuse(before.rejection)
+  const accepted = await github.accept({ headers: c.req.raw.headers, body: await c.req.text() }, env)
+  if (!accepted.ok) return refuse(accepted.rejection)
+  const { deliveryId, event, raw, bytes, payload } = accepted.value
 
   const rules = linkRules(env)
   const s = summarize(event, payload, rules.names)
@@ -98,6 +88,14 @@ export const POST = defineHandler(async (c) => {
   // 別の repo へ移した issue は、移し先の行も書く（移し先の opened と前後しても updated_at の新しい方が残る）
   const moved = transferTarget(event, payload, rules.names)
   if (moved) await writeItem(moved.summary, event, now, moved.meta)
+
+  // 既存の表はもう書き終えている。Core の欠けは scripts/backfill-core.ts を流し直せば埋まるので、ここの失敗で応答を変えない。
+  // waitUntil に回さないのは、手元の開発サーバーに ExecutionContext が無く、試験で書く順が変わるため
+  try {
+    await record(d1Executor(env.DB), github, github.normalize(accepted.value, env, now), now)
+  } catch (e) {
+    console.error(`core ${deliveryId}: ${e}`)
+  }
 
   // yonabe ラベルなら Yonabe に PR を頼む。保存はもう終わっているので、ここの失敗で webhook を失敗にしない。
   // 呼ぶのは応答の後（waitUntil）。新しく積んだ delivery だけがここに来るので、同じ delivery の再送では呼ばない
