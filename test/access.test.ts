@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import { Hono } from "hono"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
+import { readFileSync } from "node:fs"
 import now from "../middleware/01.access"
 import { isApiClient, type Caller } from "../src/server/access"
 import before from "./fixtures/access-before"
@@ -151,6 +152,14 @@ describe("10.2 の表", () => {
         expect((await as("person", method, path, JSON_BODY)).passed).toBe(true)
       }
   })
+})
+
+// /api/items と /api/links は、読むトークンのどのメソッドも通し、人の書き込みも確かめない。ここに書く口を足すと、配り済みのトークンで書ける
+test("メソッドを問わず通す口は、GET の route しか持たない", () => {
+  for (const name of ["items", "links"]) {
+    const source = readFileSync(new URL(`../routes/api/${name}.ts`, import.meta.url), "utf8")
+    expect([...source.matchAll(/^export (?:(?:async )?function|const|let|default|\{) ?(\w*)/gm)].map((m) => m[1])).toEqual(["GET"])
+  }
 })
 
 describe("書き方を変えた path", () => {
