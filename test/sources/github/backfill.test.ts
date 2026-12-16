@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { resourceId } from "../../../src/core/ids"
+import { record } from "../../../src/core/store"
 import type { Executor, Observation } from "../../../src/core/types"
 import { itemKey, summarize, transferTarget, type Summary } from "../../../src/server/github"
 import { extractLinks, linkRules, prBodyOf } from "../../../src/server/links"
@@ -79,7 +80,7 @@ function writeOld(db: Database, d: Delivery): void {
   if (moved) writeItem(db, moved.summary, d.event, d.receivedAt)
 }
 
-// ---- toObservation の下書きを、設計5.2の record の決まりで行にしたもの（#7 の Core を呼ばずに比べるため） ----
+// ---- toObservation の下書きを、設計5.2の record の決まりで重ねた行。record の実装とは別に、設計から期待する行を作る ----
 
 type EventRow = {
   source: string
@@ -159,29 +160,9 @@ function expectedRows(deliveries: Delivery[]) {
 
 const byRelation = (a: RelationRow, b: RelationRow) => `${a.from_id} ${a.origin} ${a.to_id} ${a.type}`.localeCompare(`${b.from_id} ${b.origin} ${b.to_id} ${b.type}`)
 
-// #7 の record の代わりに、新しい版が書いたはずの Core の行を入れる
-function writeCore(db: Database, rows: ReturnType<typeof expectedRows>): void {
-  for (const e of rows.events) {
-    db.query(
-      "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(e.source, e.type, e.dedup_key, e.resource_id, e.actor, e.occurred_at, e.received_at, e.before, e.after, e.payload)
-  }
-  for (const r of rows.resources) {
-    db.query("INSERT INTO resources (id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      r.id,
-      r.source,
-      r.type,
-      r.external_id,
-      r.title,
-      r.url,
-      r.state,
-      r.data,
-      r.created_at,
-      r.updated_at,
-      r.observed_at,
-    )
-  }
-  for (const r of rows.relations) db.query("INSERT INTO resource_relations (from_id, origin, to_id, type) VALUES (?, ?, ?, ?)").run(r.from_id, r.origin, r.to_id, r.type)
+// 新しい版の受け口と同じく、下書きを Core の record で書く
+async function recordAll(exec: Executor, list: Delivery[]): Promise<void> {
+  for (const d of list) await record(exec, github, toObservation(d.id, d.event, d.payload, rules, d.receivedAt), d.receivedAt)
 }
 
 const coreRows = (db: Database) => ({
@@ -405,9 +386,24 @@ describe("写す SQL と toObservation の突き合わせ", () => {
     expect(closed).toEqual({ type: "github.issue.closed", after: JSON.stringify({ title: "移す issue", state: "closed" }) })
   })
 
-  test("新しい版が書いた Core の行に写す台本を流しても、何も変わらない", async () => {
-    const { db, run } = oldTables(deliveries)
-    writeCore(db, expectedRows(deliveries))
+  test("toObservation を record に通した行と、写す SQL の行は、before のほかの列が全部同じ", async () => {
+    const copied = oldTables(deliveries)
+    await backfillCore(copied.run, { apply: true })
+    const recorded = migratedExecutor()
+    await recordAll(recorded.exec, deliveries)
+    const a = coreRows(copied.db)
+    const b = coreRows(recorded.db)
+    expect(a.events).toHaveLength(deliveries.length)
+    expect(withoutBefore(a.events)).toEqual(withoutBefore(b.events))
+    expect(b.events.filter((e) => e.before !== null).map((e) => e.dedup_key)).toEqual(["d-02", "d-09", "d-26"])
+    expect(a.resources).toEqual(b.resources)
+    expect(a.relations).toEqual(b.relations)
+    expect([a.resources.length, a.relations.length]).toEqual([12, 4])
+  })
+
+  test("新しい版が record で書いた Core の行に写す台本を流しても、何も変わらない", async () => {
+    const { db, exec, run } = oldTables(deliveries)
+    await recordAll(exec, deliveries)
     const before = coreRows(db)
     const results = await backfillCore(run, { apply: true })
     expect(total(results)).toBe(0)
@@ -449,8 +445,8 @@ describe("写す台本", () => {
   })
 
   test("戻している間に前の版が書いた分を埋める", async () => {
-    const { db, run } = oldTables(deliveries)
-    writeCore(db, expectedRows(deliveries))
+    const { db, exec, run } = oldTables(deliveries)
+    await recordAll(exec, deliveries)
     for (const d of duringRollback) writeOld(db, d)
     const results = await backfillCore(run, { apply: true })
     expect({ events: byStep(results, "events"), resources: byStep(results, "resources"), deleted: byStep(results, "relations delete"), inserted: byStep(results, "relations insert") }).toEqual({

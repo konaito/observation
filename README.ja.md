@@ -437,6 +437,37 @@ bunx void deploy --platform cloudflare
 
 別のコンピューターから更新するときは、先に`observation.config.json`と`void.lock.json`をそこへ写してください。
 
+### 共通の形の表へ写す
+
+`resources`、`observation_events`、`resource_relations`の3つは、GitHub以外の観測対象にも使う共通の形の表です。新しい版のWorkerは、webhookを受けるたびに、既存の表とこの3つの表の両方に書きます。この3つの表が無い版から更新したときは、前から積んである行を`scripts/backfill-core.ts`で写します。
+
+```sh
+bun scripts/backfill-core.ts --remote
+bun scripts/backfill-core.ts --remote --apply
+```
+
+1回目は、データベースに何も書きません。写す件数を文ごとに数えて表示し、`artifacts/backfill-core/`に保存します。`--apply`を付けると、数えてから写します。既存の表は読むだけで、書き換えません。写した行は次から飛ばすので、何度流してもかまいません。2回目に写す件数は0になります。
+
+次のときにも流します。
+
+- 前の版に戻した後、新しい版を出し直したとき
+- Workerのログに、共通の形の表への書き込みの失敗が出たとき
+
+| 引数 | 意味 |
+| --- | --- |
+| `--remote` | デプロイしたデータベースを使います。無ければ手元のものを使います |
+| `--apply` | データベースに書きます |
+| `--out <dir>` | 件数と流したSQLを保存する場所 |
+
+`--remote`には`cf`が要ります。入れ方は「7. 前からあるissueを足す」にあります。
+
+### 前の版に戻す
+
+- Workerだけを戻すときは、端末から`bunx void project rollback --platform cloudflare`を打ちます。データベースは戻りません。2つの版でマイグレーションが違うと、その一覧を出して続けるかを聞きます。端末の無いところでは流せません
+- コードだけを前のコミットに戻して、デプロイし直してもかまいません。そのときも、`db/migrations/`のSQLと`meta/`、`db/schema.ts`の表は、そろえて残します
+- 戻している間に届いたwebhookは、既存の表にだけ入ります。新しい版に戻したら、`scripts/backfill-core.ts`を流し直します
+- `void db restore`は使いません。戻した時点より後に届いた行が消えます
+
 ## 片付け
 
 `void project delete`は、Cloudflareにあるものを消しません。次の順に手で消します。
