@@ -98,6 +98,6 @@ test("retry は1回で書いて読む", async () => {
   await dispatch(exec, deps)
   const { id } = db.query("SELECT id FROM executions").get() as { id: string }
   db.exec("UPDATE executions SET status = 'failed', error_code = 'rejected'")
-  expect((await shape(() => retryExecution(counted, id, NOW))).length).toBe(1)
+  expect((await shape(() => retryExecution(counted, id, NOW, deps.targets))).length).toBe(1)
   expect(db.query("SELECT status FROM executions").get()).toEqual({ status: "pending" })
 })

@@ -1,4 +1,4 @@
-import type { HookDefinition, PreparedRequest, RunState, Targets } from "./hooks/types"
+import type { HookDefinition, PreparedRequest, RunResult, RunState, Targets } from "./hooks/types"
 import type { Executor, Statement } from "./types"
 
 export type InterventionKind = "approval" | "review" | "question"
@@ -9,6 +9,8 @@ export type Intervention = {
   id: string
   kind: InterventionKind
   status: InterventionStatus
+  /** Hook の名前と Resource の題をつないだもの */
+  title: string
   question: string | null
   executionId: string
   hook: { id: string; name: string; version: number; currentVersion: number | null }
@@ -27,7 +29,8 @@ export type Intervention = {
   respondedAt: number | null
 }
 
-export type Answer = { decision: Decision; text: string | null; respondedBy: string }
+/** respondedBy は Access のメール。手元で確認を飛ばしたときは null */
+export type Answer = { decision: Decision; text: string | null; respondedBy: string | null }
 export type AnswerRefusal = { ok: false; status: 400 | 404 | 409; error: string; intervention: Intervention | null }
 
 /** 承認の実行の due_at と expires_at も、この長さで決める */
@@ -109,18 +112,163 @@ export function closeDue(now: number): Statement[] {
 
 /** 要求を送る前に人の承認が要るか。Hook の policy.approval か、宛先の approval が true なら要る */
 export function needsApproval(definition: HookDefinition, targets: Targets): boolean {
-  throw new Error("まだ無い: #62")
+  return definition.policy?.approval === true || approvalTargets(targets).includes(definition.action.target)
+}
+
+/** 設定で承認を必須にした宛先の名前 */
+export function approvalTargets(targets: Targets): string[] {
+  return Object.keys(targets).filter((name) => targets[name].approval === true)
+}
+
+const DECISIONS: Record<InterventionKind, readonly Decision[]> = { approval: ["approve", "reject"], review: ["approve", "reject"], question: ["answer", "dismiss"] }
+// 期限の直前に承認しても、次の tick で切れないようにする（docs/design/phase-3-executions.md の6.3）
+const SEND_AFTER_APPROVAL_MS = 24 * 60 * 60_000
+
+const EFFECTIVE_STATUS = `CASE WHEN i.status <> 'pending' THEN i.status
+  WHEN i.kind = 'approval' AND e.status = 'expired' THEN 'expired'
+  WHEN i.kind = 'approval' AND e.status <> 'waiting' THEN 'cancelled'
+  WHEN i.expires_at <= ?1 THEN 'expired'
+  ELSE 'pending' END`
+
+const SELECT_INTERVENTION = `SELECT i.id, i.kind, ${EFFECTIVE_STATUS} AS status, i.question, i.execution_id, e.hook_id, e.hook_version,
+  json_extract(v.definition, '$.name') AS hook_name, h.version AS current_version, o.resource_id, r.title AS resource_title, r.url AS resource_url,
+  CASE WHEN i.kind = 'approval' THEN e.request END AS request, e.run_id, e.run_state, e.result,
+  i.created_at, i.expires_at, i.decision, i.text, i.responded_by, i.responded_at
+${FROM_INTERVENTION}
+LEFT JOIN hooks h ON h.id = e.hook_id
+LEFT JOIN resources r ON r.id = o.resource_id`
+
+type InterventionRow = {
+  id: string
+  kind: InterventionKind
+  status: InterventionStatus
+  question: string | null
+  execution_id: string
+  hook_id: string
+  hook_version: number
+  hook_name: string
+  current_version: number | null
+  resource_id: string | null
+  resource_title: string | null
+  resource_url: string | null
+  request: string | null
+  run_id: string | null
+  run_state: RunState | null
+  result: string | null
+  created_at: number
+  expires_at: number
+  decision: Decision | null
+  text: string | null
+  responded_by: string | null
+  responded_at: number | null
+}
+
+function toIntervention(row: InterventionRow): Intervention {
+  const result = row.result === null ? null : (JSON.parse(row.result) as Partial<RunResult>)
+  return {
+    id: row.id,
+    kind: row.kind,
+    status: row.status,
+    title: row.resource_title ? `${row.hook_name}: ${row.resource_title}` : row.hook_name,
+    question: row.question,
+    executionId: row.execution_id,
+    hook: { id: row.hook_id, name: row.hook_name, version: row.hook_version, currentVersion: row.current_version },
+    resource: row.resource_id === null ? null : { id: row.resource_id, title: row.resource_title, url: row.resource_url },
+    request: row.request === null ? null : (JSON.parse(row.request) as PreparedRequest),
+    runId: row.run_id,
+    runState: row.run_state,
+    sessionUrl: result?.url ?? null,
+    artifactUrls: result?.artifactUrls ?? [],
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    decision: row.decision,
+    text: row.text,
+    respondedBy: row.responded_by,
+    respondedAt: row.responded_at,
+  }
+}
+
+const oneStatement = (id: string, now: number): Statement => ({ sql: `${SELECT_INTERVENTION} WHERE i.id = ?2`, params: [now, id] })
+const oneIn = (rows: Record<string, unknown>[]) => (rows[0] ? toIntervention(rows[0] as InterventionRow) : null)
+
+const RESPOND = `UPDATE interventions SET status = 'resolved', decision = ?1, text = ?2, responded_by = ?3, responded_at = ?4
+WHERE id = ?5 AND ${PENDING} AND expires_at > ?4
+  AND (kind <> 'approval' OR EXISTS (SELECT 1 FROM executions e JOIN hooks h ON h.id = e.hook_id
+    WHERE e.id = interventions.execution_id AND e.status = 'waiting' AND e.approval = 'pending' AND h.enabled = 1))`
+
+const APPLY_APPROVAL = `UPDATE executions SET
+  status = CASE WHEN ?1 = 'approve' THEN 'pending' ELSE 'cancelled' END,
+  approval = CASE WHEN ?1 = 'approve' THEN 'approved' ELSE 'rejected' END,
+  due_at = CASE WHEN ?1 = 'approve' THEN max(?2, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)) ELSE due_at END,
+  expires_at = CASE WHEN ?1 = 'approve' THEN ?3 ELSE expires_at END,
+  error_code = CASE WHEN ?1 = 'approve' THEN NULL ELSE 'rejected_by_person' END,
+  finished_at = CASE WHEN ?1 = 'approve' THEN NULL ELSE ?2 END,
+  updated_at = ?2
+WHERE id = (SELECT execution_id FROM interventions
+    WHERE id = ?4 AND kind = 'approval' AND status = 'resolved' AND decision = ?1 AND responded_at = ?2)
+  AND status = 'waiting' AND approval = 'pending'`
+
+// 人の答えの後は深さを0に戻す。答えられるのは人だけなので、人を通らずに続くループはできない（同じ5.2）
+const RESOLVED_EVENT = `INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)
+SELECT 'intervention', 'intervention.resolved', i.id || ':resolved:' || i.responded_at, o.resource_id, i.responded_by, i.responded_at, i.responded_at, NULL,
+  json_object('interventionId', i.id, 'kind', i.kind, 'question', i.question, 'executionId', e.id, 'hookId', e.hook_id, 'hookName', json_extract(v.definition, '$.name'),
+    'runId', e.run_id, 'url', json_extract(e.result, '$.url'), 'artifactUrls', json(coalesce(json_extract(e.result, '$.artifactUrls'), '[]')), 'decision', i.decision, 'text', i.text),
+  NULL, e.id, 0
+${FROM_INTERVENTION}
+WHERE i.id = ?1 AND i.status = 'resolved' AND i.responded_at = ?3 AND i.responded_by IS ?2
+ON CONFLICT(source, dedup_key) DO NOTHING`
+
+const CLOSED_BECAUSE: Record<InterventionStatus, string> = {
+  resolved: "もう答えがある",
+  expired: "期限が切れた",
+  cancelled: "実行が取り消された",
+  pending: "Hook が止まっている",
 }
 
 /** 先に答えた1人だけが通る。後の人には、いまの介入を付けて断る（docs/design/phase-3-executions.md の6.4） */
 export async function respond(exec: Executor, id: string, answer: Answer, now: number): Promise<{ ok: true; intervention: Intervention } | AnswerRefusal> {
-  throw new Error("まだ無い: #62")
+  const [found] = await exec.batch([oneStatement(id, now)])
+  const current = oneIn(found.rows)
+  if (!current) return { ok: false, status: 404, error: "その id の介入は無い", intervention: null }
+  const allowed = DECISIONS[current.kind]
+  if (!allowed.includes(answer.decision)) return { ok: false, status: 400, error: `${current.kind} の decision は ${allowed.join("、")} のどれかにする`, intervention: current }
+  if (answer.decision === "answer" && !answer.text?.trim()) return { ok: false, status: 400, error: "answer には text を書く", intervention: current }
+
+  const { decision, text, respondedBy } = answer
+  const results = await exec.batch([
+    { sql: RESPOND, params: [decision, text, respondedBy, now, id] },
+    ...(current.kind === "approval" ? [{ sql: APPLY_APPROVAL, params: [decision, now, now + SEND_AFTER_APPROVAL_MS, id] }] : []),
+    { sql: RESOLVED_EVENT, params: [id, respondedBy, now] },
+    oneStatement(id, now),
+  ])
+  const after = oneIn(results[results.length - 1].rows)
+  if (!after) return { ok: false, status: 404, error: "その id の介入は無い", intervention: null }
+  if (results[0].changes === 0) return { ok: false, status: 409, error: CLOSED_BECAUSE[after.status], intervention: after }
+  return { ok: true, intervention: after }
 }
 
+export const RECENT_INTERVENTIONS = 1_000
+
+/** pending は期限の近い順。ほかは、新しい RECENT_INTERVENTIONS 件の中から絞り、新しい順に返す */
 export async function readInterventions(exec: Executor, filter: { status: InterventionStatus | "all"; limit: number }, now: number): Promise<Intervention[]> {
-  throw new Error("まだ無い: #62")
+  const { status, limit } = filter
+  const statement: Statement =
+    status === "pending"
+      ? {
+          sql: `${SELECT_INTERVENTION} WHERE i.${PENDING} AND i.expires_at > ?1 AND (i.kind <> 'approval' OR e.status = 'waiting') ORDER BY i.expires_at, i.rowid LIMIT ?2`,
+          params: [now, limit],
+        }
+      : {
+          sql:
+            `${SELECT_INTERVENTION} WHERE i.rowid > (SELECT max(rowid) FROM interventions) - ?2 ${status === "all" ? "" : `AND (${EFFECTIVE_STATUS}) = ?4`} ` +
+            "ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?3",
+          params: [now, RECENT_INTERVENTIONS, limit, ...(status === "all" ? [] : [status])],
+        }
+  const [result] = await exec.batch([statement])
+  return (result.rows as InterventionRow[]).map(toIntervention)
 }
 
 export async function readIntervention(exec: Executor, id: string, now: number): Promise<Intervention | null> {
-  throw new Error("まだ無い: #62")
+  const [result] = await exec.batch([oneStatement(id, now)])
+  return oneIn(result.rows)
 }

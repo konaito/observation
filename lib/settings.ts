@@ -196,10 +196,7 @@ export function parseSettings(input: unknown): Settings {
       const host = typeof origin === "string" && origin.startsWith("https://") ? origin.slice("https://".length) : ""
       if (!isTargetHost(host)) fail(`targets.${name}.origin must be https:// and a hostname only, like https://notify.example.com`)
       if (host === s.domain) fail(`targets.${name}.origin must not be your own domain`)
-      if (approval !== undefined) {
-        if (typeof approval !== "boolean") fail(`targets.${name}.approval must be true or false`)
-        fail(`targets.${name}.approval cannot be used yet: #62`)
-      }
+      if (approval !== undefined && typeof approval !== "boolean") fail(`targets.${name}.approval must be true or false`)
     }
   }
   if (s.watches !== undefined) {

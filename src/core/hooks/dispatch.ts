@@ -1,3 +1,4 @@
+import { ANSWER_WITHIN_MS, needsApproval, openApproval } from "../interventions"
 import type { Executor, Json, Statement } from "../types"
 import { conditionPaths, evaluate, groupNeeds, needsOf, type Needs } from "./conditions"
 import { SCHEDULE_SOURCE, scheduleEvent } from "./schedule"
@@ -208,44 +209,64 @@ function firingOf(hook: FiringHook, event: EventRow): Firing {
   }
 }
 
-function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Assembled & { status: ExecutionStatus; dueAt: number } {
+type Fate = Assembled & { status: ExecutionStatus; dueAt: number; approval?: { until: number } }
+
+// 組み立てられなかった要求は、承認を頼まずに pending にし、送信の段が template の失敗で終える（docs/design/phase-3-executions.md の6.3）
+function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Fate {
   if (f.depth >= DEPTH_MAX) return { ...NOTHING, status: "skipped", dueAt: now, errorCode: "depth_limit" }
   const assembled = f.delay > 0 ? NOTHING : assemble(deps, f.firing.definition, scope)
   if (f.expiresAt <= now) return { ...assembled, status: "expired", dueAt: now }
   if (f.delay > 0) return { ...assembled, status: "waiting", dueAt: f.event.received_at + f.delay }
+  if (assembled.request !== null && needsApproval(f.firing.definition, deps.targets)) return { ...assembled, status: "waiting", dueAt: now + ANSWER_WITHIN_MS, approval: { until: now + ANSWER_WITHIN_MS } }
   return { ...assembled, status: "pending", dueAt: Math.max(now, f.firing.pausedUntil ?? 0) }
 }
+
+// 同じ batch で先に作った実行も rowid で比べるので、同じ tick の2つの Event も数える（同じ8章）
+const COOLDOWN = `UPDATE executions SET status = 'skipped', error_code = 'cooldown', approval = NULL, request = NULL, finished_at = ?1, updated_at = ?1
+WHERE id = ?2 AND created_at = ?1 AND status IN ('waiting', 'pending') AND EXISTS (
+  SELECT 1 FROM executions x JOIN observation_events o ON o.id = x.event_id
+  WHERE x.hook_id = ?3 AND x.created_at > ?4 AND x.rowid < executions.rowid
+    AND x.status IN ('waiting', 'pending', 'sending', 'sent') AND o.resource_id IS ?5)`
 
 /** 送り終わるまでは CHECKABLE に当たらないので、作る時に入れても早く読まれない */
 export const firstCheckAt = ({ action }: HookDefinition, now: number) => (action.track === undefined ? null : now)
 
-function insertExecution(deps: HookDeps, f: Firing, scope: Scope, now: number): Statement {
-  const { status, dueAt, request, errorCode, error } = fate(deps, f, scope, now)
-  return {
-    sql:
-      "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at, check_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-    params: [
-      f.executionId,
-      f.hook.id,
-      f.firing.version,
-      f.event.id,
-      f.depth,
-      status,
-      f.firing.definition.policy?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
-      dueAt,
-      f.expiresAt,
-      request,
-      errorCode,
-      error,
-      now,
-      now,
-      firstCheckAt(f.firing.definition, now),
-    ],
-  }
+/** 承認もクールダウンも使わない Hook では、INSERT の1文だけを返す */
+function insertExecution(deps: HookDeps, f: Firing, scope: Scope, now: number): Statement[] {
+  const { status, dueAt, request, errorCode, error, approval } = fate(deps, f, scope, now)
+  const statements: Statement[] = [
+    {
+      sql:
+        "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at, check_at, approval) " +
+        "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+      params: [
+        f.executionId,
+        f.hook.id,
+        f.firing.version,
+        f.event.id,
+        f.depth,
+        status,
+        f.firing.definition.policy?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+        dueAt,
+        approval?.until ?? f.expiresAt,
+        request,
+        errorCode,
+        error,
+        now,
+        now,
+        firstCheckAt(f.firing.definition, now),
+        approval ? "pending" : null,
+      ],
+    },
+  ]
+  const cooldown = f.firing.definition.policy?.cooldownMinutes
+  if (cooldown !== undefined && (status === "waiting" || status === "pending"))
+    statements.push({ sql: COOLDOWN, params: [now, f.executionId, f.hook.id, now - cooldown * MINUTE, f.event.resource_id] })
+  if (approval) statements.push(...openApproval(f.executionId, now))
+  return statements
 }
 
-const textBytes = (statement: Statement) => statement.params.reduce<number>((sum, v) => sum + (typeof v === "string" ? byteLength(v) : 0), 0)
+const textBytes = (statements: Statement[]) => statements.flatMap((s) => s.params).reduce<number>((sum, v) => sum + (typeof v === "string" ? byteLength(v) : 0), 0)
 
 type HookRow = { id: string; version: number; after_event_id: number; active_since: number; paused_until: number | null; definition: string }
 
@@ -295,10 +316,10 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
       readTo = lastWritten
       break
     }
-    const statement = insertExecution(deps, subject, scope, now)
-    written += textBytes(statement)
+    const inserted = insertExecution(deps, subject, scope, now)
+    written += textBytes(inserted)
     lastWritten = subject.event.id
-    statements.push(statement)
+    statements.push(...inserted)
   }
   statements.push({
     sql:
@@ -310,11 +331,12 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
   await exec.batch(statements)
 }
 
-type WaitingRow = EventRow & { execution_id: string; hook_id: string; enabled: number | null; paused_until: number | null; definition: string }
+type WaitingRow = EventRow & { execution_id: string; hook_id: string; enabled: number | null; paused_until: number | null; definition: string; current_approval: number | null }
 
+// 承認待ちの行は due_at と expires_at が同じなので prepareWaiting は拾わない。重なった tick が拾っても書き換えないよう approval でも絞る
 function settle(row: WaitingRow, outcome: Assembled & { status: ExecutionStatus }, now: number): Statement {
   return {
-    sql: "UPDATE executions SET status = ?, due_at = max(due_at, ?), request = ?, error_code = ?, error = ?, finished_at = ?, updated_at = ? WHERE id = ? AND status = 'waiting'",
+    sql: "UPDATE executions SET status = ?, due_at = max(due_at, ?), request = ?, error_code = ?, error = ?, finished_at = ?, updated_at = ? WHERE id = ? AND status = 'waiting' AND approval IS NULL",
     params: [
       outcome.status,
       outcome.status === "pending" ? (row.paused_until ?? 0) : 0,
@@ -328,6 +350,14 @@ function settle(row: WaitingRow, outcome: Assembled & { status: ExecutionStatus 
   }
 }
 
+const AWAIT_APPROVAL = `UPDATE executions SET approval = 'pending', due_at = ?2, expires_at = ?2, request = ?3, updated_at = ?1
+WHERE id = ?4 AND status = 'waiting' AND approval IS NULL`
+
+/** 待った後に組み立てた要求を、承認待ちにする。due_at も進めないと、次の tick が同じ行をまた拾う（docs/design/phase-3-executions.md の6.3） */
+function awaitApproval(row: WaitingRow, request: string, now: number): Statement[] {
+  return [{ sql: AWAIT_APPROVAL, params: [now, now + ANSWER_WITHIN_MS, request, row.execution_id] }, ...openApproval(row.execution_id, now)]
+}
+
 // 期限を過ぎた行は読まない。同じ tick の送信の段が expired にする
 export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<void> {
   const now = deps.now()
@@ -335,9 +365,10 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
     {
       // CROSS JOIN は、動いている行を先に引く順番を固定する（https://sqlite.org/optoverview.html#manual_control_of_query_plans_using_cross_join）
       sql:
-        `SELECT e.id AS execution_id, e.hook_id, h.enabled, h.paused_until, v.definition, ${EVENT_COLUMNS.map((c) => `o.${c}`).join(", ")} ` +
+        `SELECT e.id AS execution_id, e.hook_id, h.enabled, h.paused_until, v.definition, json_extract(cv.definition, '$.policy.approval') AS current_approval, ${EVENT_COLUMNS.map((c) => `o.${c}`).join(", ")} ` +
         "FROM executions e CROSS JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version " +
         "CROSS JOIN observation_events o ON o.id = e.event_id LEFT JOIN hooks h ON h.id = e.hook_id " +
+        "LEFT JOIN hook_versions cv ON cv.hook_id = h.id AND cv.version = h.version " +
         `WHERE e.${ACTIVE} AND e.status = 'waiting' AND e.due_at <= ? AND e.expires_at > ? ORDER BY e.due_at, e.event_id LIMIT ${WAITING_PER_TICK}`,
       params: [now, now],
     },
@@ -357,16 +388,19 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
         filter,
         needs: needsOf([...conditionPaths(filter), ...actionPaths(definition.action)]),
         definition,
+        // 作った版といまの版のどちらかが承認を求めれば、承認を待つ
+        asksApproval: needsApproval(definition, deps.targets) || row.current_approval === 1,
       }
     })
-  const assembled = new Map<string, Assembled>()
-  for await (const { subject, scope } of matchedScopes(exec, deps, live)) assembled.set(subject.executionId, assemble(deps, subject.definition, scope))
+  const assembled = new Map<string, Assembled & { asksApproval: boolean }>()
+  for await (const { subject, scope } of matchedScopes(exec, deps, live)) assembled.set(subject.executionId, { ...assemble(deps, subject.definition, scope), asksApproval: subject.asksApproval })
   await exec.batch(
-    rows.map((row) => {
+    rows.flatMap((row) => {
       const result = assembled.get(row.execution_id)
-      if (result) return settle(row, { ...result, status: "pending" }, now)
-      if (row.enabled !== 1) return settle(row, { ...NOTHING, status: "cancelled", errorCode: "hook_stopped" }, now)
-      return settle(row, { ...NOTHING, status: "skipped", errorCode: "condition" }, now)
+      if (result?.request && result.asksApproval) return awaitApproval(row, result.request, now)
+      if (result) return [settle(row, { ...result, status: "pending" }, now)]
+      if (row.enabled !== 1) return [settle(row, { ...NOTHING, status: "cancelled", errorCode: "hook_stopped" }, now)]
+      return [settle(row, { ...NOTHING, status: "skipped", errorCode: "condition" }, now)]
     }),
   )
 }

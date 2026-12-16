@@ -20,7 +20,7 @@ export const HOURLY_DEFAULT = 20
 export const HOURLY_TOTAL = 300
 const ERROR_CHARS = 500
 
-type Claimed = { id: string; hook_id: string; attempts: number; max_attempts: number; request: string | null; error: string | null; lease_until: number; started_at: number }
+type Claimed = { id: string; hook_id: string; attempts: number; max_attempts: number; request: string | null; error: string | null; lease_until: number; started_at: number; approval: string | null }
 
 type Outcome = {
   status: Extract<ExecutionStatus, "sent" | "pending" | "failed">
@@ -56,7 +56,7 @@ WHERE id = (
       WHERE b.${ACTIVE} AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)
     ${overHourlyLimit > 0 ? `AND (e.started_at IS NOT NULL OR e.hook_id NOT IN (${Array(overHourlyLimit).fill("?").join(", ")}))` : ""}
   ORDER BY e.due_at, e.event_id LIMIT 1)
-RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at`
+RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at, approval`
 
 // 取り直された実行は attempts と lease_until が変わる。遅れて戻った tick の結果で書き換えない
 const WRITE_RESULT = `UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,
@@ -183,10 +183,15 @@ const failed = (errorCode: ErrorCode, error: string | null, response: { status: 
   refund: 0,
 })
 
+// 承認が要るかを決める所が増えても、送る所はここ1つなので、最後にもう一度見る（docs/design/phase-3-executions.md の6.2）
+const lacksApproval = (request: PreparedRequest, claimed: Claimed, deps: HookDeps) =>
+  Object.hasOwn(deps.targets, request.target) && deps.targets[request.target].approval === true && claimed.approval !== "approved"
+
 async function attempt(claimed: Claimed, deps: HookDeps, mask: (text: string) => string): Promise<Outcome> {
   if (claimed.request === null) return failed("template", claimed.error)
   const request = parseRequest(claimed.request)
   if (request === null) return failed("config", "request を読めない")
+  if (lacksApproval(request, claimed, deps)) return failed("approval_required", `宛先 ${request.target} は人の承認が要るが、この実行は承認されていない`)
   const delivery = await deliver(request, claimed.id, deps)
   if (delivery.kind === "config") return failed("config", mask(delivery.error))
   const now = deps.now()
