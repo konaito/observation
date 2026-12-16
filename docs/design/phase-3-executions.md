@@ -147,7 +147,7 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 | `acceptStatus`（2xxのほか）で、idが無い | `sent` | `failed` | 数えない |
 | それ以外 | Phase 2の7.1のとおり | null | Phase 2のとおり |
 
-- idは、空でない文字列か数で、200文字までのものだけを受ける
+- idは、空でない文字列か数で、200文字までのものだけを受ける。`.`と`..`のように読むpathが変わるidと、2の53乗を超えて丸まる数は、idが無いものとして扱う
 - 3行目は「要求は正しく届いたが、この仕事は断られた」である。閉じたissueや、トークンの無いrepoが当たる。`acceptStatus`に入れておけば、Hookの3件続けての停止に数えない
 - どの行でも、結果は5章のEventになる。断られたことが見えないまま終わらない
 - `acceptStatus`に入れない4xxは、今までどおり失敗に数え、3件続くとHookが止まる。トークンの誤りのように、全部が失敗する原因に使う
@@ -157,6 +157,8 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 ### 4.1 Pollingだけで全部できる形
 
 新しい段`track`をtickに足す。順番は、Pollingの後、判定の前にする。結果のEventを、同じtickの判定が読めるためである。`src/server/tick.ts`の`needsHooks`は`false`にする。`true`だと、ほかに有効なHookの無い導入先でHookが自動で止まったときに、動いている仕事を読まなくなり、介入の期限も切れない。
+
+段を動かすのは、読む時刻の来た実行か、期限の来た介入があるときだけである。有るかどうかは、tickの始めに動いた印を書く`batch`で、一緒に見る。毎回動かすと、`track`を使わない導入先でもD1の問い合わせが1回増えるためである。
 
 1. 読む時刻の来た実行を、`UPDATE ... RETURNING`で10件まで取る。取った行の`check_at`は2分後に進める（付録Aの`CLAIM_CHECKS`）。同じ`batch`で、期限の切れた介入を閉じる（6.5）
 2. 取った行ごとに、GETを5件まで並べて送る。時間切れは10秒で、Phase 2の`deliver()`を使う
@@ -175,10 +177,15 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 | 送ってから24時間たっても終わっていない | `unknown` | 無し |
 | `sent`で、仕事のidが無い | 3.3で決めた値のまま。GETは送らない | 無し |
 | `status`が`failed`か`expired` | nullのまま。GETは送らない | 無し |
+| idから読むpathを組み立てられない | `unknown`。GETは送らない | 無し |
 
 - 読めないことは、Hookの失敗に数えない。仕事はもう始まっていて、Hookを止めても直らないためである
 - Hookを止めても消しても、頼んだ仕事は読み続ける。設定の`targets`を空にしたときだけ、tickが何もしないので止まる
-- 応答の中の秘密の値は、Phase 2の`masker`で伏せてから読み取り、保存する
+- 応答の中の秘密の値は、Phase 2の`masker`で伏せてから読み取り、保存する。`\u0041`の形で書かれた値にも当たるよう、JSONを読んだ後の1つずつの値を伏せる
+- 64KBを超えた応答と、1,000段より深いJSONは、読めない応答として扱う。1,000段は、SQLiteのJSONの関数の上限である
+- 応答に`url`と`artifactUrls`が無ければ、前に読んだ値を残す
+- `error`は2,000文字、`question`は10,000文字で切る。`url`と`artifactUrls`は、2,000文字を超えるものを捨てる
+- 1件の読み取りで例外が起きても、ほかの実行は読み終える。例外の起きた実行は、`checkError`に例外の名前を残してまた読む
 
 ### 4.2 間隔と回数
 
@@ -192,10 +199,11 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 | 1時間から6時間 | 31分 | 18 |
 | 6時間から24時間 | 60分 | 21 |
 
-- 1件を24時間読み続けても64回である
+- 1件を24時間読み続けても64回である。64回目は、24時間ちょうどに読んで見切る1回である。回数は、受け付けとtickが分の頭にそろうときの値で、tickが0秒から10秒遅れる例では63回だった（`test/core/hooks/track.test.ts`）
 - 仕事が終わってから気づくまでの時間は、かかった時間の約1割までで、60分を超えない。30分で終わる仕事なら3分以内である
 - 24時間で読むのをやめる。Yonabeの順番待ち20件が全部30分かかっても、5時間で順番が来る
 - 間隔は設定にしない。急ぐときは、4.4の知らせを使う
+- `check_at`は分の頭にそろえ、間隔は分に切り上げる。Cronは毎分の頭から数秒ずれて動くので、そろえないと、1分後の予定に次のtickが届かず、1分おきが2分おきになる
 
 固定の1分おきも比べた。30分の仕事で30回、24時間動く仕事で1,440回になり、終わらない仕事が数件あるだけで1回の10件の枠を使い切る。
 
@@ -212,6 +220,7 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 - 22の内訳は、動いた印1、埋める2、時刻のEvent 2、判定9、`waiting` 5、送る前の片づけ2、失敗の理由1である。#56が直したPhase 2の8.2の表（合計47）から、Pollingの5と送信の20を引いた
 - 送信は、Phase 4の担当（#48）が`SENDS_PER_TICK`を10から8に減らす（Phase 4の12.1）。全体の上限が1時間300件（1分に5件）なので、8件でも送れる数の上限は変わらない
 - 10件を超えて期限が来たら、残りは次のtickに回る。期限の早いものから取る
+- 実測は、D1が48回、外への要求の上限の和が48である（`test/tick.test.ts`）。読む時刻の来た実行も期限の来た介入も無いtickでは、結果の読み取りの2回が0回になる。増えるのは、印の`batch`の文1つと、読む行2行である
 - 読み取り1回で、D1の読む行は約8、書く行は約4である（付録Bの1回の値）。30分の仕事が1日50件なら、書く行は約3,800で、無料プランの1日の量（10万）の約4%になる
 
 ### 4.4 相手から知らせる形
@@ -221,7 +230,7 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 - 状態は知らせの本文から決めない。次のtickが相手のAPIを読んで決める。知らせが重なっても、順番が入れ替わっても、読み違えない
 - 気づくまでの時間は、最大で約1分になる
 - 実行のidは、Phase 2の6.4の`x-observation-execution`のheaderで相手に渡っている
-- 足す文は、`src/core/store.ts`の`planRecord`が作る`batch`の最後の1文である。終わった実行では0行になる
+- 足す文は、`src/core/store.ts`の`planRecord`が作る`batch`の最後の1文である。違う`causedBy`のEventを一度に受けたら、実行ごとに1文になる。終わった実行と、仕事のidが無い実行では0行になる
 - 状態を読むAPIの無い相手は`track`を書かず、Phase 2の形のまま、自分で決めた`type`のEventを送る
 
 結果を知らせの本文から直接書く案は採らない。`eventClients`のトークンを持つ相手なら誰でも、ほかの相手の実行を終わったことにできるためである。
@@ -256,8 +265,8 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 ```
 
 - 上は`after`の中身である。キーはいつも全部入れ、無い値はnullにする。Phase 2の差し込みは、値の無いキーを失敗にするためである
-- `payload`には、最後に読んだ応答のJSONを入れる。64KBを超えたか、JSONでなければnullにする
-- `resource_id`は、きっかけのEventと同じにする。次のHookが、`resource.url`や`resource.detail.labels`で元のissueを読める
+- `payload`には、最後に読んだ応答のJSONを入れる。64KBを超えたか、JSONでなければnullにする。GETを送らずに終えた実行では、送った要求への応答（`response_excerpt`）を使う。2,000文字で切れてJSONでなくなったものはnullにする
+- `resource_id`は、きっかけのEventと同じにする。次のHookが、`resource.url`や`resource.detail.labels`で元のissueを読める。きっかけのEventが保持期間を過ぎて先に消えていれば、nullにする。結果のEventそのものは書く
 - `track`の無い実行では作らない。送るたびにEventが増え、使い道が無いためである。Hookが壊れたことは`hook.stopped`で分かる
 
 ### 5.2 因果と深さ
@@ -284,6 +293,7 @@ flowchart LR
 | 取った後にtickが落ちる | 2分後に別のtickが取り直す。GETなので、相手の側は変わらない |
 | 遅れて戻ったtickが、古い結果を書く | 取ったときの`check_at`と違えば0行になる |
 | 状態を書いた後、Eventを書く前に落ちる | 1つの`batch`（1つのtransaction）なので起きない |
+| 送れなかった実行を取った後、書く前に、人が`retry`する | `retry`が`check_at`を入れ直すので、状態は0行になる。Eventは、`check_at`がnullの行にだけ書く |
 | 2つの実行が同じ仕事を指す | Eventの鍵が`<宛先>:<組み立てたGETのpath>:<状態>`なので、2つ目は入らない |
 
 - 最後の行は、動いているrunがある間にラベルを付け直し、Yonabeが409で同じrunを返したときに起きる。どちらの実行も`succeeded`になるが、Eventと介入は、先に書いた実行の1つだけになる
@@ -747,8 +757,9 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 | 関数 | 置き場 | 役割 |
 | --- | --- | --- |
 | `readRun(track, body)` | `track.ts` | 応答の本文から、状態、URL、質問、エラーを取り出す。D1に触らない |
-| `acceptedRun(track, status, text)` | `track.ts` | 3.3の表。`attempt()`が呼ぶ |
+| `acceptedRun(track, status, text, mask)` | `track.ts` | 3.3の表。送信の段が、`attempt()`の後に呼ぶ |
 | `nextCheckAt(acceptedAt, now)` | `track.ts` | 4.2の間隔。24時間を過ぎていればnull |
+| `trackingDue(now)` | `track.ts` | 読むものがあるかを見る文。`tick`が、動いた印の`batch`に入れる |
 | `trackRuns(exec, deps)` | `track.ts` | 4.1の段。`tick`が呼ぶ |
 | `needsApproval(definition, targets)` | `interventions.ts` | `fate`、`settle`、`runHook`、`retryExecution`、`tryHook`が呼ぶ |
 | `openApproval(executionId, now)`、`openAfterResult(...)` | `interventions.ts` | 付録Aの文を返す |
@@ -846,9 +857,19 @@ UPDATE executions SET check_at = ?2
 WHERE id IN (SELECT id FROM executions
   WHERE check_at IS NOT NULL AND status IN ('sent', 'failed', 'expired') AND check_at <= ?1
   ORDER BY check_at LIMIT 10)
-RETURNING id, hook_id, hook_version, status, request, run_id, run_state, result, error_code, error, response_status, finished_at, check_at,
+RETURNING status, id, request, response_excerpt, run_id, run_state, result, finished_at, check_at,
   (SELECT json_extract(v.definition, '$.action.track') FROM hook_versions v
-    WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS track
+    WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS track,
+  (SELECT json_extract(v.definition, '$.policy.review') FROM hook_versions v
+    WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS review
+```
+
+読むものがあるかを見る。動いた印を書く`batch`に入れる。`?1`はnow。
+
+```sql
+SELECT EXISTS (SELECT 1 FROM executions
+    WHERE check_at IS NOT NULL AND status IN ('sent', 'failed', 'expired') AND check_at <= ?1)
+  OR EXISTS (SELECT 1 FROM interventions WHERE status = 'pending' AND expires_at <= ?1) AS due
 ```
 
 結果を書く。`?7`は、取ったときの`check_at`。
@@ -869,7 +890,7 @@ SELECT 'execution', ?1, ?2, o.resource_id, NULL, ?3, ?3, NULL,
     'error', coalesce(json_extract(e.result, '$.error'), e.error), 'responseStatus', e.response_status),
   ?4, e.id, e.depth + 1
 FROM executions e
-JOIN observation_events o ON o.id = e.event_id
+LEFT JOIN observation_events o ON o.id = e.event_id
 JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version
 WHERE e.id = ?5 AND e.check_at IS NULL AND e.run_state IS ?6 AND e.updated_at = ?3
 ON CONFLICT(source, dedup_key) DO NOTHING
@@ -902,7 +923,7 @@ UPDATE executions SET approval = 'pending', due_at = ?2, expires_at = ?2, reques
 WHERE id = ?4 AND status = 'waiting' AND approval IS NULL
 ```
 
-介入のEvent。3つとも、介入、実行、きっかけのEvent、版を主キーでつなぎ、5.1と同じ形で書く。鍵には種類を入れる。入れないと、頼んだ時刻と答えた時刻が同じミリ秒のときに、答えのEventが捨てられる。試作で1回起きた。
+介入のEvent。3つとも、介入、実行、きっかけのEvent、版を主キーでつなぎ、5.1と同じ形で書く。きっかけのEventが保持期間を過ぎて先に消えていても、`resource_id`をnullにして書く。介入を読む文も同じつなぎ方なので、`GET /api/interventions`には`resource`がnullで出る。鍵には種類を入れる。入れないと、頼んだ時刻と答えた時刻が同じミリ秒のときに、答えのEventが捨てられる。試作で1回起きた。
 
 | `type` | 鍵 | `depth` | `after`に入れるもの |
 | --- | --- | --- | --- |

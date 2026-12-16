@@ -16,6 +16,7 @@ import {
   respond,
   type Decision,
 } from "../../src/core/interventions"
+import { purgeExpired } from "../../src/core/retention"
 import type { Executor, Statement } from "../../src/core/types"
 import { showAll } from "../helpers/boundaries"
 import { migratedExecutor, sqliteExecutor } from "../helpers/sqlite"
@@ -44,7 +45,7 @@ async function waiting() {
   return made
 }
 
-/** 結果の Event を書く文は #61 が作るので、ここでは行だけを入れる */
+/** 結果の Event を書く文は test/core/hooks/track.test.ts が見るので、ここでは行だけを入れる */
 async function ended(eventKey = "a:/runs/7:needs_input") {
   const made = await execution(2)
   made.db.prepare("UPDATE executions SET status = 'sent', run_id = '7', run_state = 'needs_input', result = ? WHERE id = ?").run(JSON.stringify({ url: "https://a.example.com/t/7", artifactUrls: ["https://a.example.com/pr/1"], error: null, checkError: null }), made.id)
@@ -418,6 +419,46 @@ describe("readInterventions と readIntervention", () => {
       sessionUrl: "https://a.example.com/t/7",
       artifactUrls: ["https://a.example.com/pr/1"],
     })
+  })
+})
+
+describe("きっかけの Event が保持期間を過ぎて消えた後", () => {
+  const PURGED_AT = NOW + 2 * 24 * 60 * 60_000
+  const purge = async (db: Database, exec: Executor) => {
+    await purgeExpired(exec, [{ source: "a", retentionDays: 1 }], PURGED_AT)
+    expect(db.query("SELECT count(*) AS n FROM observation_events WHERE source = 'a'").get()).toEqual({ n: 0 })
+  }
+
+  test("承認も、結果の後の介入も作れて、intervention.requested を1つずつ書く", async () => {
+    const approval = await waiting()
+    await purge(approval.db, approval.exec)
+    expect(await counts(approval.exec, openApproval(approval.id, PURGED_AT))).toEqual([1, 1])
+    expect(eventsOf(approval.db)).toMatchObject([{ type: "intervention.requested", resource_id: null, cause_execution_id: approval.id, depth: 1, after: { kind: "approval", hookName: "頼む" } }])
+
+    const question = await ended("a:/runs/7:needs_input")
+    await purge(question.db, question.exec)
+    expect(await counts(question.exec, openAfterResult({ executionId: question.id, kind: "question", question: "どちらにするか", eventKey: "a:/runs/7:needs_input" }, PURGED_AT))).toEqual([1, 1])
+    expect(eventsOf(question.db)).toMatchObject([{ type: "intervention.requested", resource_id: null, cause_execution_id: question.id, depth: 3, after: { kind: "question", question: "どちらにするか", runId: "7" } }])
+  })
+
+  test.each([
+    ["承認", async () => asking().then((made) => ({ ...made, interventionId: made.approvalId })), "approve", null],
+    ["質問", questioned, "answer", "左"],
+  ] as const)("%sは、期限が来れば intervention.expired を、人が答えれば intervention.resolved を1つ書き、一覧にも1件の読み取りにも出る", async (_, make, decision, text) => {
+    const expiring = await make()
+    await purge(expiring.db, expiring.exec)
+    expect(await counts(expiring.exec, closeDue(LATER))).toEqual([1, 1])
+    expect(eventsOf(expiring.db).filter((e) => e.type === "intervention.expired")).toMatchObject([{ resource_id: null, cause_execution_id: expiring.id }])
+    expect((await readInterventions(expiring.exec, { status: "expired", limit: 50 }, LATER)).map((i) => i.id)).toEqual([expiring.interventionId])
+
+    const { db, exec, id, interventionId } = await make()
+    await purge(db, exec)
+    const shown = { id: interventionId, status: "pending", title: "頼む", executionId: id, resource: null }
+    expect(await readInterventions(exec, { status: "pending", limit: 50 }, PURGED_AT)).toMatchObject([shown])
+    expect(await readIntervention(exec, interventionId, PURGED_AT)).toMatchObject(shown)
+    expect(await respond(exec, interventionId, { decision, text, respondedBy: "owner@example.com" }, PURGED_AT)).toMatchObject({ ok: true, intervention: { id: interventionId, status: "resolved", decision, text, resource: null } })
+    expect(eventsOf(db).filter((e) => e.type === "intervention.resolved")).toMatchObject([{ resource_id: null, actor: "owner@example.com", cause_execution_id: id, depth: 0, after: { decision, text } }])
+    expect((await readInterventions(exec, { status: "all", limit: 50 }, PURGED_AT)).map((i) => [i.id, i.status])).toEqual([[interventionId, "resolved"]])
   })
 })
 

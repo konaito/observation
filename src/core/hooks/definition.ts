@@ -244,10 +244,7 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
       if (!Array.isArray(a.acceptStatus)) fail(under(at, "acceptStatus"), "配列にする")
       else a.acceptStatus.forEach((s, i) => integer(s, under(at, `acceptStatus.${i}`), 200, 599))
     }
-    if (a.track !== undefined) {
-      track(a.track, under(at, "track"))
-      fail(under(at, "track"), "まだ使えない: #61")
-    }
+    if (a.track !== undefined) track(a.track, under(at, "track"))
   }
 
   const policy = (value: unknown, at: string, tracked: boolean) => {

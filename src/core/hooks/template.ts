@@ -12,7 +12,7 @@ const ARRAY_INDEX = /^(0|[1-9]\d*)$/
 
 export const byteLength = (text: string) => new TextEncoder().encode(text).length
 
-export function readPath(scope: Scope, path: string): Json | undefined {
+export function readPath(scope: Scope | Json, path: string): Json | undefined {
   let value: Json | undefined = scope
   for (const key of path.split(".")) {
     if (Array.isArray(value)) value = ARRAY_INDEX.test(key) ? value[Number(key)] : undefined

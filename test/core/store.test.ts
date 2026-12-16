@@ -323,7 +323,7 @@ const caused = (db: Database, dedupKey: string) =>
 
 describe("causedBy", () => {
   test("causedBy のある Event だけ、因果の2列を足した文になり、ほかの文は前と同じ文字列のまま", () => {
-    const [plainEvent, causedEvent, , again] = planRecord(
+    const [plainEvent, causedEvent, , wake, again, ...rest] = planRecord(
       { id: "test" },
       { events: [event({ dedupKey: "d-1" }), event({ dedupKey: "d-2", causedBy: "h_000000000001:7" }), event({ dedupKey: "d-3" })], resources: [] },
       9_000,
@@ -336,6 +336,29 @@ describe("causedBy", () => {
     )
     expect(causedEvent.params.slice(0, 10)).toEqual(planRecord({ id: "test" }, { events: [event({ dedupKey: "d-2" })], resources: [] }, 9_000)[0].params)
     expect(causedEvent.params.slice(10)).toEqual(["h_000000000001:7", "h_000000000001:7"])
+    expect(wake).toEqual({ sql: expect.stringMatching(/^UPDATE executions SET check_at = \?1 WHERE id = \?2 /), params: [9_000, "h_000000000001:7"] })
+    expect(rest).toEqual([])
+  })
+
+  test("知らせが来たら、仕事を追っている実行の次の読み取りだけを今にする。ほかの列と、ほかの実行は変えない", async () => {
+    const { db, exec } = migratedExecutor()
+    const set = (id: string, status: string, checkAt: number | null, runId: string | null) => {
+      execution(db, id, 0, status)
+      db.prepare("UPDATE executions SET check_at = ?, run_id = ?, run_state = 'running' WHERE id = ?").run(checkAt, runId, id)
+    }
+    set("running", "sent", 50_000, "r1")
+    set("other", "sent", 50_000, "r2")
+    set("due", "sent", 8_000, "r3")
+    set("ended", "sent", null, "r4")
+    set("no-run", "failed", 50_000, null)
+    set("retrying", "pending", 50_000, "r5")
+    const before = db.query("SELECT * FROM executions ORDER BY id").all() as { id: string; check_at: number | null }[]
+    const causes = ["running", "running", "due", "ended", "no-run", "retrying"]
+    const observation = { events: causes.map((causedBy, i) => event({ dedupKey: `k-${i}`, causedBy })), resources: [resource()] }
+    const result = await record(exec, plain, observation, 9_000)
+    expect(db.query("SELECT * FROM executions ORDER BY id").all()).toEqual(before.map((r) => (r.id === "running" ? { ...r, check_at: 9_000 } : r)))
+    expect([result.events.map((e) => e.id !== null), result.resources]).toEqual([causes.map(() => true), [{ id: "test:thing-1", written: true }]])
+    expect(planRecord(plain, observation, 9_000).filter((s) => s.sql.startsWith("UPDATE executions")).map((s) => s.params[1])).toEqual(["running", "due", "ended", "no-run", "retrying"])
   })
 
   test("深さ4の実行を名乗った Event は深さ5になり、名乗らない Event の2列は NULL のまま", async () => {

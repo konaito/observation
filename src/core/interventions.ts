@@ -48,8 +48,9 @@ const REQUESTED_VALUES = `json_object('interventionId', i.id, 'kind', i.kind, 'q
     'executionId', e.id, 'hookId', e.hook_id, 'hookName', json_extract(v.definition, '$.name'), 'runId', e.run_id,
     'url', json_extract(e.result, '$.url'), 'artifactUrls', json(coalesce(json_extract(e.result, '$.artifactUrls'), '[]')))`
 
+// きっかけの Event は、保持期間を過ぎて先に消えることがある
 const FROM_INTERVENTION = `FROM interventions i JOIN executions e ON e.id = i.execution_id
-JOIN observation_events o ON o.id = e.event_id
+LEFT JOIN observation_events o ON o.id = e.event_id
 JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version`
 
 const OPEN_APPROVAL = `INSERT INTO interventions (id, execution_id, kind, status, created_at, expires_at)

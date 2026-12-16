@@ -240,10 +240,6 @@ describe("action.track の検査", () => {
   test("オブジェクトでない track", () => {
     for (const value of [null, true, [], "run.id"]) expect(errorsOf({}, { track: value })).toContainEqual({ path: "action.track", message: "オブジェクトにする" })
   })
-
-  test("action.track は、まだ使えないので断る（#61 が外す）", () => {
-    expect(errorsOf({}, { track })).toEqual([{ path: "action.track", message: "まだ使えない: #61" }])
-  })
 })
 
 describe("policy の承認、確認、クールダウンの検査", () => {

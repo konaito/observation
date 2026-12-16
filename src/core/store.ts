@@ -1,3 +1,4 @@
+import { CHECKABLE } from "./hooks/types"
 import { resourceId } from "./ids"
 import type { AdapterIdentity, EventDraft, Executor, Json, Observation, ResourceDraft, SourceAdapter, Statement, StatementResult } from "./types"
 
@@ -126,12 +127,19 @@ function replaceRelations(source: string, draft: ResourceDraft): Statement[] {
   })
 }
 
+// 状態は知らせの本文から決めず、次の tick が相手の API を読んで決める（docs/design/phase-3-executions.md の4.4）
+const WAKE = `UPDATE executions SET check_at = ?1 WHERE id = ?2 AND ${CHECKABLE} AND run_id IS NOT NULL AND check_at > ?1`
+
+const wakeCauses = (events: EventDraft[], receivedAt: number): Statement[] =>
+  [...new Set(events.flatMap((e) => e.causedBy ?? []))].map((executionId) => ({ sql: WAKE, params: [receivedAt, executionId] }))
+
 export function planRecord(adapter: AdapterIdentity, observation: Observation, receivedAt: number): Statement[] {
   const kept = adapter.statesKeptOnTie ?? []
   return [
     ...observation.events.map((e) => insertEvent(adapter.id, e, receivedAt)),
     ...observation.resources.map((r) => upsertResource(adapter.id, kept, r, receivedAt)),
     ...observation.resources.flatMap((r) => replaceRelations(adapter.id, r)),
+    ...wakeCauses(observation.events, receivedAt),
   ]
 }
 
