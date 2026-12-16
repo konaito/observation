@@ -30,6 +30,7 @@ ul.rows > li > a:hover { background: var(--muted); }
 .two-lines { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 .outside { padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted); font-size: 14px; contain: paint; }
+.outside + .outside { margin-top: 8px; }
 .outside > .label { display: block; margin-bottom: 4px; color: var(--muted-foreground); }
 .value { display: block; unicode-bidi: isolate; white-space: pre-wrap; overflow-wrap: anywhere; }
 .withheld { display: block; margin-bottom: 4px; color: var(--muted-foreground); font-size: 14px; }
@@ -41,6 +42,7 @@ table.kv td { overflow-wrap: anywhere; }
 .outside table.kv th { width: 200px; padding-left: 0; }
 .outside table.kv td { padding-right: 0; }
 .outside table.kv tr:last-child > th, .outside table.kv tr:last-child > td { border-bottom: none; }
+table + .note { margin-top: 12px; }
 pre.json { margin: 4px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--background); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; white-space: pre; overflow-x: auto; contain: paint; }
 
 .notice { margin: 0 0 16px; padding: 8px 12px; border-left: 4px solid var(--muted-foreground); border-radius: 6px; background: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
