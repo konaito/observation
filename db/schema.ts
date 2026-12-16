@@ -188,7 +188,7 @@ export const resourceRelations = sqliteTable(
   "resource_relations",
   {
     fromId: text("from_id").notNull(),
-    // 関連を導いた元（"<source>.<名前>"）。主キーに入れ、ある元の入れ直しが別の元の関連を消さないようにする
+    // 関連を導いた元（"<Adapter の種類>.<名前>"）。主キーに入れ、ある元の入れ直しが別の元の関連を消さないようにする
     origin: text("origin").notNull(),
     toId: text("to_id").notNull(),
     type: text("type").notNull(),
