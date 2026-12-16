@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { CANCEL, claimSql, EXPIRED, LOST } from "../../src/core/hooks/send"
 import { ACTIVE, CHECKABLE } from "../../src/core/hooks/types"
 import { PENDING } from "../../src/core/interventions"
+import { KEPT_INPUT, OPEN_JUDGMENT } from "../../src/core/judgment"
 import { migratedDatabase, migratedExecutor, migrationStatements, migrationTags, MIGRATIONS_DIR } from "../helpers/sqlite"
 
 const CORE_MIGRATION = "20261216085726_messy_jubilee"
@@ -439,5 +440,106 @@ describe("interventions の表と、足した索引", () => {
     const plan = planOf(sql)
     expect(plan).toEqual([expect.stringMatching(/ \((check_at>\? AND )?(check_at|expires_at)<\?\)$/)])
     expect(plan[0]).toStartWith(`SEARCH ${step}`)
+  })
+})
+
+const JUDGMENTS_MIGRATION = "20261216212656_dashing_the_hand"
+
+describe("AI の判定のマイグレーション", () => {
+  test("表を2つ、索引を5つ足すだけ", () => {
+    expect(migrationTags().filter((t) => t > EXECUTIONS_MIGRATION)).toContain(JUDGMENTS_MIGRATION)
+    expect(migrationStatements(JUDGMENTS_MIGRATION).map((s) => s.split("\n")[0])).toEqual([
+      "CREATE TABLE `ai_calls` (",
+      "CREATE INDEX `ai_calls_at_idx` ON `ai_calls` (`at`,`cost_nusd`);",
+      "CREATE INDEX `ai_calls_hook_idx` ON `ai_calls` (`hook_id`,`at`);",
+      "CREATE TABLE `judgments` (",
+      `CREATE INDEX \`judgments_open_idx\` ON \`judgments\` (\`state\`,\`due_at\`) WHERE ${OPEN_JUDGMENT};`,
+      `CREATE INDEX \`judgments_input_idx\` ON \`judgments\` (\`created_at\`) WHERE ${KEPT_INPUT};`,
+      "CREATE INDEX `resources_observed_idx` ON `resources` (`observed_at`);",
+    ])
+  })
+
+  test("前の版の D1 に当てても、既存の表の定義と行は変わらない", () => {
+    const db = databaseBefore(JUDGMENTS_MIGRATION)
+    fillEveryColumn(db)
+    const before = Object.fromEntries(tableNames(db).map((t) => [t, { columns: columns(db, t), rows: rowsOf(db, t) }]))
+    expect(Object.keys(before)).toEqual([...OLD_TABLES, ...CORE_TABLES, ...HOOK_TABLES, "source_credentials", "interventions"].sort())
+
+    for (const sql of migrationStatements(JUDGMENTS_MIGRATION)) db.exec(sql)
+
+    expect(tableNames(db)).toEqual([...Object.keys(before), "ai_calls", "judgments"].sort())
+    for (const [table, { columns: cols, rows }] of Object.entries(before)) expect([columns(db, table), rowsOf(db, table)]).toEqual([cols, rows])
+  })
+})
+
+describe("judgments と ai_calls の表と索引", () => {
+  test("judgments は execution_id が主キー", () => {
+    const db = migratedDatabase()
+    expect(columns(db, "judgments")).toEqual([
+      "execution_id TEXT NOT NULL pk1",
+      "hook_id TEXT NOT NULL",
+      "hook_version INTEGER NOT NULL",
+      "event_id INTEGER NOT NULL",
+      "state TEXT NOT NULL",
+      "outcome TEXT",
+      "input TEXT",
+      "request TEXT",
+      "reason TEXT",
+      "attempts INTEGER NOT NULL",
+      "due_at INTEGER NOT NULL",
+      "lease_until INTEGER",
+      "error TEXT",
+      "model TEXT",
+      "cost_nusd INTEGER",
+      "created_at INTEGER NOT NULL",
+      "updated_at INTEGER NOT NULL",
+      "finished_at INTEGER",
+    ])
+    expect(defaults(db, "judgments")).toEqual({})
+  })
+
+  test("ai_calls は、/test の呼び出しのために judgment_id に null を許す", () => {
+    const db = migratedDatabase()
+    expect(columns(db, "ai_calls")).toEqual([
+      "id TEXT NOT NULL pk1",
+      "judgment_id TEXT",
+      "hook_id TEXT NOT NULL",
+      "at INTEGER NOT NULL",
+      "cost_nusd INTEGER NOT NULL",
+      "state TEXT NOT NULL",
+      "model TEXT",
+      "input_tokens INTEGER",
+      "output_tokens INTEGER",
+      "stop_reason TEXT",
+      "ms INTEGER",
+      "error TEXT",
+      "finished_at INTEGER",
+    ])
+    expect(defaults(db, "ai_calls")).toEqual({})
+  })
+
+  describe.each([
+    ["ANALYZE なし", false],
+    ["ANALYZE あり", true],
+  ])("5,000行あるとき（%s）", (_, analyze) => {
+    const db = migratedDatabase()
+    const numbers = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)"
+    db.exec(`${numbers} INSERT INTO judgments (execution_id, hook_id, hook_version, event_id, state, outcome, input, attempts, due_at, created_at, updated_at, finished_at)
+      SELECT 'e' || i, 'h' || (i % 50), 1, i, iif(i % 100 = 0, 'queued', 'done'), iif(i % 100 = 0, NULL, 'no'), iif(i % 3 = 0, '{}', NULL), 1, i, i, i, iif(i % 100 = 0, NULL, i) FROM n`)
+    db.exec(`${numbers} INSERT INTO ai_calls (id, judgment_id, hook_id, at, cost_nusd, state) SELECT 'c' || i, 'e' || i, 'h' || (i % 50), i, i, 'done' FROM n`)
+    db.exec(`${numbers} INSERT INTO resources (id, source, type, external_id, data, updated_at, observed_at) SELECT 'r' || i, 's' || (i % 5), 't', i, '{}', i, i FROM n`)
+    if (analyze) db.exec("ANALYZE")
+    const planOf = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(db.prepare(sql).paramsCount).fill(1)) as { detail: string }[]).map((r) => r.detail)
+
+    test.each([
+      ["判定を待つ行", `SELECT execution_id FROM judgments WHERE ${OPEN_JUDGMENT} AND state = 'queued' AND due_at <= ? ORDER BY due_at LIMIT 1`, "SEARCH judgments USING INDEX judgments_open_idx (state=? AND due_at<?)"],
+      ["input を消す行", `SELECT execution_id FROM judgments WHERE ${KEPT_INPUT} AND created_at < ? LIMIT 100`, "SEARCH judgments USING INDEX judgments_input_idx (created_at<?)"],
+      ["全体の回数と額", "SELECT count(*), sum(cost_nusd) FROM ai_calls WHERE at > ?", "SEARCH ai_calls USING COVERING INDEX ai_calls_at_idx (at>?)"],
+      ["Hook ごとの回数", "SELECT count(*) FROM ai_calls WHERE hook_id = ? AND at > ?", "SEARCH ai_calls USING COVERING INDEX ai_calls_hook_idx (hook_id=? AND at>?)"],
+      ["source で絞らない Resource の一覧", "SELECT id FROM resources WHERE (observed_at, rowid) < (?, ?) ORDER BY observed_at DESC, rowid DESC LIMIT 50", "SEARCH resources USING INDEX resources_observed_idx ("],
+    ])("%s は、足した索引だけで引き、並べ替えもしない", (_, sql, step) => {
+      const plan = planOf(sql)
+      expect(plan).toEqual([expect.stringContaining(step)])
+    })
   })
 })

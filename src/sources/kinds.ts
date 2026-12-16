@@ -14,6 +14,12 @@ export const KINDS: Record<SourceKind, KindSettings> = { gmail: gmailSettings, g
 
 export const RETENTION_DAYS = 90
 
+// Google の3種は、Google Workspace の AI Tools Addendum の読み方を導入する人が決めるまで、AI に値を渡さない（docs/design/phase-5-ai.md の7.4）
+const AI_ACCESS: Record<SourceKind, boolean> = { gmail: false, gcal: false, meeting: false, slack: true, freee: true }
+
+/** AI の判定と MCP に値を渡すか */
+export const aiAccessOf = (source: Pick<Source, "kind" | "aiAccess">): boolean => source.aiAccess ?? AI_ACCESS[source.kind]
+
 export function withDefaults(setting: SourceSetting): Source {
   const { poll, defaults } = KINDS[setting.kind]
   return { ...(poll && { everyMinutes: poll.everyMinutes }), retentionDays: RETENTION_DAYS, expose: [], ...defaults, ...setting } as Source

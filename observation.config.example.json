@@ -9,7 +9,11 @@
     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
     "apiClientIds": [],
     "hookClientIds": [],
-    "eventClients": [{ "clientId": "00000000000000000000000000000000.access", "source": "ci" }]
+    "eventClients": [{ "clientId": "00000000000000000000000000000000.access", "source": "ci" }],
+    "mcp": {
+      "aud": "1111111111111111111111111111111111111111111111111111111111111111",
+      "proposers": ["owner@example.com"]
+    }
   },
   "allowedAccounts": ["example"],
   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] },
@@ -25,7 +29,13 @@
     { "id": "gmail", "kind": "gmail", "credential": "default", "labels": ["INBOX"] },
     { "id": "gcal", "kind": "gcal", "credential": "default", "calendars": ["owner@example.com"], "minutesSource": "meeting" },
     { "id": "meeting", "kind": "meeting", "credential": "default", "senders": ["notes@example.com"], "expose": ["event.payload.text"] },
-    { "id": "slack", "kind": "slack", "credential": "default", "workspace": "example", "channels": ["C0123456789"] },
+    { "id": "slack", "kind": "slack", "credential": "default", "workspace": "example", "channels": ["C0123456789"], "aiAccess": false },
     { "id": "freee", "kind": "freee", "credential": "default", "companyId": 1234567 }
-  ]
+  ],
+  "ai": {
+    "provider": "anthropic",
+    "model": "claude-haiku-5-5",
+    "price": { "inputPerMTok": 0.1, "outputPerMTok": 0.5 },
+    "limits": { "usdPerCall": 0.01, "usdPerDay": 0.5, "callsPerDay": 300, "callsPerHookPerDay": 50, "testCallsPerDay": 20 }
+  }
 }

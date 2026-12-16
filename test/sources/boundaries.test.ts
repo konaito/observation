@@ -16,7 +16,7 @@ import transferred from "../fixtures/issues-transferred.json"
 import example from "../../observation.config.example.json"
 
 const vars = (settings: unknown) => voidConfig(parseSettings(settings)).worker?.vars as Record<string, string>
-const BEFORE = ["github", "schedule", "hook", "source", "watch", "manual", "execution", "intervention"]
+const BEFORE = ["github", "schedule", "hook", "source", "watch", "manual", "execution", "intervention", "judgment"]
 
 test("sources の実体ごとに、種類の決まりと、設定の expose を合わせる", () => {
   const made = sourceBoundaries(vars(example))
@@ -40,7 +40,7 @@ test("前からある source は全部を出し、外の人が書ける値に未
     expect(expose).toEqual([])
   }
   for (const source of ["watch", "manual", "ci", "deploy"]) expect(made[source].rules).toEqual([{ path: "**", exposed: true, untrusted: true }])
-  for (const source of ["schedule", "hook", "source"]) expect(made[source].rules).toEqual([{ path: "**", exposed: true, untrusted: false }])
+  for (const source of ["schedule", "hook", "source", "judgment"]) expect(made[source].rules).toEqual([{ path: "**", exposed: true, untrusted: false }])
   const untrustedIn = (source: string) => made[source].rules.filter((r) => r.untrusted).map((r) => r.path)
   expect(untrustedIn("github")).toEqual(["event.payload", "event.before.title", "event.after.title", "resource.title", "resource.detail.labels"])
   expect(untrustedIn("execution")).toEqual(["event.payload", "event.after.error", "event.after.url", "event.after.artifactUrls.**"])

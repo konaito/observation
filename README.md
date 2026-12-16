@@ -587,7 +587,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 | Key | Meaning |
 | --- | --- |
-| `type` | Required. The name of the event. It cannot start with `github`, `schedule`, `watch`, `hook`, `execution` or `intervention` |
+| `type` | Required. The name of the event. It cannot start with `github`, `schedule`, `watch`, `hook`, `execution`, `intervention`, `judgment`, `source`, or the kind of a [source](#sources) (`gmail`, `gcal`, `meeting`, `slack`, `freee`) |
 | `deduplicationKey` | Required. The same value from the same token is one event, however often you send it. If sending fails, send the same value again |
 | `occurredAt`, `actor`, `resource`, `after`, `payload` | Optional. Hooks can use them in conditions and requests |
 | `causedBy` | For a tool that a hook called, when it reports its result. The value is the `x-observation-execution` header it received |
@@ -674,6 +674,9 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
 | `links.ignoredPrefixes` | none | Words that stop the next `#12` from counting, for example the name of another tracker |
 | `sources` | none | Services to observe besides GitHub. See [Sources](#sources) and the guide of each service. Keep `retentionDays` longer than the `delayMinutes` of your hooks. If it is shorter, the event is deleted while the hook waits, and the request ends as `expired` without being sent |
+| `ai` | none | For hook conditions judged by an AI, which is not finished yet. Today the keys are only checked, and no AI is called. `provider`, `model` and `price` (US dollars per million tokens) are required. `limits` (the cost of one call, and the cost and number of calls per day) may be left out. The [design](docs/design/phase-5-ai.md) (in Japanese, 5.1 and 6.1) has the format |
+| `access.mcp` | none | For the MCP server, which is not finished yet. Today the keys are only checked. `aud` belongs to a separate Access application, not the one in `access.aud`. `proposers` lists the email addresses or service token client IDs that may draft hooks. Tokens in `apiClientIds`, `hookClientIds` or `eventClients` are refused |
+| `aiAccess` in `sources` | `false` for `gmail`, `gcal` and `meeting`, otherwise `true` | Whether the contents of that source may go to the AI and the MCP server. Neither works yet |
 
 When you rename a repository on GitHub, events arrive under the new name and no longer join the old rows. Add an entry to `repoAliases` to keep them together. Both names then work in addresses and in the API.
 
@@ -685,6 +688,7 @@ Secrets are not in this file. They are stored in the Worker with `bunx void secr
 | `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET`, `YONABE_API_TOKEN` | For Yonabe |
 | `YONABE_MODEL` | Optional, for Yonabe |
 | `HOOK_SECRETS` | For hooks that send a token or a key. See [Keys for hooks](#keys-for-hooks) |
+| `AI_API_KEY` | For `ai`. Not read yet |
 
 ### Keys for hooks
 
@@ -705,7 +709,7 @@ These keys decide where [hooks](#hooks) may send requests, and which tokens may 
 | Key | Meaning |
 | --- | --- |
 | `access.hookClientIds` | Client IDs of the service tokens that may read and change hooks |
-| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook`, `source`, `execution` or `intervention` |
+| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook`, `source`, `execution`, `intervention` or `judgment` |
 | `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused. With `approval: true`, no hook sends a request to that target until a person approves it through `POST /api/interventions/:id/respond`. Watches still read from it without approval. Service tokens cannot approve, and no hook can turn this off |
 | `watches` | URLs to read regularly. A change becomes an event |
 

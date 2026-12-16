@@ -10,7 +10,7 @@ type Shape = { what: string; re: RegExp; except?: RegExp }
 
 const SHAPES: Shape[] = [
   // sha256=<値> は X-Hub-Signature-256 の形。テストに GitHub の文書の例がある
-  { what: "32 桁か 64 桁の ID", re: /(?<!sha256=)(?<![0-9a-f])(?!0+(?![0-9a-f]))(?:[0-9a-f]{64}|[0-9a-f]{32})(?![0-9a-f])/ },
+  { what: "32 桁か 64 桁の ID", re: /(?<!sha256=)(?<![0-9a-f])(?!([0-9a-f])\1+(?![0-9a-f]))(?:[0-9a-f]{64}|[0-9a-f]{32})(?![0-9a-f])/ },
   // マイグレーションの記録の id は drizzle が作る乱数で、後から変えられない
   { what: "UUID", re: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/, except: /^db\/migrations\/meta\// },
   { what: "workers.dev の名前", re: /(?<![a-z0-9-])(?!example\.)[a-z0-9-]+\.workers\.dev/ },

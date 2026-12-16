@@ -29,8 +29,21 @@ test("検査は、入っていれば見つけ、例の値は通す", () => {
   const bad = [hex, hex + hex, uuid, `https://app.my-team.${"workers"}.dev`, `https://acme.${"cloudflareaccess"}.com`, `someone@${"mail"}.com`, `/${"Users"}/someone/x`, `~/${"Documents"}/x`, `sk-ant-${"api03"}-${"A".repeat(40)}`, `ghp_${"a".repeat(36)}`, "own.example"]
   writeFileSync(join(dir, "bad"), bad.join("\n"))
   expect(new Set(scan(dir, ["bad"], ["own.example"], []).map((x) => x.split(" ")[0])).size).toBe(bad.length)
-  writeFileSync(join(dir, "good"), ["0".repeat(32), "0".repeat(64), `${"0".repeat(32)}.access`, "https://example.workers.dev", "https://example.cloudflareaccess.com", "me@example.com", `sha256=${hex}${hex}`].join("\n"))
+  writeFileSync(join(dir, "good"), ["0".repeat(32), "0".repeat(64), "1".repeat(64), `${"0".repeat(32)}.access`, "https://example.workers.dev", "https://example.cloudflareaccess.com", "me@example.com", `sha256=${hex}${hex}`].join("\n"))
   expect(scan(dir, ["good"], ["own.example"], [])).toEqual([])
+})
+test("同じ1文字だけが並ぶ32桁と64桁は例の値として通し、違う文字が1つでも混ざれば見つける", () => {
+  const dir = tempDir("observation-id-")
+  const found = (value: string) => {
+    writeFileSync(join(dir, "f"), value)
+    return scan(dir, ["f"], [], []).length
+  }
+  for (const length of [32, 64]) {
+    for (const char of "0123456789abcdef") expect([char, found(char.repeat(length))]).toEqual([char, 0])
+    for (const char of "01f") {
+      for (let at = 0; at < length; at += 1) expect([length, char, at, found(`${char.repeat(at)}2${char.repeat(length - at - 1)}`)]).toEqual([length, char, at, 1])
+    }
+  }
 })
 test("名前を残すと決めた行だけを通し、行が無くなれば知らせる", () => {
   const dir = tempDir("observation-kept-")

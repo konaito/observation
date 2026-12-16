@@ -14,7 +14,7 @@ import { d1, q } from "./lib/d1"
 export const USAGE = "usage: bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote] [--apply]"
 
 // lib/settings.ts の RESERVED_SOURCE、SOURCE_ID、CREDENTIAL と同じ。export されていないので写し、test/purge-source.test.ts で文字列を突き合わせる
-export const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook|source|execution|intervention)$/
+export const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook|source|execution|intervention|judgment)$/
 export const SOURCE_ID = /^[a-z][a-z0-9-]{1,31}$/
 export const CREDENTIAL = /^[a-z][a-z0-9-]{0,23}$/
 

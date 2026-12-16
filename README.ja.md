@@ -587,7 +587,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 | キー | 意味 |
 | --- | --- |
-| `type` | 必須。イベントの名前。`github`、`schedule`、`watch`、`hook`、`execution`、`intervention`では始められません |
+| `type` | 必須。イベントの名前。`github`、`schedule`、`watch`、`hook`、`execution`、`intervention`、`judgment`、`source`と、[Source](#source)の種類（`gmail`、`gcal`、`meeting`、`slack`、`freee`）では始められません |
 | `deduplicationKey` | 必須。同じトークンが同じ値をもう一度送っても、1つのイベントになります。失敗したら同じ値で送り直してください |
 | `occurredAt`、`actor`、`resource`、`after`、`payload` | 省けます。Hookの条件と差し込みで使えます |
 | `causedBy` | Hookに呼ばれた道具が、その結果を送るときに付けます。値は、受けた要求の`x-observation-execution`のheaderです |
@@ -674,6 +674,9 @@ bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
 | `links.ignoredPrefixes` | なし | 直後の`#12`を数えない語。例は、ほかの課題管理の名前です |
 | `sources` | なし | GitHubのほかに観測するサービス。[Source](#source)と、各サービスの手順を読みます。`retentionDays`（保持期間）は、Hookの`delayMinutes`より長くしてください。短いと、待っている間にイベントが消え、要求は送られずに`expired`になります |
+| `ai` | なし | まだ作っている途中の、Hookの条件をAIが判定するためのキー。今は形を検査するだけで、書いてもAIを呼びません。`provider`、`model`、`price`（100万トークンあたりのドル）が必須で、`limits`（1回の額、1日の額と回数の上限）は省けます。形は[設計](docs/design/phase-5-ai.md)の5.1と6.1にあります |
+| `access.mcp` | なし | まだ作っている途中の、MCPサーバーのためのキー。今は形を検査するだけです。`aud`には、`access.aud`とは別のAccessのアプリの値を書きます。`proposers`は、Hookの案を作れる人のメールかサービストークンのClient IDです。`apiClientIds`、`hookClientIds`、`eventClients`にあるトークンは書けません |
+| `sources`の`aiAccess` | `gmail`、`gcal`、`meeting`は`false`、ほかは`true` | そのsourceの中身を、AIの判定とMCPサーバーに渡すか。どちらもまだ動きません |
 
 GitHubでリポジトリの名前を変えると、イベントは新しい名前で届き、前の行とつながらなくなります。`repoAliases`に足すと、同じリポジトリとして扱います。住所とAPIでは、どちらの名前も使えます。
 
@@ -685,6 +688,7 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | `YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN` | Yonabeを使うとき |
 | `YONABE_MODEL` | Yonabeを使うとき。無くても動きます |
 | `HOOK_SECRETS` | トークンや鍵を送るHookを使うとき。[Hookのためのキー](#hookのためのキー)を見てください |
+| `AI_API_KEY` | `ai`を使うとき。今はまだ読みません |
 
 ### Hookのためのキー
 
@@ -705,7 +709,7 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | キー | 意味 |
 | --- | --- |
 | `access.hookClientIds` | Hookを読み書きできるサービストークンのClient ID |
-| `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`、`execution`、`intervention`は使えません |
+| `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`、`execution`、`intervention`、`judgment`は使えません |
 | `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります。`approval: true`を書いた宛先へは、人が`POST /api/interventions/:id/respond`で承認するまで、Hookは要求を送りません。`watches`の読み取りは、承認なしで送ります。サービストークンは承認できず、Hookの側からは外せません |
 | `watches` | 定期に読むURL。中身が変わると、イベントになります |
 
