@@ -55,7 +55,7 @@ flowchart LR
 
 順番に意味があります。住所ができる前にログインを用意するため、最初のデプロイより先にCloudflare Accessを設定します。
 
-例では`observation.example.com`を使います。自分のホスト名に読み替えてください。
+例では`observation.example.com`を使います。自分のホスト名に読み替えてください。手順4の最初のデプロイが終わるまで、このホスト名をブラウザで開いたり、DNSで引いたりしないでください。手元のDNSが「この名前は無い」という答えを覚え、デプロイが時間切れになることがあります。
 
 ### 1. コードを手元に置く
 
@@ -100,7 +100,9 @@ Bypassにしたパスでは、Accessは要求を確かめず、記録も残し�
 }
 ```
 
-- `accountId`は、CloudflareのアカウントIDです
+- `name`は、WorkerとD1のデータベースの名前になります。後で変えると、別のWorkerができます
+- `domain`は、手順2で守ったホスト名です
+- `accountId`は、CloudflareのアカウントIDです。探し方は[Cloudflareの文書](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)にあります。サインイン済みなら、`bunx void cloudflare status`にも出ます
 - `access.teamDomain`は、`https://`、チーム名、`.cloudflareaccess.com`をつないだものです。チーム名は**Zero Trust** > **Settings**に出ています
 - `access.aud`は、1つめのアプリのAUDタグです。webhook用のアプリのものではありません
 - `allowedAccounts`には、記録するGitHubのユーザーとorganizationを並べます。ほかのアカウントのイベントは捨てます
@@ -127,9 +129,13 @@ export CF_ACCESS_READINESS_ORIGIN=https://observation.example.com
 bunx void deploy --platform cloudflare
 ```
 
-D1のデータベースを作り、`db/migrations/`のマイグレーションを当て、Workerを送り、ホスト名をつなぎます。新しいホスト名の準備が終わらずに時間切れになったら、少し待って最後のコマンドをもう一度流してください。
+D1のデータベースを作り、`db/migrations/`のマイグレーションを当て、Workerを送り、ホスト名をつなぎます。最後に、新しいWorkerがそのホスト名で応答するかを確かめます。この確かめが時間切れになったら、次のようにします。
 
-**`void.lock.json`と`observation.config.json`を残してください。** デプロイは、データベースのIDを`void.lock.json`に書きます。どちらもGitが無視するので、自分で控えを取ってください。更新のときに要ります。
+- `dig @1.1.1.1 observation.example.com`を打ちます。住所が返るなら名前はできていて、手元のDNSが「この名前は無い」という前の答えを覚えているのかもしれません。30分ほど待って、最後のコマンドをもう一度流してください。30分はゾーンのSOAレコードからの見積もりで、測った時間ではありません
+- 住所が返らないなら、ホスト名の準備がまだ終わっていません。少し待って、最後のコマンドをもう一度流してください
+- エラーの文が勧める`void db restore`は打たないでください。理由は[前の版に戻す](#前の版に戻す)にあります
+
+**`void.lock.json`と`observation.config.json`を残してください。** `bunx void connect`が`void.lock.json`を作り、デプロイがデータベースのIDをそこに書きます。どちらもGitが無視するので、自分で控えを取ってください。更新のときに要ります。
 
 ログインが前にあることと、webhookの道が開いていることを、外から確かめます。
 
@@ -144,7 +150,7 @@ curl -i -X POST https://observation.example.com/webhook/github
 
 ### 5. 自分のGitHub Appを作る
 
-GitHubで、**Settings** > **Developer settings** > **GitHub Apps** > **New GitHub App**を開きます。organizationが持つAppにするときは、そのorganizationの設定から始めます。
+GitHubで、**Settings** > **Developer settings** > **GitHub Apps** > **New GitHub App**を開きます。organizationが持つAppにするときは、そのorganizationの設定から始めます。先に**Confirm access**の画面で、本人の確認を求められることがあります。
 
 | 欄 | 値 |
 | --- | --- |
@@ -152,18 +158,18 @@ GitHubで、**Settings** > **Developer settings** > **GitHub Apps** > **New GitH
 | Homepage URL | `https://observation.example.com` |
 | Webhook | **Active** |
 | Webhook URL | `https://observation.example.com/webhook/github` |
-| Webhook secret | 手順4で表示された値 |
+| Secret | 手順4で表示された値 |
 | Repository permissions | **Issues**、**Metadata**、**Pull requests**。どれも**Read-only** |
 | Subscribe to events | **Issues**、**Issue comment**、**Pull request**、**Pull request review**、**Pull request review comment**、**Pull request review thread** |
 | Where can this GitHub App be installed? | アカウントが1つなら**Only on this account**。複数なら**Any account** |
 
 非公開のAppは、それを持つアカウントにしか入れられません。自分のアカウントとorganizationを一緒に見るなら、**Any account**を選びます。その場合はGitHubの誰でもインストールできますが、記録するのは`allowedAccounts`のイベントだけです。ほかのアカウントがAppを入れたり、変えたり、外したりしたときは、アカウントの名前とインストールのIDだけを残します。
 
-**Create GitHub App**を押します。次に、Appの設定の**Install App**を開き、アカウントごとに**Install**を選びます。**All repositories**か、見たいリポジトリだけを選んでください。
+**Create GitHub App**を押します。「You must generate a private key in order to install your GitHub App」と出ますが、鍵が無くても入れられます。鍵は手順7で作ります。次に、Appの設定の**Install App**を開き、アカウントごとに**Install**を選びます。**All repositories**か、見たいリポジトリだけを選んでください。
 
 ### 6. 届いたことを確かめる
 
-Appの設定の**Advanced**を開きます。**Recent deliveries**に、GitHubが送ったものとWorkerの応答が並びます。
+Appの設定の**Advanced**を開きます。**Recent deliveries**に、GitHubが送ったものとWorkerの応答が並びます。応答の中身は、配送の行の**…**を押し、出てきた**Response**を開くと見えます。
 
 | 応答 | 意味 |
 | --- | --- |
@@ -183,7 +189,7 @@ GitHubが配送の記録を残すのは3日です。失敗した配送を自動�
 
 Appが知らせるのは、入れた後に起きたことだけです。その前から開いていたissueは、`scripts/backfill-items.ts`を1回流して足します。次のものが要ります。
 
-- GitHubからissueを読むための、Appの秘密鍵。Appの設定の**Credentials** > **Key pairs** > **New key**で作ると、PEMファイルがダウンロードされます
+- GitHubからissueを読むための、Appの秘密鍵。Appの設定の**Credentials** > **Key pairs** > **New key**で作ると、PEMファイルがダウンロードされます。ブラウザが保存するかを尋ねたら、保存してください
 - App ID。Appの設定に出ています
 - デプロイしたデータベースにつなぐための[`cf`](https://github.com/cloudflare/cf)。Cloudflareのコマンドラインの道具です
 
@@ -209,6 +215,12 @@ bun scripts/backfill-items.ts --remote --apply
 issueを使わない設定のリポジトリは飛ばします。GitHubと食い違っている行は直さず、知らせるだけです。
 
 Workerに秘密鍵は要りません。終わったら、鍵のファイルを消してかまいません。
+
+最後に、足したissueを共通の形の表へ写します。写すまでは、それらのissueが`resources`にありません。台本の説明は[共通の形の表へ写す](#共通の形の表へ写す)にあります。
+
+```sh
+bun scripts/backfill-core.ts --remote --apply
+```
 
 ## 画面
 
@@ -390,6 +402,9 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | `links` | どのPRがどのissueを指すか |
 | `yonabe_requests` | Yonabeに頼んだことと、その結果 |
 | `foreign_installations` | Appを入れたほかのアカウントの名前と、インストールのID |
+| `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。いまはissueとPRです |
+| `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |
+| `resource_relations` | 観測した対象の間のつながり。共通の形の表です。いまは、どのPRがどのissueを指すかです |
 
 - privateのリポジトリの題、本文、コメントも入ります
 - 自動では何も消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
@@ -450,6 +465,7 @@ bun scripts/backfill-core.ts --remote --apply
 
 次のときにも流します。
 
+- `scripts/backfill-items.ts`か`scripts/backfill-links.ts`を`--apply`で流した後
 - 前の版に戻した後、新しい版を出し直したとき
 - Workerのログに、共通の形の表への書き込みの失敗が出たとき
 
@@ -472,9 +488,9 @@ bun scripts/backfill-core.ts --remote --apply
 
 `void project delete`は、Cloudflareにあるものを消しません。次の順に手で消します。
 
-1. GitHubで、Appの設定の**Advanced** > **Delete GitHub App**を選びます。全部のアカウントから外れます
+1. GitHubで、Appの設定の**Advanced** > **Delete GitHub App**を選びます。全部のアカウントから外れます。Appの名前を打って確かめると、数分かけて消えます
 2. Cloudflareのダッシュボードで、Worker、D1のデータベースの順に消します。どちらも設定に書いた名前です。集めたデータは無くなります
-3. Zero Trustで、Accessのアプリ2つとサービストークンを消します
+3. Zero Trustで、Accessのアプリ2つを消します。次に、**Access controls** > **Policies**に手順2の方針3つが残っていれば消します。サービストークンは最後に消します。方針が使っているトークンは、Cloudflareが削除を断るためです
 4. 手元のフォルダとAppの秘密鍵を消します。`artifacts/`にはissueの本文が入っていることがあります
 
 Yonabeを使っていたなら、そちらのAPIトークンとサービストークンも消してください。
@@ -484,7 +500,7 @@ Yonabeを使っていたなら、そちらのAPIトークンとサービスト�
 - 5MBを超える配送は断ります。900KBを超える配送では、状態は更新しますが、本文は残しません
 - 失敗した配送は、3日のうちに**Redeliver**を押さないと失われます
 - 画面は日本語で、時刻は日本時間です。どちらも設定では変えられません
-- 試していないこと: Workersの無料プラン、独自ドメインの代わりのworkers.dev、WorkersやZero Trustを使ったことのないCloudflareアカウント、新しいアカウントでこの文書を最初から通すこと
+- 試していないこと: 新しいCloudflareアカウント、Workersの無料プラン、独自ドメインの代わりのworkers.dev、手順2と[片付け](#片付け)をCloudflareのダッシュボードで行うこと。2026-12-16から17に、WorkersとZero Trustを使っているアカウントで、[導入](#導入)を最初から最後まで通し、[更新](#更新)のとおりにデプロイし直し、[片付け](#片付け)のとおりに消しました。手順2と片付けのCloudflareの操作は、ダッシュボードの代わりに`cf`で行いました
 
 ## 開発
 
