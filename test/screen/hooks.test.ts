@@ -4,12 +4,12 @@ import * as hookRoute from "../../routes/(screen)/hooks/[id]"
 import * as hooksRoute from "../../routes/(screen)/hooks/index"
 import * as newRoute from "../../routes/(screen)/hooks/new"
 import { parseDefinition } from "../../src/core/hooks/definition"
-import { createHook, updateHook } from "../../src/core/hooks/store"
+import { countCancellable, createHook, updateHook } from "../../src/core/hooks/store"
 import type { HookDefinition } from "../../src/core/hooks/types"
 import type { Executor } from "../../src/core/types"
 import type { Caller } from "../../src/server/access"
 import { checkDefinition } from "../../src/server/hook-api"
-import { jsonErrorAt, readTyped, together } from "../../src/server/screen/hooks"
+import { choicesStatements, jsonErrorAt, readTyped, together } from "../../src/server/screen/hooks"
 import { differences, readDefinition, type Part } from "../../src/server/screen/reading"
 import { SAMPLES } from "../../src/server/screen/samples"
 import { migratedDatabase, sqliteExecutor } from "../helpers/sqlite"
@@ -466,6 +466,31 @@ describe("定義の欄", () => {
     expect((await a.post(`/hooks/${id}`, { do: "save", version: "1", definition: shown })).status).toBe(303)
     const saved = a.db.query("SELECT definition FROM hook_versions WHERE hook_id = ? AND version = 2").get(id) as { definition: string }
     expect(JSON.parse(saved.definition).name).toBe(name)
+  })
+
+  test("見えない文字のある Hook も、欄を触らずに有効にできる", async () => {
+    const a = app()
+    const id = await created(a, { ...definition, name: "a\u202eb" })
+    const shown = textareaIn(await (await a.get(`/hooks/${id}`)).text())!
+    expect((await a.post(`/hooks/${id}`, { do: "enable", version: "1", definition: shown })).status).toBe(303)
+    expect(attribute(await (await a.get(`/hooks/${id}`)).text(), "hook-state", "data-state")).toBe("enabled")
+  })
+
+  test("タブで字下げした定義は、確かめた後の欄も同じ値に読める", async () => {
+    const a = app()
+    const typed = JSON.stringify(definition, null, "\t")
+    const html = await (await a.post("/hooks/new", { do: "check", definition: typed })).text()
+    expect(textareaIn(html)).toBe(typed)
+    expect(JSON.parse(textareaIn(html)!)).toEqual(definition)
+  })
+})
+
+describe("足した文の計画", () => {
+  test("作る画面の選択肢と取り消す数の文は、増え続ける表を SCAN しない", () => {
+    const db = migratedDatabase()
+    const statements = [...choicesStatements({ copy: "h_x", eventId: 1 }), countCancellable("h_x", Date.now())]
+    const plans = statements.map(({ sql, params }) => (db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as { detail: string }[]).map(({ detail }) => detail))
+    expect(plans.flat().filter((detail) => /^SCAN (v|hook_versions|executions|observation_events)\b/.test(detail))).toEqual([])
   })
 })
 

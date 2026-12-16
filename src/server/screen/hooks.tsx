@@ -77,7 +77,8 @@ export type Choices = {
   event: { id: number; type: string; resourceId: string | null } | null
 }
 
-const CURRENT_VERSION = "FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version"
+// 統計の無い D1 では、JOIN だと版の表を外側にして全部読む計画になった。版は保存のたびに増えるので、CROSS JOIN で hooks を外側に決める
+const CURRENT_VERSION = "FROM hooks h CROSS JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version"
 
 /** /hooks/new の select の中身。copy と eventId は、選ばれていれば読む */
 export function choicesStatements(input: { copy: string | null; eventId: number | null }): Statement[] {
