@@ -946,7 +946,7 @@ export type HookDeps = {
 | --- | --- | --- |
 | `src/core/hooks/definition.ts` | `parseDefinition(input, targets)` | 定義を検査し、値か、誤りの一覧を返す |
 | `src/core/hooks/conditions.ts` | `evaluate(groups, scope)`、`needs(definition)` | 条件ごとの結果と全体の真偽。payload、resource、detailのどれを読むか |
-| `src/core/hooks/template.ts` | `prepare(action, scope)`、`fillSecrets(headers, secrets)` | 要求を組み立てる。秘密の値を差し込む |
+| `src/core/hooks/template.ts` | `prepare(action, scope)`、`fillSecrets(headers, secrets)`、`masker(secrets)` | 要求を組み立てる。秘密の値を差し込む。応答、ログ、watchの本文の秘密の値を伏せる |
 | `src/core/hooks/dispatch.ts` | `dispatch(exec, deps)`、`prepareWaiting(exec, deps)` | 5.3の手順と、`waiting`の行の判定 |
 | `src/core/hooks/schedule.ts` | `nextRun(cron, timezone, after)`、`emitSchedules(exec, now)` | 9.2 |
 | `src/core/hooks/try.ts` | `tryHook(exec, deps, hook: { id, definition }, eventId: number \| null)` | 4.6の`test`。実行のidと`hook.id`の差し込みにHookのidが要る。`eventId`がnullなら、直近のEventから選ぶ |
