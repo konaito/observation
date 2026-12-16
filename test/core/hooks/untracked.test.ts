@@ -1,0 +1,62 @@
+import { expect, test } from "bun:test"
+import { sendDue } from "../../../src/core/hooks/send"
+import type { HookDefinition, HookDeps } from "../../../src/core/hooks/types"
+import type { Statement } from "../../../src/core/types"
+import before from "../../fixtures/send-untracked-before.json"
+import { migratedExecutor } from "../../helpers/sqlite"
+
+const NOW = Date.parse("2026-12-17T00:00:00Z")
+const HOUR = 3_600_000
+
+const RESPONSES: Record<string, () => Response> = {
+  accepted: () => Response.json({ run: { id: "r1", state: "queued" } }, { status: 202 }),
+  conflict: () => Response.json({ error: "動いている" }, { status: 409 }),
+  rejected: () => new Response("no", { status: 400 }),
+  broken: () => new Response("", { status: 503 }),
+  limited: () => new Response("", { status: 429, headers: { "retry-after": "600" } }),
+}
+
+const definitionOf = (name: string): HookDefinition => ({
+  name,
+  trigger: { event: "test.thing.updated" },
+  conditions: [],
+  action: { type: "http", target: "notify", method: "POST", path: `/${name}`, headers: { authorization: "Bearer {{secret.token}}" }, body: { text: "題" }, acceptStatus: [409] },
+})
+
+/** Hook ごとに違う応答を返す1回の送信の段で、流れた batch と、送った要求 */
+async function sendEach() {
+  const { db, exec } = migratedExecutor()
+  Object.keys(RESPONSES).forEach((name, i) => {
+    const { action } = definitionOf(name)
+    const request = { target: action.target, method: action.method, path: action.path, headers: action.headers, body: action.body, acceptStatus: action.acceptStatus }
+    db.prepare("INSERT INTO hooks (id, version, enabled, after_event_id, active_since, created_at, updated_at) VALUES (?, 1, 1, 0, 0, 0, 0)").run(name)
+    db.prepare("INSERT INTO hook_versions (hook_id, version, definition, created_at) VALUES (?, 1, ?, 0)").run(name, JSON.stringify(definitionOf(name)))
+    db.prepare(
+      "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at) VALUES (?, ?, 1, ?, 0, 'pending', 0, 3, ?, ?, ?, 0, 0)",
+    ).run(`${name}:1`, name, i, NOW - 10 + i, NOW + HOUR, JSON.stringify(request))
+  })
+  const batches: Statement[][] = []
+  const sent: object[] = []
+  const deps: HookDeps = {
+    targets: { notify: { origin: "https://notify.example.com" } },
+    secrets: { notify: { token: "t-0123" } },
+    readers: {},
+    boundaries: {},
+    fetch: async (url, init) => {
+      const headers = Object.fromEntries([...(new Headers(init.headers) as unknown as Iterable<[string, string]>)])
+      sent.push({ url, method: init.method, headers, body: init.body, redirect: init.redirect })
+      return RESPONSES[new URL(url).pathname.slice(1)]()
+    },
+    now: () => NOW,
+    log: () => {},
+  }
+  await sendDue({ batch: (statements) => (batches.push(statements), exec.batch(statements)) }, deps)
+  const rows = db.query("SELECT * FROM executions ORDER BY id").all()
+  // 取る文の RETURNING は読む列だけなので比べない
+  const written = batches.map((statements) => statements.map(({ sql, params }) => ({ sql: sql.startsWith("UPDATE executions SET status = 'sending'") ? sql.split("\nRETURNING ")[0] : sql, params })))
+  return JSON.parse(JSON.stringify({ batches: written, sent, rows })) as typeof before
+}
+
+test("track の無い Hook では、送信の段の batch の数、書く文と値、送る要求、残る行が、track を読む前の版（main の 876f080）と同じ", async () => {
+  expect(await sendEach()).toEqual(before)
+})

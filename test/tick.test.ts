@@ -2,8 +2,12 @@ import type { Database } from "bun:sqlite"
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import * as cronFile from "../crons/tick"
 import type { Statement } from "../src/core/types"
-import { createHook } from "../src/core/hooks/store"
-import type { HookDefinition } from "../src/core/hooks/types"
+import { POLL_REQUESTS_PER_TICK } from "../src/core/poll"
+import { SENDS_PER_TICK } from "../src/core/hooks/send"
+import { createHook, deleteHook, updateHook } from "../src/core/hooks/store"
+import { CHECKS_PER_TICK } from "../src/core/hooks/track"
+import type { HookDefinition, Track } from "../src/core/hooks/types"
+import { ANSWER_WITHIN_MS } from "../src/core/interventions"
 import type { HookEnv } from "../src/server/hook-env"
 import { tick } from "../src/server/tick"
 import { CATCH_UP_EVERY_MS } from "../src/sources/github/catch-up"
@@ -69,6 +73,10 @@ function addEvent(db: Database, receivedAt: number, resource: string | null = nu
   )
 }
 
+const TRACK: Track = { id: "id", path: "/jobs/{{run.id}}", state: "state", states: { running: ["running"], needs_input: ["asking"], succeeded: ["done"], failed: ["failed"] }, question: "ask" }
+const tracked = definitionOf({ name: "頼む", action: { ...definitionOf().action, path: "/jobs", track: TRACK } })
+const typesOf = (db: Database, source: string) => (db.query("SELECT type FROM observation_events WHERE source = ? ORDER BY id").all(source) as { type: string }[]).map((r) => r.type)
+
 const tickJob = (db: Database) => db.query("SELECT updated_at, last_error FROM jobs WHERE name = 'tick'").get() as { updated_at: number; last_error: string | null } | null
 const statuses = (db: Database) => (db.query("SELECT status FROM executions ORDER BY id").all() as { status: string }[]).map((r) => r.status)
 
@@ -88,10 +96,19 @@ const STAGES: [name: string, sql: string][] = [
   ["catch-up", "FROM jobs WHERE name = ?"],
   ["schedule", "h.next_run_at <= ?"],
   ["poll", "FROM jobs WHERE name IN (SELECT value FROM json_each(?))"],
+  ["track", "UPDATE executions SET check_at = ?2"],
   ["dispatch", "SELECT max(id) AS m FROM observation_events"],
   ["waiting", "e.status = 'waiting' AND e.due_at <= ?"],
   ["send", "RETURNING id, hook_id"],
 ]
+const SQL_OF = Object.fromEntries(STAGES)
+/** 送り終わり、読む時刻の来た実行 */
+const addDueRun = (db: Database, id: string, hook: string, now: number, event = 0) =>
+  db
+    .prepare(
+      "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at, finished_at, check_at, run_id, run_state) VALUES (?1, ?2, 1, ?3, 0, 'sent', 1, 3, ?4, ?4, ?5, ?4, ?4, ?4, ?4, ?1, 'queued')",
+    )
+    .run(id, hook, event, now, '{"target":"notify","method":"POST","path":"/jobs","headers":{},"body":null,"acceptStatus":[]}')
 const hasSql = (sql: string) => (statements: Statement[]) => statements.some((s) => s.sql.includes(sql))
 
 test("Cron は毎分で、ファイルの既定の export が tick を呼ぶ", async () => {
@@ -142,10 +159,85 @@ test("時刻の Hook を、時刻が来た tick で送る", async () => {
   expect(sent.map((s) => s.body)).toEqual([JSON.stringify(new Date(next_run_at).toISOString())])
 })
 
+describe("頼んだ仕事の結果（Phase 3）", () => {
+  const job = (state: string) => Response.json({ id: "j1", state, ask: "どちら" }, { status: 200 })
+
+  test("頼んだ仕事を次の tick から読み、終わった tick のうちに、結果の Event で次の Hook が動く", async () => {
+    let state = "running"
+    const { db, env, clock, sent } = world(() => job(state))
+    await addHook(db, clock.now, tracked)
+    await addHook(db, clock.now, definitionOf({ trigger: { event: "execution.succeeded" }, action: { ...definitionOf().action, path: "/next", body: { job: "{{event.after.runId}}" } } }))
+    addEvent(db, clock.now)
+    const paths: string[][] = []
+    for (const next of ["running", "running", "done", "done"]) {
+      state = next
+      const from = sent.length
+      await tick(env(), clock.now)
+      paths.push(sent.slice(from).map((s) => s.url.slice("https://notify.example.com".length)))
+      clock.now += MINUTE
+    }
+    expect(paths).toEqual([["/jobs"], ["/jobs/j1"], ["/jobs/j1", "/next"], []])
+    expect(sent.at(-1)?.body).toBe('{"job":"j1"}')
+    expect(typesOf(db, "execution")).toEqual(["execution.succeeded"])
+  })
+
+  test("有効な Hook が1つも無くなった後も、止めた Hook と消した Hook の仕事を読み終え、介入の期限が切れる", async () => {
+    let state = "running"
+    const { db, env, clock, sent } = world(() => job(state))
+    const exec = sqliteExecutor(db)
+    const stopped = await addHook(db, clock.now, tracked)
+    const deleted = await addHook(db, clock.now, { ...tracked, action: { ...tracked.action, path: "/builds", track: { ...TRACK, path: "/builds/{{run.id}}" } } })
+    addEvent(db, clock.now)
+    await tick(env(), clock.now)
+    expect((await updateHook(exec, stopped, { version: 1, enabled: false, createdBy: null }, clock.now)).ok).toBe(true)
+    expect(await deleteHook(exec, deleted, clock.now)).toBe(true)
+    expect(db.query("SELECT count(*) AS n FROM hooks WHERE enabled = 1").get()).toEqual({ n: 0 })
+    clock.now += MINUTE
+    await tick(env(), clock.now)
+    state = "asking"
+    clock.now += MINUTE
+    await tick(env(), clock.now)
+    expect(sent.slice(2).map((s) => s.url.slice("https://notify.example.com".length)).sort()).toEqual(["/builds/j1", "/builds/j1", "/jobs/j1", "/jobs/j1"])
+    expect(typesOf(db, "execution")).toEqual(["execution.needs_input", "execution.needs_input"])
+    clock.now += ANSWER_WITHIN_MS - 1
+    await tick(env(), clock.now)
+    expect(db.query("SELECT DISTINCT status FROM interventions").all()).toEqual([{ status: "pending" }])
+    clock.now += 1
+    await tick(env(), clock.now)
+    expect(db.query("SELECT DISTINCT status FROM interventions").all()).toEqual([{ status: "expired" }])
+    expect(typesOf(db, "intervention")).toEqual(["intervention.requested", "intervention.requested", "intervention.expired", "intervention.expired"])
+    expect(tickJob(db)?.last_error).toBe(null)
+  })
+
+  test("targets を空にしたら、読む時刻の来た実行があっても D1 を呼ばず、読まない", async () => {
+    const { db, env, clock, sent, batches } = world(() => job("done"))
+    addDueRun(db, "j1", await addHook(db, clock.now, tracked), clock.now)
+    await tick(env({ HOOK_TARGETS: "" }), clock.now)
+    expect([batches.length, sent.length]).toEqual([0, 0])
+  })
+
+  test("track の無い Hook だけなら、D1 の batch は、印の1回と、変える前と同じ段の回数だけ", async () => {
+    const { db, env, clock, batches } = world()
+    await addHook(db, clock.now, definitionOf())
+    addEvent(db, clock.now)
+    const counts: number[] = []
+    for (let i = 0; i < 3; i++) {
+      const from = batches.length
+      await tick(env(), clock.now)
+      counts.push(batches.length - from)
+      clock.now += MINUTE
+    }
+    expect(batches.some(hasSql(SQL_OF.track))).toBe(false)
+    // 読み取りの段を足す前の版（main の 876f080）で数えた値
+    expect(counts).toEqual([13, 10, 10])
+  })
+})
+
 describe("段の失敗", () => {
   test.each(STAGES)("%s が例外を投げても、ほかの段は動き、ログと last_error に段の名前と理由を残す", async (name, sql) => {
     const { db, env, clock, binding, batches, logs } = world(() => new Response("{}"))
     await addHook(db, clock.now, definitionOf())
+    addDueRun(db, "due", await addHook(db, clock.now, tracked, false), clock.now)
     const DB = failing(binding, hasSql(sql), () => new Error(`D1_ERROR: 落ちた ${SECRET}`))
     await tick(env({ DB, WATCHES: watchesOf(1) }), clock.now)
     const ran = STAGES.filter(([, other]) => batches.some(hasSql(other))).map(([stage]) => stage)
@@ -160,7 +252,7 @@ describe("段の失敗", () => {
     const { db, env, clock, binding, logs } = world()
     await addHook(db, clock.now, definitionOf())
     const errors = [new SyntaxError(`Unexpected token, "{"title":"${TITLE}\n    at ${TITLE}" is not valid JSON`), new TypeError(`Cannot create property 'x' on string '${TITLE}'`), TITLE]
-    for (const error of errors) await tick(env({ DB: failing(binding, hasSql(STAGES[3][1]), () => error) }), clock.now)
+    for (const error of errors) await tick(env({ DB: failing(binding, hasSql(SQL_OF.dispatch), () => error) }), clock.now)
     expect(logs.length).toBe(3)
     expect(logs[0]).toMatch(/^tick dispatch: SyntaxError at .*tick\.test\.ts/)
     expect(logs[1]).toMatch(/^tick dispatch: TypeError at .*tick\.test\.ts/)
@@ -171,7 +263,7 @@ describe("段の失敗", () => {
   test("同じ失敗が続く間と、続けて動いている間は、last_error を書き直さない", async () => {
     const { db, env, clock, binding, batches } = world()
     await addHook(db, clock.now, definitionOf())
-    const DB = failing(binding, hasSql(STAGES[3][1]), () => new Error("落ちた"))
+    const DB = failing(binding, hasSql(SQL_OF.dispatch), () => new Error("落ちた"))
     const writes = async (d1: D1Database) => {
       const from = batches.length
       await tick(env({ DB: d1 }), clock.now)
@@ -196,8 +288,8 @@ describe("段の失敗", () => {
 })
 
 // 設計8.2の表の、どの段も最も多く読み書きする1回の tick
-test("1回の tick の batch は、全部の段が上限まで動き、失敗も書くときに46回で、Phase 3 の2回を足しても48回に収まる", async () => {
-  const { db, env, clock, binding, sent } = world((url) => (url.includes("/w") ? new Response(`{"n":${Math.random()}}`) : new Response("ok")))
+test("1回の tick の batch は、全部の段が上限まで動き、失敗も書くときに48回で、外への要求も50回に収まる", async () => {
+  const { db, env, clock, binding, sent } = world((url) => (url.includes("/w") ? new Response(`{"n":${Math.random()}}`) : url.includes("/jobs/") ? Response.json({ state: "asking", ask: "どちら" }) : new Response("ok")))
   const start = clock.now
   const needsAll = { conditions: [{ path: "event.payload.issue.number", op: "exists" }, { path: "resource.state", op: "exists" }, { path: "resource.detail.labels", op: "contains", value: "bug" }] satisfies HookDefinition["conditions"] }
   await addHook(db, start, definitionOf(needsAll))
@@ -234,10 +326,14 @@ test("1回の tick の batch は、全部の段が上限まで動き、失敗も
   addExecution("started", over, 1, "sent", start, null, start)
   addExecution("held", over, 1, "pending", start, null, null)
   for (let i = 0; i < 4; i++) addExecution(`spare${i}`, spare, 1, "pending", start, null, null)
+  const asks = await addHook(db, start, { ...tracked, trigger: { event: "none" } })
+  for (let i = 0; i <= CHECKS_PER_TICK; i++) addDueRun(db, `run${i}`, asks, start, 1)
+  db.prepare("INSERT INTO interventions (id, execution_id, kind, status, created_at, expires_at) VALUES ('run0:review', 'run0', 'review', 'pending', ?1, ?1)").run(start)
   db.exec(`UPDATE hooks SET next_run_at = ${start} WHERE next_run_at IS NOT NULL`)
 
   let results = 0
   const ran: Statement[][] = []
+  const sentBefore = sent.length
   // Polling の結果と、最後の送信の結果を書く batch が通らないとき
   const DB = failing(
     binding,
@@ -252,6 +348,13 @@ test("1回の tick の batch は、全部の段が上限まで動き、失敗も
   expect(sent.filter((s) => s.url.endsWith("/m")).length).toBe(8)
   const starts = [...STAGES.map(([name, sql]) => [name, ran.findIndex(hasSql(sql))] as const), ["失敗", ran.findIndex(hasSql("last_error = excluded.last_error"))] as const]
   const counts = starts.map(([name, at], i) => [name, (starts[i + 1]?.[1] ?? ran.length) - at])
-  expect(Object.fromEntries([["印", starts[0][1]], ...counts])).toEqual({ 印: 1, "catch-up": 2, schedule: 2, poll: 8, dispatch: 9, waiting: 5, send: 18, 失敗: 1 })
-  expect(ran.length).toBe(46)
+  expect(Object.fromEntries([["印", starts[0][1]], ...counts])).toEqual({ 印: 1, "catch-up": 2, schedule: 2, poll: 8, track: 2, dispatch: 9, waiting: 5, send: 18, 失敗: 1 })
+  expect(ran.length).toBe(48)
+
+  expect(sent.filter((s) => s.url.includes("/jobs/")).length).toBe(CHECKS_PER_TICK)
+  expect(typesOf(db, "execution").length).toBe(CHECKS_PER_TICK)
+  expect(typesOf(db, "intervention").filter((t) => t === "intervention.expired").length).toBe(1)
+  expect(sent.length - sentBefore).toBe(3 + CHECKS_PER_TICK + SENDS_PER_TICK)
+  // Polling の上限は、1回の tick で Poller が宣言できる要求の数の合計
+  expect(POLL_REQUESTS_PER_TICK + CHECKS_PER_TICK + SENDS_PER_TICK).toBe(48)
 })

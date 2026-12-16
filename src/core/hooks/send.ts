@@ -1,7 +1,8 @@
 import type { Executor, Statement } from "../types"
 import { classify } from "./classify"
 import { fillSecrets, masker, UNTRUSTED_HEADER, untrustedHeader } from "./template"
-import { ACTIVE, type ErrorCode, type ExecutionStatus, type HookDeps, type PreparedRequest } from "./types"
+import { type AcceptedRun, acceptedRun, nextCheckAt } from "./track"
+import { ACTIVE, type ErrorCode, type ExecutionStatus, type HookDeps, type PreparedRequest, type Track } from "./types"
 
 const SECOND = 1000
 const MINUTE = 60 * SECOND
@@ -31,7 +32,11 @@ type Outcome = {
   dueAt: number | null
   pausedUntil: number | null
   refund: 0 | 1
+  /** sent のときの応答の本文。秘密の値を伏せる前の値なので、このまま保存しない */
+  received?: string
 }
+
+type Tracked = { track: string | null }
 
 export type Delivery = { kind: "config"; error: string } | { kind: "failure"; error: string } | { kind: "response"; status: number; headers: Headers; text: string }
 
@@ -58,10 +63,15 @@ WHERE id = (
   ORDER BY e.due_at, e.event_id LIMIT 1)
 RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at, approval`
 
+const CLAIMED_TRACK = `,
+  (SELECT json_extract(v.definition, '$.action.track') FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS track`
+
 // 取り直された実行は attempts と lease_until が変わる。遅れて戻った tick の結果で書き換えない
-const WRITE_RESULT = `UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,
-  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9
+const writeResult = (run: string) => `UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,
+  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9${run}
 WHERE id = ?10 AND status = 'sending' AND attempts = ?11 AND lease_until = ?12`
+const WRITE_RESULT = writeResult("")
+const WRITE_ACCEPTED_RUN = writeResult(", run_id = ?13, run_state = ?14, result = ?15, check_at = ?16")
 
 const STOPS_NOW = `?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= ${STOP_AFTER_FAILURES}`
 const COUNT_FAILURE = `UPDATE hooks SET
@@ -71,7 +81,7 @@ const COUNT_FAILURE = `UPDATE hooks SET
   stopped_reason = CASE WHEN ${STOPS_NOW} THEN 'consecutive_failures' ELSE stopped_reason END,
   stopped_at = CASE WHEN ${STOPS_NOW} THEN ?4 ELSE stopped_at END
 WHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)`
-// 同じ batch の WRITE_RESULT がこの実行を書いたときだけ数える。時刻が偶然そろっても、取り直した側の行は attempts か status が違う
+// 同じ batch の1つ目の文がこの実行を書いたときだけ数える。時刻が偶然そろっても、取り直した側の行は attempts か status が違う
 const AFTER_RESULT = `${COUNT_FAILURE}
   AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)`
 const AFTER_LOST = `${COUNT_FAILURE}
@@ -107,7 +117,7 @@ function stopStatements(hookId: string, now: number, cause: { executionId: strin
 }
 
 const describe = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error))
-const firstChars = (text: string, count: number) => Array.from(text).slice(0, count).join("")
+export const firstChars = (text: string, count: number) => Array.from(text).slice(0, count).join("")
 
 async function readBody(response: Response, aborted: Promise<never>): Promise<string> {
   const reader = response.body?.getReader()
@@ -163,7 +173,7 @@ export async function deliver(request: PreparedRequest, executionId: string, dep
   }
 }
 
-function parseRequest(text: string): PreparedRequest | null {
+export function parseRequest(text: string): PreparedRequest | null {
   try {
     const value = JSON.parse(text) as PreparedRequest
     return typeof value?.target === "string" && typeof value.path === "string" && typeof value.method === "string" && typeof value.headers === "object" && value.headers !== null ? { ...value, acceptStatus: value.acceptStatus ?? [] } : null
@@ -202,7 +212,7 @@ async function attempt(claimed: Claimed, deps: HookDeps, mask: (text: string) =>
   const base = { error, responseStatus: response.status, excerpt: response.excerpt }
   switch (kind.kind) {
     case "sent":
-      return { ...base, status: "sent", errorCode: null, dueAt: null, pausedUntil: null, refund: 0 }
+      return { ...base, status: "sent", errorCode: null, dueAt: null, pausedUntil: null, refund: 0, received: delivery.kind === "response" ? delivery.text : "" }
     case "limited":
       return { ...base, status: "pending", errorCode: "limited", dueAt: kind.until, pausedUntil: kind.until, refund: 1 }
     case "rejected":
@@ -215,13 +225,21 @@ async function attempt(claimed: Claimed, deps: HookDeps, mask: (text: string) =>
   }
 }
 
-function resultStatements(claimed: Claimed, outcome: Outcome, now: number): { statements: Statement[]; stoppedEventAt: number | null } {
+function runOf({ track }: Tracked, { status, responseStatus, received }: Outcome, mask: (text: string) => string): AcceptedRun | null {
+  if (track === null || status !== "sent" || responseStatus === null || received === undefined) return null
+  return acceptedRun(JSON.parse(track) as Track, responseStatus, received, mask)
+}
+
+// id の無い仕事は読む先が無い。次の tick が、決めた状態のまま結果の Event にする
+const runParams = ({ runId, runState, result }: AcceptedRun, now: number) => [runId, runState, JSON.stringify(result), runId === null ? now : nextCheckAt(now, now)]
+
+function resultStatements(claimed: Claimed, outcome: Outcome, run: AcceptedRun | null, now: number): { statements: Statement[]; stoppedEventAt: number | null } {
   const attempts = claimed.attempts - outcome.refund
   // 宛先を承認必須にした設定を出し直しただけで Hook を止めない（docs/design/phase-3-executions.md の6.2）
   const countsAsFailure = outcome.status === "failed" && outcome.errorCode !== "approval_required" ? 1 : 0
   const statements: Statement[] = [
     {
-      sql: WRITE_RESULT,
+      sql: run === null ? WRITE_RESULT : WRITE_ACCEPTED_RUN,
       params: [
         outcome.status,
         outcome.responseStatus,
@@ -235,6 +253,7 @@ function resultStatements(claimed: Claimed, outcome: Outcome, now: number): { st
         claimed.id,
         claimed.attempts,
         claimed.lease_until,
+        ...(run === null ? [] : runParams(run, now)),
       ],
     },
     { sql: AFTER_RESULT, params: [outcome.status, countsAsFailure, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts] },
@@ -285,13 +304,13 @@ async function sweep(exec: Executor, deps: HookDeps, now: number): Promise<Budge
   return budget
 }
 
-async function claim(exec: Executor, budget: Budget, now: number): Promise<Claimed | null> {
+async function claim(exec: Executor, budget: Budget, now: number): Promise<(Claimed & Tracked) | null> {
   const overLimit = [...budget.overLimit]
   budget.claiming += 1
-  const [result] = await exec.batch([{ sql: claimSql(overLimit.length), params: [now + LEASE_MS, now, now, now, now, now, now, now, now, ...overLimit] }]).finally(() => {
+  const [result] = await exec.batch([{ sql: claimSql(overLimit.length) + CLAIMED_TRACK, params: [now + LEASE_MS, now, now, now, now, now, now, now, now, ...overLimit] }]).finally(() => {
     budget.claiming -= 1
   })
-  const row = result.rows[0] as Claimed | undefined
+  const row = result.rows[0] as (Claimed & Tracked) | undefined
   if (!row) return null
   if (row.started_at === now) {
     budget.total += 1
@@ -314,7 +333,7 @@ export async function sendDue(exec: Executor, deps: HookDeps): Promise<void> {
       if (!claimed) return
       const outcome = await attempt(claimed, deps, mask)
       const finishedAt = deps.now()
-      const { statements, stoppedEventAt } = resultStatements(claimed, outcome, finishedAt)
+      const { statements, stoppedEventAt } = resultStatements(claimed, outcome, runOf(claimed, outcome, mask), finishedAt)
       const results = await exec.batch(statements)
       if (stoppedEventAt !== null && results[stoppedEventAt].changes > 0) deps.log(`hook ${claimed.hook_id} を止めた: consecutive_failures`)
     }

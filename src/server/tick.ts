@@ -3,6 +3,7 @@ import { dispatch, prepareWaiting } from "../core/hooks/dispatch"
 import { emitSchedules } from "../core/hooks/schedule"
 import { sendDue } from "../core/hooks/send"
 import { masker } from "../core/hooks/template"
+import { trackingDue, trackRuns } from "../core/hooks/track"
 import type { HookDeps } from "../core/hooks/types"
 import { runPollers } from "../core/poll"
 import type { Executor } from "../core/types"
@@ -19,12 +20,13 @@ function describe(error: unknown): string {
   return [error.name, ...frames.slice(0, 3).map((frame) => frame.trim())].join(" ")
 }
 
-async function markTick(exec: Executor, now: number): Promise<{ hasHooks: boolean; lastError: string | null }> {
-  const [marked, hooks] = await exec.batch([
+async function markTick(exec: Executor, now: number): Promise<{ hasHooks: boolean; hasDue: boolean; lastError: string | null }> {
+  const [marked, hooks, tracking] = await exec.batch([
     { sql: "INSERT INTO jobs (name, updated_at) VALUES ('tick', ?) ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at RETURNING last_error", params: [now] },
     { sql: "SELECT EXISTS (SELECT 1 FROM hooks WHERE enabled = 1) AS enabled", params: [] },
+    trackingDue(now),
   ])
-  return { hasHooks: hooks.rows[0].enabled === 1, lastError: marked.rows[0].last_error as string | null }
+  return { hasHooks: hooks.rows[0].enabled === 1, hasDue: tracking.rows[0].due === 1, lastError: marked.rows[0].last_error as string | null }
 }
 
 async function writeLastError(exec: Executor, lastError: string | null, now: number): Promise<void> {
@@ -50,11 +52,13 @@ export async function tick(env: HookEnv, now: number): Promise<void> {
   const deps = await depsOrRecord(env, now)
   if (Object.keys(deps.targets).length === 0) return
   const exec = d1Executor(env.DB)
-  const { hasHooks, lastError } = await markTick(exec, now)
+  const { hasHooks, hasDue, lastError } = await markTick(exec, now)
   const stages = [
     ...catchUps.map((catchUp) => ({ name: "catch-up", needsHooks: true, run: () => catchUp(exec, now) })),
     { name: "schedule", needsHooks: true, run: () => emitSchedules(exec, now) },
     { name: "poll", needsHooks: false, run: () => runPollers(exec, pollers(env, deps), now) },
+    // 有効な Hook が無くなっても、頼んだ仕事は読み終える
+    ...(hasDue ? [{ name: "track", needsHooks: false, run: () => trackRuns(exec, deps) }] : []),
     { name: "dispatch", needsHooks: true, run: () => dispatch(exec, deps) },
     { name: "waiting", needsHooks: true, run: () => prepareWaiting(exec, deps) },
     { name: "send", needsHooks: true, run: () => sendDue(exec, deps) },

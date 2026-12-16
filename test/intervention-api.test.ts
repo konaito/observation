@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { Hono, type Handler } from "hono"
 import * as execution from "../routes/api/executions/[id]"
 import * as executionRetry from "../routes/api/executions/[id]/retry"
@@ -11,9 +11,12 @@ import * as hooks from "../routes/api/hooks/index"
 import * as intervention from "../routes/api/interventions/[id]"
 import * as interventionRespond from "../routes/api/interventions/[id]/respond"
 import * as interventions from "../routes/api/interventions/index"
-import type { HookDefinition } from "../src/core/hooks/types"
+import type { HookDefinition, Track } from "../src/core/hooks/types"
+import { ANSWER_WITHIN_MS } from "../src/core/interventions"
+import { purgeExpired } from "../src/core/retention"
 import type { Caller } from "../src/server/access"
-import { migratedDatabase, sqliteD1 } from "./helpers/sqlite"
+import { tick } from "../src/server/tick"
+import { migratedDatabase, sqliteD1, sqliteExecutor } from "./helpers/sqlite"
 
 const SECRET = "s3cr3t-value"
 const DAY = 24 * 60 * 60_000
@@ -31,6 +34,7 @@ const guarded: HookDefinition["action"] = {
   body: { text: "{{event.after.title}}" },
 }
 const open: HookDefinition["action"] = { ...guarded, target: "open" }
+const track: Track = { id: "id", path: "/runs/{{run.id}}", state: "state", states: { running: ["running"], needs_input: ["asking"], succeeded: ["done"], failed: ["failed"] }, url: "url", artifactUrls: ["pr"], question: "ask" }
 const definition: HookDefinition = { name: "example", trigger: { event: "test.thing.updated" }, conditions: [], action: guarded }
 
 const ROUTES = {
@@ -45,6 +49,11 @@ const ROUTES = {
   "/api/interventions/:id": intervention,
   "/api/interventions/:id/respond": interventionRespond,
 }
+
+const spies: { mockRestore: () => void }[] = []
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore()
+})
 
 function addEvent(db: Database, { resourceId = null, depth = 0, title = "例" }: { resourceId?: string | null; depth?: number; title?: string } = {}): number {
   return Number(
@@ -87,17 +96,37 @@ function api(more: Record<string, string> = {}) {
     const executionId: string = (await run(hookId, event)).body.execution.id
     return { hookId, executionId, id: `${executionId}:approval` }
   }
-  // action.track は #61 までは定義に書けず、質問と確認を routes からは作れない
-  const askAfterResult = async (kind: "question" | "review", event?: Parameters<typeof addEvent>[1]) => {
-    const hookId = await makeHook({ action: open })
-    const executionId: string = (await run(hookId, event)).body.execution.id
-    const result = { url: "https://open.example.com/t/7", artifactUrls: ["https://open.example.com/pr/1"], error: null, checkError: null }
-    db.prepare("UPDATE executions SET status = 'sent', run_id = '7', run_state = ?, result = ? WHERE id = ?").run(kind === "question" ? "needs_input" : "succeeded", JSON.stringify(result), executionId)
-    const id = `${executionId}:${kind}`
-    db.prepare("INSERT INTO interventions (id, execution_id, kind, status, question, created_at, expires_at) VALUES (?, ?, ?, 'pending', ?, ?, ?)").run(id, executionId, kind, kind === "question" ? "どちらにするか" : null, Date.now(), Date.now() + 7 * DAY)
-    return { hookId, executionId, id }
+  /** 頼んだ仕事が state のときの tick。返すのは、宛先に届いた要求 */
+  const tickWith = async (state: string): Promise<{ method: string; url: string; body: unknown }[]> => {
+    const sent: { method: string; url: string; body: unknown }[] = []
+    const answer = { state, url: "https://open.example.com/t/7", pr: "https://open.example.com/pr/1", ...(state === "asking" && { ask: "どちらにするか" }) }
+    const fake = async (url: string, { method = "GET", body }: RequestInit) => {
+      sent.push({ method, url, body: body ? JSON.parse(String(body)) : null })
+      return method === "GET" ? Response.json(answer) : Response.json({ id: "7" }, { status: 202 })
+    }
+    const spy = spyOn(globalThis, "fetch").mockImplementation(fake as unknown as typeof fetch)
+    try {
+      await tick(bindings, Date.now())
+    } finally {
+      spy.mockRestore()
+    }
+    expect(db.query("SELECT last_error FROM jobs WHERE name = 'tick'").get()).toEqual({ last_error: null })
+    return sent
   }
-  return { db, batches, call, respond, makeHook, run, askApproval, askAfterResult }
+  let asked = 0
+  const askAfterResult = async (kind: "question" | "review", event?: Parameters<typeof addEvent>[1]) => {
+    // 同じ宛先の同じ path の結果は1つの Event になるので、頼むたびに path を変える
+    const path = `/asks/${++asked}/{{run.id}}`
+    const hookId = await makeHook({ action: { ...open, track: { ...track, path } }, policy: { review: true } })
+    const executionId: string = (await run(hookId, event)).body.execution.id
+    // run に渡した Event を、次の tick の判定がもう一度拾わないようにする
+    db.exec("UPDATE hooks SET after_event_id = (SELECT max(id) FROM observation_events)")
+    await tickWith("running")
+    db.prepare("UPDATE executions SET check_at = 1 WHERE id = ?").run(executionId)
+    await tickWith(kind === "question" ? "asking" : "done")
+    return { hookId, executionId, id: `${executionId}:${kind}` }
+  }
+  return { db, batches, call, respond, makeHook, run, askApproval, askAfterResult, tickWith }
 }
 
 const rowsOf = (db: Database) => Object.fromEntries(["interventions", "executions", "observation_events"].map((table) => [table, db.query(`SELECT * FROM ${table} ORDER BY rowid`).all()]))
@@ -386,7 +415,7 @@ describe("POST /api/interventions/:id/respond", () => {
     const event = { depth: 2, resourceId: "test:acme/app#12" }
     const approval = await askApproval({}, event)
     const question = await askAfterResult("question", event)
-    expect(eventsOf(db, "intervention.requested")).toMatchObject([{ depth: 3 }])
+    expect(eventsOf(db, "intervention.requested")).toMatchObject([{ depth: 3, after: { kind: "approval" } }, { depth: 3, after: { kind: "question" } }])
     await respond(approval.id, { decision: "approve", text: "よい" }, SECOND)
     await respond(question.id, { decision: "answer", text: "左" }, FIRST)
     const resolved = (asked: typeof approval, actor: string, after: Record<string, unknown>) => ({
@@ -400,6 +429,74 @@ describe("POST /api/interventions/:id/respond", () => {
       resolved(approval, "second@example.com", { kind: "approval", question: null, runId: null, url: null, artifactUrls: [], decision: "approve", text: "よい" }),
       resolved(question, "first@example.com", { kind: "question", question: "どちらにするか", runId: "7", url: "https://open.example.com/t/7", artifactUrls: ["https://open.example.com/pr/1"], decision: "answer", text: "左" }),
     ])
+  })
+})
+
+describe.each([
+  ["残っている", false],
+  ["保持期間を過ぎて消えた", true],
+])("API で作った Hook の仕事が終わってから、人が答えて次の Hook が動くまで。きっかけの Event が%sとき", (_, purged) => {
+  const MINUTE = 60_000
+  const RESOURCE = purged ? null : "test:acme/app#12"
+  const ORIGIN = "https://open.example.com"
+
+  /** 頼んで、running を1回読んだところまで進める */
+  async function asked() {
+    const a = api()
+    const clock = { now: Date.now() }
+    spies.push(spyOn(Date, "now").mockImplementation(() => clock.now))
+    const worker = await a.makeHook({ name: "頼む", action: { ...open, track }, policy: { review: true } })
+    const asking = { kind: "{{event.after.kind}}", run: "{{event.after.runId}}" }
+    const bodies = { "intervention.requested": asking, "intervention.expired": asking, "intervention.resolved": { ...asking, decision: "{{event.after.decision}}", text: "{{event.after.text}}" } }
+    for (const [type, body] of Object.entries(bodies)) await a.makeHook({ name: type, trigger: { event: type }, action: { ...open, path: `/${type}`, body } })
+    addEvent(a.db, { resourceId: "test:acme/app#12" })
+    const next = async (state: string, after = MINUTE) => {
+      clock.now += after
+      return (await a.tickWith(state)).map(({ method, url, body }) => [method, url.slice(ORIGIN.length), body])
+    }
+    expect(await next("running", 0)).toEqual([["POST", "/runs", { text: "例" }]])
+    expect(await next("running")).toEqual([["GET", "/runs/7", null]])
+    if (purged) {
+      a.db.exec("UPDATE observation_events SET received_at = 0 WHERE source = 'test'")
+      await purgeExpired(sqliteExecutor(a.db), [{ source: "test", retentionDays: 1 }], clock.now)
+    }
+    expect(a.db.query("SELECT count(*) AS n FROM observation_events WHERE source = 'test'").get()).toEqual({ n: purged ? 0 : 1 })
+    const executionId = (a.db.query("SELECT id FROM executions WHERE hook_id = ?").get(worker) as { id: string }).id
+    return { ...a, clock, next, executionId }
+  }
+  test.each([
+    ["question", "asking", "answer", "左"],
+    ["review", "done", "approve", null],
+  ])("%s: 一覧に出て、答えると intervention.resolved で次の Hook が1回だけ動く", async (kind, state, decision, text) => {
+    const { db, call, respond, next, executionId } = await asked()
+    const id = `${executionId}:${kind}`
+    expect(await next(state, 2 * MINUTE)).toEqual([["GET", "/runs/7", null], ["POST", "/intervention.requested", { kind, run: "7" }]])
+    expect(idsIn(await call("GET", "/interventions"))).toEqual([id])
+    expect((await call("GET", `/interventions/${id}`)).body.intervention).toMatchObject({ kind, status: "pending", executionId, runId: "7", resource: RESOURCE && { id: RESOURCE } })
+
+    expect(await respond(id, { decision, text }, FIRST)).toMatchObject({ status: 200, body: { intervention: { id, status: "resolved", decision, text, respondedBy: "first@example.com" } } })
+    expect((await respond(id, { decision, text }, SECOND)).status).toBe(409)
+    expect(await next(state)).toEqual([["POST", "/intervention.resolved", { kind, run: "7", decision, text }]])
+    expect(await next(state)).toEqual([])
+    expect(idsIn(await call("GET", "/interventions?status=resolved"))).toEqual([id])
+    for (const type of ["intervention.requested", "intervention.resolved"]) expect(eventsOf(db, type)).toMatchObject([{ resource_id: RESOURCE, cause_execution_id: executionId }])
+    expect(eventsOf(db, "intervention.expired")).toEqual([])
+  })
+
+  test.each([
+    ["question", "asking", { decision: "answer", text: "左" }],
+    ["review", "done", { decision: "approve" }],
+  ])("%s: 期限が来ると tick が閉じて intervention.expired を1つ書き、後の答えは409", async (kind, state, answer) => {
+    const { db, call, respond, next, executionId } = await asked()
+    const id = `${executionId}:${kind}`
+    await next(state, 2 * MINUTE)
+    expect(await next(state, ANSWER_WITHIN_MS - 1)).toEqual([])
+    expect(await next(state, 1)).toEqual([["POST", "/intervention.expired", { kind, run: "7" }]])
+    expect(await next(state)).toEqual([])
+    expect(eventsOf(db, "intervention.expired")).toMatchObject([{ resource_id: RESOURCE, cause_execution_id: executionId }])
+    expect(idsIn(await call("GET", "/interventions?status=expired"))).toEqual([id])
+    expect((await respond(id, answer)).status).toBe(409)
+    expect(eventsOf(db, "intervention.resolved")).toEqual([])
   })
 })
 

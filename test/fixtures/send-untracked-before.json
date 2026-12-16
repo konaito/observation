@@ -1,0 +1,559 @@
+{
+ "batches": [
+  [
+   {
+    "sql": "UPDATE executions SET status = 'failed', error_code = 'lost', finished_at = ?, updated_at = ?\nWHERE status IN ('waiting', 'pending', 'sending') AND due_at <= ? AND status = 'sending' AND lease_until < ? AND attempts >= max_attempts RETURNING id, hook_id",
+    "params": [
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   },
+   {
+    "sql": "UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?\nWHERE status IN ('waiting', 'pending', 'sending') AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?)",
+    "params": [
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   },
+   {
+    "sql": "SELECT hook_id FROM executions WHERE started_at > ? LIMIT 301",
+    "params": [
+     1797462000000
+    ]
+   },
+   {
+    "sql": "SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour\nFROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.enabled = 1",
+    "params": []
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,\n  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9\nWHERE id = ?10 AND status = 'sending' AND attempts = ?11 AND lease_until = ?12",
+    "params": [
+     "sent",
+     202,
+     "{\"run\":{\"id\":\"r1\",\"state\":\"queued\"}}",
+     null,
+     null,
+     null,
+     1,
+     1797465600000,
+     1797465600000,
+     "accepted:1",
+     1,
+     1797465630000
+    ]
+   },
+   {
+    "sql": "UPDATE hooks SET\n  consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,\n  paused_until = coalesce(?3, paused_until),\n  enabled = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 0 ELSE enabled END,\n  stopped_reason = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,\n  stopped_at = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END\nWHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)\n  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)",
+    "params": [
+     "sent",
+     0,
+     null,
+     1797465600000,
+     "accepted",
+     "accepted:1",
+     null,
+     1
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,\n  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9\nWHERE id = ?10 AND status = 'sending' AND attempts = ?11 AND lease_until = ?12",
+    "params": [
+     "sent",
+     409,
+     "{\"error\":\"動いている\"}",
+     null,
+     null,
+     null,
+     1,
+     1797465600000,
+     1797465600000,
+     "conflict:1",
+     1,
+     1797465630000
+    ]
+   },
+   {
+    "sql": "UPDATE hooks SET\n  consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,\n  paused_until = coalesce(?3, paused_until),\n  enabled = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 0 ELSE enabled END,\n  stopped_reason = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,\n  stopped_at = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END\nWHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)\n  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)",
+    "params": [
+     "sent",
+     0,
+     null,
+     1797465600000,
+     "conflict",
+     "conflict:1",
+     null,
+     1
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,\n  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9\nWHERE id = ?10 AND status = 'sending' AND attempts = ?11 AND lease_until = ?12",
+    "params": [
+     "failed",
+     400,
+     "no",
+     "rejected",
+     null,
+     null,
+     1,
+     1797465600000,
+     1797465600000,
+     "rejected:1",
+     1,
+     1797465630000
+    ]
+   },
+   {
+    "sql": "UPDATE hooks SET\n  consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,\n  paused_until = coalesce(?3, paused_until),\n  enabled = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 0 ELSE enabled END,\n  stopped_reason = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,\n  stopped_at = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END\nWHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)\n  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)",
+    "params": [
+     "failed",
+     1,
+     null,
+     1797465600000,
+     "rejected",
+     "rejected:1",
+     "rejected",
+     1
+    ]
+   },
+   {
+    "sql": "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload)\nSELECT 'hook', 'hook.stopped', h.id || ':' || h.stopped_at, 'hook:' || h.id, NULL, h.stopped_at, h.stopped_at, NULL,\n  json_object('hookId', h.id, 'name', json_extract(v.definition, '$.name'), 'version', h.version, 'reason', h.stopped_reason,\n    'consecutiveFailures', h.consecutive_failures, 'executionId', ?1, 'errorCode', ?2),\n  NULL\nFROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version\nWHERE h.id = ?3 AND h.enabled = 0 AND h.stopped_at = ?4 AND h.stopped_reason IS NOT NULL\nON CONFLICT(source, dedup_key) DO NOTHING",
+    "params": [
+     "rejected:1",
+     "rejected",
+     "rejected",
+     1797465600000
+    ]
+   },
+   {
+    "sql": "UPDATE executions SET status = 'cancelled', error_code = ?1, finished_at = ?2, updated_at = ?2\nWHERE status IN ('waiting', 'pending', 'sending') AND hook_id = ?3 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?3) = 0",
+    "params": [
+     "hook_stopped",
+     1797465600000,
+     "rejected"
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,\n  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9\nWHERE id = ?10 AND status = 'sending' AND attempts = ?11 AND lease_until = ?12",
+    "params": [
+     "pending",
+     503,
+     null,
+     "transient",
+     null,
+     1797465660000,
+     1,
+     null,
+     1797465600000,
+     "broken:1",
+     1,
+     1797465630000
+    ]
+   },
+   {
+    "sql": "UPDATE hooks SET\n  consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,\n  paused_until = coalesce(?3, paused_until),\n  enabled = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 0 ELSE enabled END,\n  stopped_reason = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,\n  stopped_at = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END\nWHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)\n  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)",
+    "params": [
+     "pending",
+     0,
+     null,
+     1797465600000,
+     "broken",
+     "broken:1",
+     "transient",
+     1
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,\n  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9\nWHERE id = ?10 AND status = 'sending' AND attempts = ?11 AND lease_until = ?12",
+    "params": [
+     "pending",
+     429,
+     null,
+     "limited",
+     null,
+     1797466200000,
+     0,
+     null,
+     1797465600000,
+     "limited:1",
+     1,
+     1797465630000
+    ]
+   },
+   {
+    "sql": "UPDATE hooks SET\n  consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,\n  paused_until = coalesce(?3, paused_until),\n  enabled = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 0 ELSE enabled END,\n  stopped_reason = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,\n  stopped_at = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END\nWHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)\n  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)",
+    "params": [
+     "pending",
+     0,
+     1797466200000,
+     1797465600000,
+     "limited",
+     "limited:1",
+     "limited",
+     0
+    ]
+   },
+   {
+    "sql": "UPDATE executions SET due_at = ?1, updated_at = ?2\nWHERE status IN ('waiting', 'pending', 'sending') AND hook_id = ?3 AND status = 'pending' AND due_at < ?1\n  AND EXISTS (SELECT 1 FROM executions WHERE id = ?4 AND status = 'pending' AND error_code = 'limited' AND attempts = ?5 AND updated_at = ?2 AND lease_until IS NULL)",
+    "params": [
+     1797466200000,
+     1797465600000,
+     "limited",
+     "limited:1",
+     0
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ],
+  [
+   {
+    "sql": "UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?\nWHERE id = (\n  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id\n  WHERE e.status IN ('waiting', 'pending', 'sending') AND e.due_at <= ? AND e.expires_at > ?\n    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))\n    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?\n    AND NOT EXISTS (SELECT 1 FROM executions b\n      WHERE b.status IN ('waiting', 'pending', 'sending') AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)\n    \n  ORDER BY e.due_at, e.event_id LIMIT 1)",
+    "params": [
+     1797465630000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000,
+     1797465600000
+    ]
+   }
+  ]
+ ],
+ "sent": [
+  {
+   "url": "https://notify.example.com/accepted",
+   "method": "POST",
+   "headers": {
+    "authorization": "Bearer t-0123",
+    "content-type": "application/json",
+    "idempotency-key": "accepted:1",
+    "user-agent": "observation",
+    "x-observation-execution": "accepted:1"
+   },
+   "body": "{\"text\":\"題\"}",
+   "redirect": "manual"
+  },
+  {
+   "url": "https://notify.example.com/conflict",
+   "method": "POST",
+   "headers": {
+    "authorization": "Bearer t-0123",
+    "content-type": "application/json",
+    "idempotency-key": "conflict:1",
+    "user-agent": "observation",
+    "x-observation-execution": "conflict:1"
+   },
+   "body": "{\"text\":\"題\"}",
+   "redirect": "manual"
+  },
+  {
+   "url": "https://notify.example.com/rejected",
+   "method": "POST",
+   "headers": {
+    "authorization": "Bearer t-0123",
+    "content-type": "application/json",
+    "idempotency-key": "rejected:1",
+    "user-agent": "observation",
+    "x-observation-execution": "rejected:1"
+   },
+   "body": "{\"text\":\"題\"}",
+   "redirect": "manual"
+  },
+  {
+   "url": "https://notify.example.com/broken",
+   "method": "POST",
+   "headers": {
+    "authorization": "Bearer t-0123",
+    "content-type": "application/json",
+    "idempotency-key": "broken:1",
+    "user-agent": "observation",
+    "x-observation-execution": "broken:1"
+   },
+   "body": "{\"text\":\"題\"}",
+   "redirect": "manual"
+  },
+  {
+   "url": "https://notify.example.com/limited",
+   "method": "POST",
+   "headers": {
+    "authorization": "Bearer t-0123",
+    "content-type": "application/json",
+    "idempotency-key": "limited:1",
+    "user-agent": "observation",
+    "x-observation-execution": "limited:1"
+   },
+   "body": "{\"text\":\"題\"}",
+   "redirect": "manual"
+  }
+ ],
+ "rows": [
+  {
+   "id": "accepted:1",
+   "hook_id": "accepted",
+   "hook_version": 1,
+   "event_id": 0,
+   "depth": 0,
+   "status": "sent",
+   "attempts": 1,
+   "max_attempts": 3,
+   "due_at": 1797465599990,
+   "expires_at": 1797469200000,
+   "lease_until": null,
+   "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/accepted\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[409]}",
+   "response_status": 202,
+   "response_excerpt": "{\"run\":{\"id\":\"r1\",\"state\":\"queued\"}}",
+   "error_code": null,
+   "error": null,
+   "created_at": 0,
+   "updated_at": 1797465600000,
+   "started_at": 1797465600000,
+   "finished_at": 1797465600000,
+   "approval": null,
+   "check_at": null,
+   "run_id": null,
+   "run_state": null,
+   "run_finished_at": null,
+   "result": null
+  },
+  {
+   "id": "broken:1",
+   "hook_id": "broken",
+   "hook_version": 1,
+   "event_id": 3,
+   "depth": 0,
+   "status": "pending",
+   "attempts": 1,
+   "max_attempts": 3,
+   "due_at": 1797465660000,
+   "expires_at": 1797469200000,
+   "lease_until": null,
+   "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/broken\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[409]}",
+   "response_status": 503,
+   "response_excerpt": null,
+   "error_code": "transient",
+   "error": null,
+   "created_at": 0,
+   "updated_at": 1797465600000,
+   "started_at": 1797465600000,
+   "finished_at": null,
+   "approval": null,
+   "check_at": null,
+   "run_id": null,
+   "run_state": null,
+   "run_finished_at": null,
+   "result": null
+  },
+  {
+   "id": "conflict:1",
+   "hook_id": "conflict",
+   "hook_version": 1,
+   "event_id": 1,
+   "depth": 0,
+   "status": "sent",
+   "attempts": 1,
+   "max_attempts": 3,
+   "due_at": 1797465599991,
+   "expires_at": 1797469200000,
+   "lease_until": null,
+   "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/conflict\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[409]}",
+   "response_status": 409,
+   "response_excerpt": "{\"error\":\"動いている\"}",
+   "error_code": null,
+   "error": null,
+   "created_at": 0,
+   "updated_at": 1797465600000,
+   "started_at": 1797465600000,
+   "finished_at": 1797465600000,
+   "approval": null,
+   "check_at": null,
+   "run_id": null,
+   "run_state": null,
+   "run_finished_at": null,
+   "result": null
+  },
+  {
+   "id": "limited:1",
+   "hook_id": "limited",
+   "hook_version": 1,
+   "event_id": 4,
+   "depth": 0,
+   "status": "pending",
+   "attempts": 0,
+   "max_attempts": 3,
+   "due_at": 1797466200000,
+   "expires_at": 1797469200000,
+   "lease_until": null,
+   "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/limited\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[409]}",
+   "response_status": 429,
+   "response_excerpt": null,
+   "error_code": "limited",
+   "error": null,
+   "created_at": 0,
+   "updated_at": 1797465600000,
+   "started_at": 1797465600000,
+   "finished_at": null,
+   "approval": null,
+   "check_at": null,
+   "run_id": null,
+   "run_state": null,
+   "run_finished_at": null,
+   "result": null
+  },
+  {
+   "id": "rejected:1",
+   "hook_id": "rejected",
+   "hook_version": 1,
+   "event_id": 2,
+   "depth": 0,
+   "status": "failed",
+   "attempts": 1,
+   "max_attempts": 3,
+   "due_at": 1797465599992,
+   "expires_at": 1797469200000,
+   "lease_until": null,
+   "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/rejected\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[409]}",
+   "response_status": 400,
+   "response_excerpt": "no",
+   "error_code": "rejected",
+   "error": null,
+   "created_at": 0,
+   "updated_at": 1797465600000,
+   "started_at": 1797465600000,
+   "finished_at": 1797465600000,
+   "approval": null,
+   "check_at": null,
+   "run_id": null,
+   "run_state": null,
+   "run_finished_at": null,
+   "result": null
+  }
+ ]
+}
