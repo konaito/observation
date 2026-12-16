@@ -159,10 +159,10 @@ D1の表を採る。判定の1回の`batch`で、Hook、Event、読み進めた�
 
 | path | 中身 |
 | --- | --- |
-| `event.id`、`type`、`source`、`deduplicationKey`、`resourceId`、`actor`、`occurredAt`、`receivedAt` | `observation_events`の列 |
+| `event.id`、`type`、`source`、`deduplicationKey`、`resourceId`、`actor`、`occurredAt`、`receivedAt` | `observation_events`の列。時刻はISO 8601の文字列（UTC、`2026-12-16T00:00:00.000Z`の形）で読む |
 | `event.before`、`event.after` | 同じ |
 | `event.payload` | 受けた本文。表のpayloadがnullなら、Sourceの読み取りの関数で読む（13.2） |
-| `resource.id`、`type`、`externalId`、`title`、`url`、`state`、`data`、`createdAt`、`updatedAt` | `resources`のいまの行 |
+| `resource.id`、`type`、`externalId`、`title`、`url`、`state`、`data`、`createdAt`、`updatedAt` | `resources`のいまの行。時刻は`event.occurredAt`と同じ形で読む |
 | `resource.detail` | Sourceが持つ、ほかの値。GitHubは`item_meta`の`labels`と`assignees` |
 
 ラベルの名前、ラベルを付けた人、届いたままのrepoの名前は、Coreの表に無い。GitHubのpayloadにだけある。`after`に足すと、写す台本が作る行と合わなくなり、`core-compare.sh`が落ちる。そのため、条件が`event.payload`を使うときだけ、既存の`events.payload`をdedup_keyで引く。typeとほかの条件を先に見て、残ったEventの分だけを引く。
@@ -379,6 +379,7 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - `headers`に差し込む値に改行か制御文字があれば断る。`host`、`content-length`、`cookie`は書けない
 - `headers`に差し込む値に`{{`があれば、送らずに`failed`（`template`）にする。秘密の値は送る直前に`{{secret.<名前>}}`の文字を置き換えるので、issueの題などに`{{secret.token}}`と書かれると、その値が秘密の値に変わり、Hookの書き手が選んでいないheaderで届くためである
 - 値が無い差し込みが1つでもあれば、送らずに`failed`（`template`）にする。欠けた要求を送らないためである
+- pathがあって値がnullのときは、「値が無い」と分ける。`body`の文字列の全体が1つの差し込みならnullのまま入れ、一部なら空の文字列にする。`path`と`headers`に差し込むときは`failed`（`template`）にする。GitHubは本文が空のissueの`body`をnullで送るので、失敗に数えると、空の本文が3件続いただけでHookが止まるためである
 - 組み立てた要求は64KBまでにする
 
 テンプレートのライブラリ（mustache 4.2.0、MIT、2024-10-22）は、結果が文字列だけで、数の型を保てないので使わない。
@@ -476,7 +477,7 @@ Hookが自動で止まったら（`consecutive_failures`、`hourly_limit`）、�
 }
 ```
 
-`maxPerHour`を50にするのは、有効なHookが一度に全部止まっても、知らせのHookが1時間の上限で止まらないようにするためである。`executionId`と`errorCode`は`hourly_limit`でnullになるので、例では使わない。
+`maxPerHour`を50にするのは、有効なHookが一度に全部止まっても、知らせのHookが1時間の上限で止まらないようにするためである。`executionId`と`errorCode`は`hourly_limit`でnullになり、文に差し込むと空の文字列になるので、例では使わない。
 
 ## 8. ループと費用
 
@@ -581,7 +582,7 @@ tickの中の順番は3章の図のとおりである。1つの段が失敗し�
 
 - `trigger.schedule`を持つHookは、次に動く時刻を`hooks.next_run_at`に持つ。時刻が来たら、`schedule.triggered`のEventを書き、`next_run_at`を次の時刻に進める。2つは同じ`batch`で流す
 - Eventは、時刻のHookがある分だけ書く。毎分のEventは作らない
-- sourceは`schedule`、dedup_keyは`<hook_id>:<予定の時刻>`、occurred_atは予定の時刻、payloadは`{"hookId": ..., "scheduledAt": ...}`にする。当たるのは`hookId`のHookだけである
+- sourceは`schedule`、dedup_keyは`<hook_id>:<予定の時刻>`、occurred_atは予定の時刻、payloadは`{"hookId": ..., "scheduledAt": ...}`にする。`scheduledAt`はISO 8601の文字列にする。当たるのは`hookId`のHookだけである
 - tickが抜けて予定を2回以上過ぎたときは、最も古い予定のEventを1つだけ書き、次は今より後の時刻にする。過ぎた回数だけまとめて動かさない
 - 間隔は5分以上にする。登録のときに、次の10回の間隔を調べて断る
 - `timezone`は必ず書く。省くと、UTCだと気づかずに9時間ずれるためである
