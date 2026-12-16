@@ -3,7 +3,7 @@ import { Hono } from "hono"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { readFileSync } from "node:fs"
 import now from "../middleware/01.access"
-import { authorizeAgent, isApiClient, type Caller } from "../src/server/access"
+import { authorizeAgent, isApiClient, sourceWebhookId, type Caller } from "../src/server/access"
 import before from "./fixtures/access-before"
 
 describe("isApiClient", () => {
@@ -33,6 +33,9 @@ const ROUTES: [method: string, path: string][] = [
   ["GET", "/api/items"],
   ["GET", "/api/links"],
   ["POST", "/webhook/github"],
+  ["POST", "/webhook/:source"],
+  ["GET", "/webhook/:source"],
+  ["GET", "/api/sources"],
   ["GET", "/api/hooks"],
   ["POST", "/api/hooks"],
   ["GET", "/api/hooks/:id"],
@@ -146,6 +149,7 @@ describe("10.2 の表", () => {
     [["/api/events"], (who, m) => who === "person" || (who === "event" && m === "POST") || ((who === "api" || who === "hook") && isRead(m))],
     [READ_PATHS, (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
     [INTERVENTION_PATHS, (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
+    [["/api/sources"], (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
   ]
   for (const [paths, passes] of rows)
     test(`${paths.join("、")} の全部の組み合わせ`, async () => {
@@ -166,7 +170,7 @@ describe("10.2 の表", () => {
   })
 
   test("一覧に無い /api/ の path は、どのトークンも断り、人は通す", async () => {
-    for (const path of ["/api/interventionsx", "/api/sources", "/api/resourcesx", "/api/relations/1", "/api/aix", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/eventsx"])
+    for (const path of ["/api/interventionsx", "/api/sourcesx", "/api/sources/slack", "/api/resourcesx", "/api/relations/1", "/api/aix", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/eventsx"])
       for (const method of METHODS) {
         for (const who of ["api", "hook", "event", "unlisted"] as Who[]) expect({ who, method, path, ...seen(await as(who, method, path, JSON_BODY)) }).toMatchObject({ who, method, path, status: 403, passed: false })
         expect((await as("person", method, path, JSON_BODY)).passed).toBe(true)
@@ -456,5 +460,35 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
       ["/api/hooks", "/api/hooks"],
     ])
       expect(authorizeAgent(request(pathname, path), { email: "a@example.com" }, {})).toEqual({ ok: false, reason: "forbidden: an MCP token is limited to /mcp" })
+  })
+})
+
+describe("Source の Webhook の受け口", () => {
+  const SOURCES = JSON.stringify([
+    { id: "slack", kind: "slack", credential: "default", workspace: "example", channels: ["C0123456789"], includeBots: false, retentionDays: 90, expose: [] },
+    { id: "slack-ops", kind: "slack", credential: "default", workspace: "example", channels: ["C0123456789"], includeBots: false, retentionDays: 90, expose: [] },
+    { id: "gmail", kind: "gmail", credential: "default", labels: ["INBOX"], everyMinutes: 5, retentionDays: 90, expose: [] },
+  ])
+  const send = (method: string, path: string, vars: Record<string, string> = { ...env, SOURCES }) => ask(now, method, path, JSON_BODY, vars)
+
+  test("sources にある Webhook の種類の実体への POST だけを、トークン無しで通す", async () => {
+    for (const path of ["/webhook/slack", "/webhook/slack-ops", "/webhook/slack?x=1"]) expect({ path, ...seen(await send("POST", path)) }).toMatchObject({ path, status: 200, passed: true, route: "POST /webhook/:source" })
+    for (const method of METHODS.filter((m) => m !== "POST")) expect({ method, ...seen(await send(method, "/webhook/slack")) }).toMatchObject({ method, status: 403, passed: false })
+  })
+
+  test("Polling の種類、sources に無い id、書き方を変えた path は、Access の確かめを通る", async () => {
+    const paths = ["/webhook/gmail", "/webhook/nothing", "/webhook/sl%61ck", "/webhook/%73lack", "/webhook/SLACK", "/webhook/slack/", "/webhook//slack", "//webhook/slack", "/webhook/slack/x", "/webhooks/slack", "/webhook/slack%00", "/webhook/slack;"]
+    for (const path of paths) expect({ path, ...seen(await send("POST", path)) }).toMatchObject({ path, status: 403, passed: false })
+  })
+
+  test("sources を書かない導入先では、どの /webhook/<id> も前と同じく Access の確かめを通る", async () => {
+    for (const vars of [env, { ...env, SOURCES: "" }, { ...env, SOURCES: "[]" }])
+      for (const path of ["/webhook/slack", "/webhook/gmail"]) expect({ path, ...seen(await send("POST", path, vars)) }).toMatchObject({ path, status: 403, passed: false })
+  })
+
+  test("sourceWebhookId は、POST と、届いたままの path の id の形だけを見る", () => {
+    expect(sourceWebhookId("POST", "/webhook/slack-ops")).toBe("slack-ops")
+    for (const [method, path] of [["GET", "/webhook/slack"], ["post", "/webhook/slack"], ["POST", "/webhook/s"], ["POST", "/webhook/1slack"], ["POST", `/webhook/${"a".repeat(33)}`], ["POST", "/webhook/sl%61ck"], ["POST", "/webhook/slack/"]])
+      expect({ method, path, id: sourceWebhookId(method, path) }).toEqual({ method, path, id: null })
   })
 })

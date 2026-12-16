@@ -2,8 +2,6 @@
 
 Records when income deals in freee Accounting are registered as unpaid, settled, or deleted, and when money arrives in your accounts. It never writes to freee.
 
-> This does not work yet. This version only checks the settings and reads nothing.
-
 日本語: [freee.ja.md](freee.ja.md)
 
 ## What it reads and keeps

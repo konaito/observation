@@ -3,9 +3,10 @@
 // /mcp は別の Access のアプリの aud だけを受け、呼び手を agent にする。ほかの path は、いままでの aud だけを受ける（docs/design/phase-5-ai.md の9.2）
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose"
 import { defineMiddleware } from "void"
-import { authorizeAgent, authorizePerson, authorizeToken, isMcpRequest, type AccessLists, type Verdict } from "../src/server/access"
+import { authorizeAgent, authorizePerson, authorizeToken, isMcpRequest, sourceWebhookId, type AccessLists, type Verdict } from "../src/server/access"
+import { webhookAdapter, type SourceEnv } from "../src/sources/registry"
 
-type AccessEnv = AccessLists & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; CF_ACCESS_MCP_AUD?: string; ACCESS_MCP_PROPOSERS?: string; DEV_NO_AUTH?: string }
+type AccessEnv = AccessLists & SourceEnv & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; CF_ACCESS_MCP_AUD?: string; ACCESS_MCP_PROPOSERS?: string; DEV_NO_AUTH?: string }
 
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined
 let jwksTeam = ""
@@ -22,6 +23,9 @@ export default defineMiddleware(async (c, next) => {
   const url = new URL(c.req.url)
   // GitHub の webhook だけは Access の外（bypass のアプリ）。認証は routes/webhook/github.ts が X-Hub-Signature-256 で行う
   if (url.pathname === "/webhook/github" && c.req.method === "POST") return next()
+  // sources の Webhook の受け口も Access の外。認証は Adapter の accept が署名で行う
+  const hooked = sourceWebhookId(c.req.method, url.pathname)
+  if (hooked !== null && webhookAdapter(env, hooked) !== null) return next()
   const request = {
     method: c.req.method,
     pathname: url.pathname,

@@ -55,7 +55,8 @@ function failure(status: number, reason: string | null, retryAfter: string | nul
   if (status === 403 && reason !== null && QUOTA_LIMITED.includes(reason)) return new PollError("limited", text, until(GCAL_QUOTA_LIMITED_MS))
   if (status === 429 || (status === 403 && reason !== null && RATE_LIMITED.includes(reason))) return new PollError("limited", text, until(GCAL_LIMITED_MS))
   if (status === 403 && reason !== null && SCOPE_MISSING.includes(reason)) return new PollError("auth", `${text}。calendar.readonly を含めて認可し直す`)
-  if (status === 404) return new PollError("config", `${text} のカレンダーが無いか、読む権限が無い`)
+  // 共有を Google の画面で直すと、設定も secret も変わらないので、止めると指紋が変わらず戻らない
+  if (status === 404) return new Error(`${text} のカレンダーが無いか、読む権限が無い`)
   return new Error(text)
 }
 
