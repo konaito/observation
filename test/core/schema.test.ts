@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
+import { ACTIVE } from "../../src/core/hooks/types"
 import { migratedDatabase, migratedExecutor, migrationStatements, migrationTags, MIGRATIONS_DIR } from "../helpers/sqlite"
 
 const CORE_MIGRATION = "20261216085726_messy_jubilee"
+const HOOKS_MIGRATION = "20261216161854_military_gamora"
 const OLD_TABLES = ["events", "foreign_installations", "item_meta", "items", "links", "yonabe_requests"]
+const CORE_TABLES = ["observation_events", "resource_relations", "resources"]
+const HOOK_TABLES = ["executions", "hook_versions", "hooks", "jobs"]
 
 const columns = (db: ReturnType<typeof migratedDatabase>, table: string) =>
   (db.query(`PRAGMA table_info(${table})`).all() as { name: string; type: string; notnull: number; pk: number }[]).map((c) => `${c.name} ${c.type}${c.notnull ? " NOT NULL" : ""}${c.pk ? ` pk${c.pk}` : ""}`)
@@ -66,6 +71,8 @@ describe("Core の表", () => {
       "before TEXT",
       "after TEXT",
       "payload TEXT",
+      "cause_execution_id TEXT",
+      "depth INTEGER",
     ])
     expect(indexColumns(db, "observation_events_dedup_idx")).toEqual(["source", "dedup_key"])
     expect(indexColumns(db, "observation_events_resource_idx")).toEqual(["resource_id", "occurred_at"])
@@ -76,6 +83,147 @@ describe("Core の表", () => {
   test("resource_relations は (from_id, origin, to_id, type) が主キーで、to_id に索引がある", () => {
     expect(columns(db, "resource_relations")).toEqual(["from_id TEXT NOT NULL pk1", "origin TEXT NOT NULL pk2", "to_id TEXT NOT NULL pk3", "type TEXT NOT NULL pk4"])
     expect(indexColumns(db, "resource_relations_to_idx")).toEqual(["to_id"])
+  })
+})
+
+const tableNames = (db: Database) =>
+  (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((t) => t.name)
+
+const indexSql = (db: Database, index: string) => (db.query("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?").get(index) as { sql: string }).sql
+
+const defaults = (db: Database, table: string) =>
+  Object.fromEntries((db.query(`PRAGMA table_info(${table})`).all() as { name: string; dflt_value: string | null }[]).filter((c) => c.dflt_value !== null).map((c) => [c.name, c.dflt_value]))
+
+function databaseBefore(tag: string): Database {
+  const db = new Database(":memory:")
+  const tags = migrationTags()
+  for (const t of tags.slice(0, tags.indexOf(tag))) for (const sql of migrationStatements(t)) db.exec(sql)
+  return db
+}
+
+// 列の型だけから2行ずつ作る。表の中身を知らなくても、どの表のどの列も null でない値で埋まる
+function fillEveryTable(db: Database): void {
+  for (const table of tableNames(db)) {
+    const cols = db.query(`PRAGMA table_info(${table})`).all() as { name: string; type: string }[]
+    for (const i of [1, 2]) {
+      const values = cols.map((c) => (c.type === "INTEGER" ? i * 1_000 + cols.indexOf(c) : `${table}.${c.name}.${i}`))
+      db.prepare(`INSERT INTO ${table} (${cols.map((c) => c.name).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...values)
+    }
+  }
+}
+
+const rowsOf = (db: Database, table: string) => db.query(`SELECT * FROM ${table} ORDER BY rowid`).all() as Record<string, unknown>[]
+
+describe("Hook のマイグレーション", () => {
+  test("journal の最後にあり、CREATE TABLE と CREATE INDEX と、null を許す ADD COLUMN だけ", () => {
+    expect(migrationTags().at(-1)).toBe(HOOKS_MIGRATION)
+    const statements = migrationStatements(HOOKS_MIGRATION)
+    const kinds = statements.map((s) => s.match(/^(CREATE TABLE|CREATE INDEX|ALTER TABLE)/)?.[1] ?? s)
+    expect(kinds.filter((k) => k === "CREATE TABLE").length).toBe(4)
+    expect(kinds.filter((k) => k === "CREATE INDEX").length).toBe(4)
+    expect(statements.filter((s) => s.startsWith("ALTER TABLE"))).toEqual([
+      "ALTER TABLE `observation_events` ADD `cause_execution_id` text;",
+      "ALTER TABLE `observation_events` ADD `depth` integer;",
+    ])
+    expect(kinds.length).toBe(10)
+  })
+
+  test("前の版の D1 に当てても、既存の表の行は変わらず、足した2列は null", () => {
+    const db = databaseBefore(HOOKS_MIGRATION)
+    fillEveryTable(db)
+    const before = Object.fromEntries(tableNames(db).map((t) => [t, rowsOf(db, t)]))
+    expect(Object.keys(before).sort()).toEqual([...OLD_TABLES, ...CORE_TABLES].sort())
+
+    for (const sql of migrationStatements(HOOKS_MIGRATION)) db.exec(sql)
+
+    expect(tableNames(db)).toEqual([...OLD_TABLES, ...CORE_TABLES, ...HOOK_TABLES].sort())
+    for (const [table, rows] of Object.entries(before)) {
+      const after = rowsOf(db, table)
+      if (table !== "observation_events") {
+        expect(after).toEqual(rows)
+        continue
+      }
+      expect(after.map(({ cause_execution_id, depth, ...rest }) => rest)).toEqual(rows)
+      expect(after.map((r) => [r.cause_execution_id, r.depth])).toEqual(rows.map(() => [null, null]))
+    }
+  })
+})
+
+describe("Hook の表", () => {
+  const db = migratedDatabase()
+
+  test("hooks", () => {
+    expect(columns(db, "hooks")).toEqual([
+      "id TEXT NOT NULL pk1",
+      "version INTEGER NOT NULL",
+      "enabled INTEGER NOT NULL",
+      "after_event_id INTEGER NOT NULL",
+      "active_since INTEGER NOT NULL",
+      "next_run_at INTEGER",
+      "consecutive_failures INTEGER NOT NULL",
+      "paused_until INTEGER",
+      "stopped_reason TEXT",
+      "stopped_at INTEGER",
+      "created_at INTEGER NOT NULL",
+      "updated_at INTEGER NOT NULL",
+    ])
+    expect(defaults(db, "hooks")).toEqual({ consecutive_failures: "0" })
+  })
+
+  test("hook_versions は (hook_id, version) が主キー", () => {
+    expect(columns(db, "hook_versions")).toEqual(["hook_id TEXT NOT NULL pk1", "version INTEGER NOT NULL pk2", "definition TEXT NOT NULL", "created_at INTEGER NOT NULL", "created_by TEXT"])
+  })
+
+  test("executions と4つの索引。動いている行の2つは部分索引で、WHERE は ACTIVE と同じ文字列", () => {
+    expect(columns(db, "executions")).toEqual([
+      "id TEXT NOT NULL pk1",
+      "hook_id TEXT NOT NULL",
+      "hook_version INTEGER NOT NULL",
+      "event_id INTEGER NOT NULL",
+      "depth INTEGER NOT NULL",
+      "status TEXT NOT NULL",
+      "attempts INTEGER NOT NULL",
+      "max_attempts INTEGER NOT NULL",
+      "due_at INTEGER NOT NULL",
+      "expires_at INTEGER NOT NULL",
+      "lease_until INTEGER",
+      "request TEXT",
+      "response_status INTEGER",
+      "response_excerpt TEXT",
+      "error_code TEXT",
+      "error TEXT",
+      "created_at INTEGER NOT NULL",
+      "updated_at INTEGER NOT NULL",
+      "started_at INTEGER",
+      "finished_at INTEGER",
+    ])
+    expect(defaults(db, "executions")).toEqual({})
+    expect(indexColumns(db, "executions_active_idx")).toEqual(["due_at"])
+    expect(indexColumns(db, "executions_hook_active_idx")).toEqual(["hook_id", "due_at"])
+    expect(indexColumns(db, "executions_started_idx")).toEqual(["started_at", "hook_id"])
+    expect(indexColumns(db, "executions_hook_idx")).toEqual(["hook_id", "created_at"])
+    expect(indexSql(db, "executions_active_idx").endsWith(` WHERE ${ACTIVE}`)).toBe(true)
+    expect(indexSql(db, "executions_hook_active_idx").endsWith(` WHERE ${ACTIVE}`)).toBe(true)
+    expect(indexSql(db, "executions_started_idx")).not.toContain("WHERE")
+    expect(indexSql(db, "executions_hook_idx")).not.toContain("WHERE")
+  })
+
+  test("ACTIVE で書いた送る行の読み取りは、executions_active_idx を使い、表を全部は読まない", () => {
+    const plan = (db.query(`EXPLAIN QUERY PLAN SELECT id FROM executions WHERE ${ACTIVE} AND due_at <= ? ORDER BY due_at LIMIT 1`).all(1) as { detail: string }[]).map((r) => r.detail)
+    expect(plan).toEqual(["SEARCH executions USING INDEX executions_active_idx (due_at<?)"])
+  })
+
+  test("jobs は name が主キー", () => {
+    expect(columns(db, "jobs")).toEqual([
+      "name TEXT NOT NULL pk1",
+      "position TEXT",
+      "next_at INTEGER",
+      "lease_until INTEGER",
+      "failures INTEGER NOT NULL",
+      "last_error TEXT",
+      "updated_at INTEGER NOT NULL",
+    ])
+    expect(defaults(db, "jobs")).toEqual({ failures: "0" })
   })
 })
 

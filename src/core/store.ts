@@ -1,5 +1,5 @@
 import { resourceId } from "./ids"
-import type { EventDraft, Executor, Json, Observation, ResourceDraft, SourceAdapter, Statement } from "./types"
+import type { AdapterIdentity, EventDraft, Executor, Json, Observation, ResourceDraft, SourceAdapter, Statement } from "./types"
 
 export type RecordResult = {
   events: { dedupKey: string; id: number | null }[]
@@ -113,7 +113,7 @@ function replaceRelations(source: string, draft: ResourceDraft): Statement[] {
   })
 }
 
-export function planRecord<Env, Accepted>(adapter: SourceAdapter<Env, Accepted>, observation: Observation, receivedAt: number): Statement[] {
+export function planRecord(adapter: AdapterIdentity, observation: Observation, receivedAt: number): Statement[] {
   const kept = adapter.statesKeptOnTie ?? []
   return [
     ...observation.events.map((e) => insertEvent(adapter.id, e, receivedAt)),
@@ -230,4 +230,9 @@ export function assertD1Limits(statement: Statement): void {
   if (statement.params.length > D1_MAX_PARAMS) throw new RangeError(`statement has ${statement.params.length} bound parameters; D1 allows ${D1_MAX_PARAMS}`)
   const bytes = new TextEncoder().encode(statement.sql).length
   if (bytes > D1_MAX_SQL_BYTES) throw new RangeError(`statement is ${bytes} bytes; D1 allows ${D1_MAX_SQL_BYTES}`)
+}
+
+// causedBy の実行が有るかを、route が ingest の前に見る。accept は DB に触らない決まりなので、ここに置く
+export async function executionExists(exec: Executor, id: string): Promise<boolean> {
+  throw new Error("まだ無い: #34")
 }
