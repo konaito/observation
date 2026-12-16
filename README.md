@@ -1,6 +1,6 @@
 # observation
 
-observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). The plan is to observe any external system, not only GitHub, and to start work when its state changes. Today it observes GitHub only, and this README describes only what works today. The requirements for observing other systems are in [docs/requirements.md](docs/requirements.md). They describe planned work, not features you can use now.
+observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). It is being extended to observe any external system, not only GitHub, and to start work when its state changes. This README describes only what works today. The pages show GitHub issues and pull requests only. The requirements for what comes next are in [docs/requirements.md](docs/requirements.md), and they include features you cannot use yet.
 
 See the issues and pull requests of all your repositories, across your GitHub accounts, in one place. A GitHub App you create sends their webhooks to a Worker in your own Cloudflare account, and the Worker keeps them in a D1 database.
 
@@ -21,6 +21,7 @@ observation is an unofficial tool. It is not affiliated with, endorsed by, or su
 - Returns the same data as JSON from [`/api/items`](#apiitems), filtered by repository, state, label or assignee
 - Answers which pull requests mention an issue, and which issues a pull request mentions, from [`/api/links`](#apilinks)
 - Optionally, asks [Yonabe](https://github.com/konaito/yonabe) for a pull request when you put the label `yonabe` on an issue. [Setup](#asking-yonabe-for-a-pull-request)
+- Optionally, sends an HTTP request to a place you choose when an event arrives, when the content of a URL changes, or at a set time. [Hooks](#hooks)
 
 It only reads from GitHub. The App gets no write permission.
 
@@ -359,6 +360,247 @@ A run starts only when someone in `senders` adds the label to an open issue. Oth
 
 The result appears on the issue's page: whether Yonabe accepted it, the reason if not, the run and the pull request. When Yonabe cannot be reached or answers with a 5xx error, the Worker tries up to 3 times. It does not retry other errors.
 
+## Hooks
+
+A hook sends an HTTP request to a place you choose when an event you chose arrives. For example, it can post to your chat when an issue gets the label `bug`, or call your own tool when the status of an outside service changes. It can also send at a set time.
+
+- A job that runs every minute does the sending, so a request leaves about a minute after its event arrives
+- Hooks can send only to the hosts in `targets` in `observation.config.json`
+- A new hook is stopped. You test it on past events, then turn it on
+- There is no page for hooks yet. You use the API
+
+### Your first hook
+
+This hook comments on an issue when the issue gets the label `hook-test`. It sends to GitHub's own API. Once it works, point it at something of yours.
+
+First, choose one repository that has the App. Create a label named `hook-test` and an issue to try it on.
+
+1. **Create a GitHub token.** On GitHub, open **Settings** > **Developer settings** > **Personal access tokens** > **Fine-grained tokens** > **Generate new token**. For **Repository access**, choose **Only select repositories** and pick that repository. Under **Permissions**, set the repository permission **Issues** to **Read and write**
+2. **Create a service token that may change hooks.** Create one more Access service token as in [step 2](#2-put-cloudflare-access-in-front), and add it to the **Service Auth** policy of the application for the whole hostname
+3. **Add to your settings.** In `observation.config.json`, add `hookClientIds` inside `access`, and `targets` at the top level:
+
+   ```json
+   "access": {
+     "teamDomain": "https://example.cloudflareaccess.com",
+     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hookClientIds": ["the Client ID of the token from step 2"]
+   },
+   "targets": { "github": { "origin": "https://api.github.com" } }
+   ```
+
+4. **Put the GitHub token in the Worker.** The command asks for a value. Enter `{"github":{"token":"the token from step 1"}}`. The outer `github` is the name you gave in `targets`
+
+   ```sh
+   bunx void secret put HOOK_SECRETS
+   ```
+
+5. [Deploy again](#update)
+6. **Write the hook.** Save this as `hook.json`:
+
+   ```json
+   {
+     "definition": {
+       "name": "Comment when an issue gets hook-test",
+       "trigger": { "event": "github.issue.labeled" },
+       "conditions": [
+         { "path": "event.payload.label.name", "op": "eq", "value": "hook-test" }
+       ],
+       "action": {
+         "type": "http",
+         "target": "github",
+         "method": "POST",
+         "path": "/repos/{{event.payload.repository.owner.login}}/{{event.payload.repository.name}}/issues/{{event.payload.issue.number}}/comments",
+         "headers": {
+           "authorization": "Bearer {{secret.token}}",
+           "accept": "application/vnd.github+json"
+         },
+         "body": { "body": "Sent by an observation hook." }
+       }
+     }
+   }
+   ```
+
+7. **Create the hook.** The first five lines only make the later commands shorter
+
+   ```sh
+   export OBSERVATION=https://observation.example.com
+   export HOOK_CLIENT_ID='the Client ID from step 2'
+   export HOOK_CLIENT_SECRET='the Client Secret from step 2'
+   api() { curl -sS "$OBSERVATION/api/$1" -H "CF-Access-Client-Id: $HOOK_CLIENT_ID" \
+     -H "CF-Access-Client-Secret: $HOOK_CLIENT_SECRET" -H 'content-type: application/json' "${@:2}"; echo; }
+
+   api hooks --data @hook.json
+   ```
+
+   The answer is `{"hook":{"id":"h_0123456789ab","version":1,"enabled":false, ...}}`. If something is wrong, `details` lists each place and reason. Keep the `id`:
+
+   ```sh
+   HOOK=h_0123456789ab
+   ```
+
+8. **Test it.** On GitHub, put the label `hook-test` on your issue. Then run this. It sends nothing
+
+   ```sh
+   api "hooks/$HOOK/test" --data '{}'
+   ```
+
+   `results` lists recent events that fit the `trigger` of this hook, newest first. `"matched":true` means the conditions hold. `request` is what would be sent. The secret stays as `{{secret.token}}`. If `results` is empty, either `trigger.event` is misspelled or the event has not arrived
+9. **Turn it on.** It acts only on events that arrive from now on
+
+   ```sh
+   api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":true}'
+   ```
+
+10. **Put the label on again.** Remove `hook-test` from the issue, add it back, and wait a minute or two. When the comment appears, the hook works. This shows what was sent:
+
+    ```sh
+    api "executions?hook=$HOOK"
+    ```
+
+If no comment appears, look at these:
+
+| Look at | Meaning |
+| --- | --- |
+| `tick` in `api hooks` is `null` | The every-minute job has not started yet. Cloudflare's documentation says it can take up to 15 minutes after a deploy. When we tried on 2026-12-17, it took 9 to 11.5 minutes |
+| `tick.lastError` in `api hooks` | Why the last run of the job failed. `null` means it did not |
+| `api "executions?hook=$HOOK"` is empty | No event has arrived since you turned the hook on, or its conditions did not hold. Use `test` |
+| `status` is `failed` | `api executions/<execution id>` has the answer in `responseStatus` and `responseExcerpt` |
+
+When you are done, stop the hook or delete it:
+
+```sh
+api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
+api "hooks/$HOOK" -X DELETE
+```
+
+### Writing a hook
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | A name you choose |
+| `trigger` | required | What starts the hook: `{ "event": "github.issue.labeled" }` or `{ "schedule": { "cron": "0 9 * * 1-5", "timezone": "Asia/Tokyo" } }`. `event` can also be a list of up to 10. A `schedule` must be at least 5 minutes apart |
+| `trigger.delayMinutes` | no wait | With `event`, waits this long before sending, up to 30 days. Conditions on `resource.` are checked after the wait. Use it for things like "tell me if the issue is still open after three days" |
+| `conditions` | required | A list. The hook sends when all of them hold. Use `[]` for none. In `{ "any": [ ... ] }`, one is enough |
+| `action` | required | The request. `type` is always `http`. `target`, `method` and `path` are required. `headers`, `body` and `acceptStatus` are optional. `acceptStatus` lists responses that count as success besides 2xx |
+| `policy.maxPerHour` | `20` | How many requests may start in an hour. At most 300 |
+| `policy.maxAttempts` | `3` | How many times one request is tried |
+
+Events have these names:
+
+| `event` | When |
+| --- | --- |
+| `github.issue.created`, `github.pr.created` | It was opened |
+| `github.issue.labeled`, `github.pr.closed`, `github.pr.synchronize` and so on | The last part is the [action](https://docs.github.com/en/webhooks/webhook-events-and-payloads) of GitHub's `issues` and `pull_request` events |
+| `github.pr.merged` | It was merged. One closed without merging is `github.pr.closed` |
+| `github.issue.comment_created`, `github.pr.comment_created`, `github.pr.review_submitted` and so on | Comments and reviews |
+| `watch.changed` | The content of a URL in [`watches`](#keys-for-hooks) changed |
+| `hook.stopped` | A hook [stopped by itself](#when-a-hook-stops-and-how-to-hear-about-it) |
+| A name you choose | You sent it to [`/api/events`](#sending-events-from-your-own-tools) |
+
+A condition is `{ "path": ..., "op": ..., "value": ... }`.
+
+- `op` is one of `eq`, `in`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists` and `empty`. `"not": true` reverses it, and `"ignoreCase": true` ignores upper and lower case
+- `event.payload` is the body GitHub sent. Take list items by number, as in `event.payload.issue.labels.0.name`
+- `event.after.title` and `event.after.state` are the title and state when the event arrived. `event.actor` is who did it
+- `resource.state`, `resource.title` and `resource.url` are the values at the time of the check. So are the labels and assignees in `resource.detail.labels` and `resource.detail.assignees`
+
+In `path`, `headers` and `body` you can insert the same names, written like `{{event.after.title}}`. `{{hook.id}}`, `{{hook.name}}` and `{{execution.id}}` work too. `{{secret.<name>}}` works only in `headers`.
+
+- If a value does not exist, the request is not sent and counts as failed
+- A value in `path` is escaped to fit between two slashes. Even the `/` in `example/app` becomes `%2F`, so insert the owner and the name separately
+
+### The hooks API
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/hooks` | Lists all hooks. `tick` is the every-minute job, and `polls` are your `watches` |
+| `POST /api/hooks` | Creates one from `{"definition": {...}}`. Add `"enabled": true` to start it at once |
+| `GET /api/hooks/<id>` | One hook, with every version of its definition |
+| `PATCH /api/hooks/<id>` | Changes it. The body is `{"version": 1, "definition": {...}, "enabled": true}`. You can leave out either `definition` or `enabled` |
+| `DELETE /api/hooks/<id>` | Deletes it. Waiting requests are cancelled, and the records of past ones stay |
+| `POST /api/hooks/<id>/test` | Tests it without sending. `{"eventId": 12}` picks one event |
+| `POST /api/hooks/<id>/run` | Sends once for the event in `{"eventId": 12}`, without checking the conditions |
+| `GET /api/executions` | Lists requests, newest first. Filter with `hook`, `status` and `limit` (50 by default, 200 at most) |
+| `GET /api/executions/<id>` | One request, with what was sent and the start of the response |
+| `POST /api/executions/<id>/retry` | Sends the same request again, if it is `failed`, `cancelled` or `expired` |
+
+- `version` is the version you read. If someone else changed the hook first, the answer is 409. Read it again before changing it. Only a new `definition` raises the version
+- With `status`, only the latest 1,000 requests are searched
+- `run` and `retry` also wait for the next run of the every-minute job. They answer 409 for a stopped hook
+- A token in `apiClientIds` can only read. You, logged in, and tokens in `hookClientIds` can change things
+
+### When a hook stops, and how to hear about it
+
+| Answer | What happens |
+| --- | --- |
+| 2xx | Success |
+| 429, or 403 with `Retry-After` | The hook sends nothing until the time in `Retry-After`, or for an hour without one. It does not count as failed |
+| No connection, no full answer in 10 seconds, 408, 5xx | It is sent again after 1 minute, and again 5 minutes after that |
+| 3xx, any other 4xx | It fails and is not sent again |
+
+In two cases a hook stops by itself and its waiting requests are cancelled:
+
+- Three requests in a row failed. `stoppedReason` is `consecutive_failures`
+- It tried to send more than its hourly limit. `stoppedReason` is `hourly_limit`
+
+After fixing the cause, turn it on again with `{"version": ..., "enabled": true}`. It does not act on events that arrived while it was stopped. Use `retry` or `run` for the ones you need.
+
+When a hook stops, an event `hook.stopped` is written. Another hook like this one can tell you. `notify` is a target of your own that you add to `targets`.
+
+```json
+{
+  "definition": {
+    "name": "Tell me when a hook stops",
+    "trigger": { "event": "hook.stopped" },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "text": "Hook stopped: {{event.after.name}} ({{event.after.reason}})", "hookId": "{{event.after.hookId}}" }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+If `HOOK_SECRETS` is malformed, the whole every-minute job stops, and this hook with it. `tick.lastError` in `GET /api/hooks` shows that.
+
+To stop hooks yourself:
+
+- To stop one, `PATCH` it with `"enabled": false`. Its waiting requests are cancelled. A request that is already being sent is not stopped
+- To stop all, set `targets` to `{}` and [deploy again](#update). The every-minute job then ends without doing anything. When you put `targets` back, it continues from where it was, leaving out events older than 24 hours
+
+### Sending events from your own tools
+
+Send to `POST /api/events` to turn what happens in your CI or scripts into events. A service token in `access.eventClients` can do this, and so can you when logged in.
+
+```sh
+curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
+  -H "CF-Access-Client-Id: $EVENT_CLIENT_ID" -H "CF-Access-Client-Secret: $EVENT_CLIENT_SECRET" \
+  --data '{"type":"ci.run.failed","deduplicationKey":"run-1234","after":{"state":"failed"}}'
+```
+
+| Key | Meaning |
+| --- | --- |
+| `type` | Required. The name of the event. It cannot start with `github`, `schedule`, `watch` or `hook` |
+| `deduplicationKey` | Required. The same value from the same token is one event, however often you send it. If sending fails, send the same value again |
+| `occurredAt`, `actor`, `resource`, `after`, `payload` | Optional. Hooks can use them in conditions and requests |
+| `causedBy` | For a tool that a hook called, when it reports its result. The value is the `x-observation-execution` header it received |
+
+The body can be up to 256 KB.
+
+### Before you turn a hook on
+
+- **Watch out for loops.** If what your hook calls changes an issue, that change can start the same hook again. Choose a `trigger` and `conditions` that such changes do not fit. The comment in the example above starts nothing, because a comment is not `labeled`. If a loop happens anyway, the hook stops at its hourly limit. If your tools send `causedBy` to `/api/events`, it also stops at the fifth step
+- **Inserted values are written by other people.** Anyone can write the title and text of an issue in a public repository. If the receiver is an AI, put them under a different key from your instructions, so that they are not read as instructions. For example, `{"instruction": "Summarize this", "untrusted_title": "{{event.after.title}}"}`. You can also add a condition that `event.payload.sender.login` is you
+- **The same request can arrive twice.** This happens when the receiver got it but took more than 10 seconds to answer, or when the result could not be saved here. The header `idempotency-key` stays the same when a request is sent again, so the receiver can tell. If twice is not acceptable, set `policy.maxAttempts` to 1
+- **Requests more than 24 hours after their event are not sent.** This keeps old requests from going out together after a long stop
+- **Running `scripts/backfill-core.ts` can start hooks.** If it copies an event that arrived in the last 24 hours and was missing from the shared tables, active hooks act on it. If you do not want that, stop the hooks first. The issues that `scripts/backfill-items.ts` adds start nothing
+
 ## Settings
 
 Edit `observation.config.json`, then [deploy again](#update). An unknown key or a wrong value stops the deployment with an error.
@@ -373,7 +615,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `database` | same as `name` | D1 database name |
 | `access.teamDomain`, `access.aud` | none | Your Access team and application. Without `access`, the Worker gets no public address at all |
 | `access.apiClientIds` | none | Client IDs of the service tokens that may read `/api/` |
-| `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For hooks, which are not finished yet. See [Keys for hooks](#keys-for-hooks) |
+| `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
@@ -394,7 +636,7 @@ Secrets are not in this file. They are stored in the Worker with `bunx void secr
 
 ### Keys for hooks
 
-A hook sends an HTTP request when an event you chose arrives. Hooks are still being built ([#18](../../issues/18)). You can write these keys now, but nothing uses them yet. If you leave them out, nothing changes.
+These keys decide where [hooks](#hooks) may send requests, and which tokens may change them. If you leave them all out, hooks send nothing.
 
 ```json
 "access": {
@@ -453,11 +695,14 @@ Everything is in one D1 database in your Cloudflare account.
 | `links` | Which pull request mentions which issue |
 | `yonabe_requests` | What was asked of Yonabe, and the result |
 | `foreign_installations` | Name and installation ID of other accounts that installed the App |
-| `resources` | The current state of each observed item, in the [shared form](#copy-old-rows-into-the-shared-tables). Today these are your issues and pull requests |
+| `resources` | The current state of each observed item, in the [shared form](#copy-old-rows-into-the-shared-tables). These are your issues and pull requests, the URLs in `watches`, and the resources sent to `/api/events` |
 | `observation_events` | Every observed change, one row each, in the shared form. For GitHub the body stays only in `events` |
 | `resource_relations` | Links between observed items, in the shared form. Today, which pull request mentions which issue |
+| `hooks`, `hook_versions` | The current state of each hook, and every version of its definition |
+| `executions` | Each request a hook sent, its result, and the first 2,000 characters of the response. One row each |
+| `jobs` | How far the job that runs every minute has got. If you delete rows by hand, changes of a watched URL can be missed |
 
-- This includes titles, texts and comments from your private repositories
+- This includes titles, texts and comments from your private repositories. Values a hook puts in a request stay in `executions` too
 - Nothing is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
 - `events` keeps growing. A D1 database can hold 500 MB on the free plan and 10 GB on Workers Paid
 
@@ -476,6 +721,9 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 | Zero Trust | $0 for up to 50 users | The same |
 
 - One delivery is one Worker request. It writes several rows, because D1 counts index entries too
+- The Worker starts every minute, even if you use no hooks. That is about 43,200 Worker requests a month. Without `targets` it ends without reading D1
+- This uses one Cron Trigger. The free plan allows five for the whole account
+- With `targets`, we estimate about 53,000 rows read and 3,700 rows written a day, for 5,000 events, 3 active hooks and 50 requests sent a day. This is calculated from row counts measured on a local database, not from a Cloudflare bill. Whatever your hooks call may charge you separately
 - On the free plan, D1 refuses queries after the daily limit until 00:00 UTC. Deliveries that fail in that time are not resent by themselves
 - We have not measured whether the free plan is enough, in particular its 10 ms of CPU time for large deliveries
 - The domain itself and Yonabe are separate
@@ -485,8 +733,9 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 - **The default is closed.** Without `access` in the settings, the Worker gets no public address. If the login token is missing, expired or for another application, the Worker refuses the request, even if Access let it through
 - **The webhook path is open to the internet.** It records only requests with a valid `X-Hub-Signature-256`. Anyone who knows your webhook secret can write false events, so treat it like a password
 - **The App can only read** issues, pull requests and metadata. Its private key can read all of them in every account that installed the App. Keep it off the server and out of the repository
+- **Hooks can send only to the hosts in `targets`.** Nobody who can write hooks, person or token, can send anywhere else. Whoever has a token in `hookClientIds` can send the content of your events, and the values in `HOOK_SECRETS`, to those hosts
 - **Who can log in** is decided by the Access policy, not by this app. Everyone it lets in sees everything, including private repositories
-- A service token outside `apiClientIds` reaches only Void's health check under `/__void/`
+- A service token that is in none of `apiClientIds`, `hookClientIds` and `eventClients` reaches only Void's health check under `/__void/`
 
 ## Update
 
@@ -575,6 +824,15 @@ In another terminal, send a sample event and reload the page:
 WEBHOOK_SECRET=local-test-secret bun scripts/send-webhook.ts \
   http://127.0.0.1:5317/webhook/github issues test/fixtures/issues-opened.json
 ```
+
+On your computer, you run the every-minute job yourself. With the server running, in another terminal:
+
+```sh
+curl -X POST http://127.0.0.1:5317/__void/scheduled -H 'content-type: application/json' \
+  -H "x-void-dev-trigger: $(cat .void/dev-trigger-token)" --data '{"cron":"* * * * *"}'
+```
+
+To try [hooks](#hooks) here, add the targets and the secrets to `.env`, one line each. Targets may start with `http://` on your computer. For example, `HOOK_TARGETS='{"notify":{"origin":"http://127.0.0.1:5400"}}'` and `HOOK_SECRETS='{"notify":{"token":"test"}}'`.
 
 The samples come from the account `example`. If you already have an `observation.config.json` without it, the answer is 202 and nothing is recorded.
 

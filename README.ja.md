@@ -597,7 +597,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 - **ループに気をつけてください。** Hookが呼んだ相手がissueを書き換えると、その変化がまた同じHookを動かすことがあります。相手が書き換えるものに当たらない`trigger`と`conditions`にします。上の例でコメントを書いても続かないのは、コメントが`labeled`ではないためです。ループになっても、1時間の上限に達したところで止まります。`/api/events`に`causedBy`を付けていれば、5段目でも止まります
 - **差し込む値は、ほかの人が書いた文章です。** 公開のリポジトリでは、誰でもissueの題と本文を書けます。相手がAIなら、指示として読まれないよう、`body`の中で自分の指示とは別のキーに入れます。例は`{"instruction": "要約する", "untrusted_title": "{{event.after.title}}"}`です。条件で、`event.payload.sender.login`を自分に絞ることもできます
-- **同じ要求が2回届くことがあります。** 受け取った後に記録を書けなかったときです。送り直しでも変わらない`idempotency-key`のheaderを付けるので、相手はこれで見分けられます。2回届くと困るなら、`policy.maxAttempts`を1にします
+- **同じ要求が2回届くことがあります。** 相手が受け取った後、応答に10秒より長くかかったときや、こちらが結果を書けなかったときです。送り直しでも変わらない`idempotency-key`のheaderを付けるので、相手はこれで見分けられます。2回届くと困るなら、`policy.maxAttempts`を1にします
 - **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです
 - **`scripts/backfill-core.ts`を流すと、Hookが動くことがあります。** 24時間以内に届き、まだ共通の形の表に無かったイベントがあれば、有効なHookが送ります。困るときは、先にHookを止めてください。`scripts/backfill-items.ts`が足すissueでは動きません
 
@@ -695,7 +695,7 @@ bunx void secret put HOOK_SECRETS
 | `links` | どのPRがどのissueを指すか |
 | `yonabe_requests` | Yonabeに頼んだことと、その結果 |
 | `foreign_installations` | Appを入れたほかのアカウントの名前と、インストールのID |
-| `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。いまはissueとPRです |
+| `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。issueとPR、`watches`のURL、`/api/events`に送った対象が入ります |
 | `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |
 | `resource_relations` | 観測した対象の間のつながり。共通の形の表です。いまは、どのPRがどのissueを指すかです |
 | `hooks`、`hook_versions` | Hookのいまの状態と、定義の全部の版 |
@@ -735,7 +735,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - **Appにできるのは、** issue、PR、metadataを読むことだけです。秘密鍵があれば、Appを入れた全部のアカウントのそれらを読めます。サーバやリポジトリには置かないでください
 - **Hookが要求を送れるのは、`targets`に書いたホストだけです。** Hookを書ける人やトークンでも、ほかのホストへは送れません。`hookClientIds`のトークンを持つ人は、イベントの中身と`HOOK_SECRETS`の値を、`targets`の相手へ送れます
 - **誰がログインできるかは、** Accessの方針で決まります。このアプリでは決めません。通った人は、privateのリポジトリも含めて全部を見られます
-- `apiClientIds`に無いサービストークンで届くのは、`/__void/`にあるVoidの状態の確認だけです
+- `apiClientIds`、`hookClientIds`、`eventClients`のどれにも無いサービストークンで届くのは、`/__void/`にあるVoidの状態の確認だけです
 
 ## 更新
 

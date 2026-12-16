@@ -214,7 +214,7 @@ Resourceの表を定期に全部調べる案は採らない。Event1件に1行�
 
 | API | 中身 |
 | --- | --- |
-| `GET /api/hooks` | 一覧。定義、版、状態、止まった理由。`jobs`の`tick`の時刻とPollingの状態も返す |
+| `GET /api/hooks` | 一覧。定義、版、状態、止まった理由。`jobs`の`tick`の時刻と直前の失敗、Pollingの状態も返す |
 | `POST /api/hooks` | 作る。本文は`{ "definition": ..., "enabled": false }`。`enabled`を省くと止まったままにする |
 | `GET /api/hooks/:id` | 1件と、全部の版 |
 | `PATCH /api/hooks/:id` | `{ "version": 3, "definition"?: ..., "enabled"?: ... }`。`version`は必ず要る |
@@ -541,13 +541,14 @@ REQ-22のクールダウンと、金額の予算は作らない。前者は1時�
 | --- | --- | --- |
 | 動いた印を書き、有効なHookを読む | 1回 | 1 |
 | 埋める | idの範囲1つ | 2 |
-| 時刻のEvent | 来ているもの全部を1つの`batch`で書く | 1 |
-| Polling | 2つまで。取り合いと、結果の書き込み | 4 |
+| 時刻のEvent | 来ている予定を読む1、全部を1つの`batch`で書く1 | 2 |
+| Polling | 2つまで。取り合いの1、結果の書き込みが1つに1。書けなかったときは、理由を書く1を足す | 5 |
 | 判定 | Event50件まで。読む1、payloadを10件ずつ5、Resourceの1、detailの1、書く1 | 9 |
 | `waiting`の判定 | 10件まで。読む1、payloadの1、Resourceの1、detailの1、書く1 | 5 |
 | 送る前の片づけと、件数の読み取り | 片づけと件数の1、`lost`で終えた実行のHookと上限に達したHookを止める1（Hookが複数でも1つの`batch`にする） | 2 |
 | 送信 | 10件まで。取る1、結果の1 | 20 |
-| 合計 | | 44 |
+| 失敗の理由を書く | 前のtickと変わったときだけ | 1 |
+| 合計 | | 47 |
 
 Resourceとdetailを別に数えるのは、detailを`SourceReader.details`が読むためである（13.1）。止まったことのEventは、止める`batch`の中の文なので、問い合わせを増やさない。
 
@@ -585,6 +586,8 @@ tickの中の順番は3章の図のとおりである。1つの段が失敗し�
 - tickが重なっても、同じ実行を2つのtickが同時に送ることは無い。条件つきのUPDATEで、1つのtickだけが取る（付録A）。同じHookの実行は1件ずつ送る
 - 40秒を過ぎたら新しい送信を始めない。40秒は送信の段を始めた時刻から数える。3件までを並べて送る
 - 動いた印を`jobs`の`tick`の行に書く。Cronが届いていないのか、Hookが合わないのかを、`GET /api/hooks`で見分けられる
+- 段が失敗したら、段の名前と理由をログと`tick`の行の`last_error`に残す。次のtickで失敗が無ければnullに戻す。`HOOK_SECRETS`か`HOOK_TARGETS`の形が違うときも`last_error`に残し、tickを失敗で終える
+- ログと`last_error`に残す文では、秘密の値を伏せる。実行環境が作る例外（`SyntaxError`や`TypeError`）の文は残さず、種類と投げた場所だけにする。`JSON.parse`の例外のように、読めなかったEventの中身の一部を含むためである
 
 ### 9.2 時刻のEvent
 
