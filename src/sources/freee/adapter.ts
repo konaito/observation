@@ -35,8 +35,8 @@ type Txns = {
   isReady: boolean
   /** 前に読み終えたときの、いちばん新しい明細。ここまで読めば、その先は見ている */
   newest: number | null
-  /** 読み進めている途中の位置と、その読みの始めに見た、いちばん新しい明細 */
-  round: { newest: number | null; offset: number } | null
+  /** 何ページも読む途中の位置。取引日の初めを変えると並びが詰まって飛ぶので、読み終えるまで始めの値を使う */
+  round: { from: string; newest: number | null; offset: number } | null
   /** 取引日ごとの、見た明細 */
   seen: Record<string, number[]>
 }
@@ -68,7 +68,7 @@ const startedNow = (companyId: number, now: number): Position => ({
 
 const isIds = (value: unknown) => Array.isArray(value) && value.every(Number.isSafeInteger)
 function isPosition(p: Position): boolean {
-  return isIds([p.companyId, p.sent.count, ...(p.txns.round ? [p.txns.round.offset] : [])]) && (p.from === null || typeof p.from === "string") && isIds(p.open) && isIds(p.missing) && typeof p.sent.day === "string" && typeof p.txns.isReady === "boolean" && Object.values(p.txns.seen).every(isIds)
+  return isIds([p.companyId, p.sent.count, ...(p.txns.round ? [p.txns.round.offset] : [])]) && (p.from === null || typeof p.from === "string") && (p.txns.round === null || typeof p.txns.round.from === "string") && isIds(p.open) && isIds(p.missing) && typeof p.sent.day === "string" && typeof p.txns.isReady === "boolean" && Object.values(p.txns.seen).every(isIds)
 }
 
 function readPosition(position: string | null, { id, companyId }: FreeeSource, now: number): Position {
@@ -137,8 +137,7 @@ async function readMissing(api: FreeeApi, at: Position, isLate: () => boolean): 
 }
 
 async function readTxns(api: FreeeApi, txns: Txns, now: number): Promise<WalletTxn[]> {
-  const from = jstDate(now - TXN_DAYS * DAY)
-  const offset = txns.round?.offset ?? 0
+  const { from, offset } = txns.round ?? { from: jstDate(now - TXN_DAYS * DAY), offset: 0 }
   const page = await api.incomingTxns({ from, offset })
   const newest = txns.round ? txns.round.newest : (page[0]?.id ?? null)
   const seen = new Set(Object.values(txns.seen).flat())
@@ -150,7 +149,7 @@ async function readTxns(api: FreeeApi, txns: Txns, now: number): Promise<WalletT
   // 新しい順なので、読む間に増えた明細は後ろへずれるだけで、飛ばない
   const isDone = page.length < FREEE_PAGE_SIZE || page.some((txn) => txn.id === txns.newest)
   if (isDone) Object.assign(txns, { isReady: true, newest, round: null } satisfies Partial<Txns>)
-  else txns.round = { newest, offset: offset + FREEE_PAGE_SIZE }
+  else txns.round = { from, newest, offset: offset + FREEE_PAGE_SIZE }
   return received
 }
 

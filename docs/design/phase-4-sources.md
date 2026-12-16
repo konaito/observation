@@ -641,7 +641,7 @@ freeeの一覧には更新時刻が無い（2章）。そのため、状態で�
 
 1. その日に送った要求の数を見て、日割りの量を超えていれば`limited`にする（下の「1日の回数」）
 2. `source_credentials`を読み、要ればトークンを更新する（5.4）。更新したら、このpollは終わる
-3. 口座の明細を`entry_side=income`、`start_date=<7日前>`、`sort_type=created_at_desc`、`limit=100`で1ページ読み、覚えていないidをreceivedにする。既定の並びは取引日の降順で、100件を超えると、日付の古い明細が1ページ目に出ないためである。前に読み終えたときのいちばん新しい明細がページに無ければ、続きの`offset`を`position`に持って`more`にする。読む間に増えた明細は後ろへずれるだけで、飛ばない
+3. 口座の明細を`entry_side=income`、`start_date=<7日前>`、`sort_type=created_at_desc`、`limit=100`で1ページ読み、覚えていないidをreceivedにする。既定の並びは取引日の降順で、100件を超えると、日付の古い明細が1ページ目に出ないためである。前に読み終えたときのいちばん新しい明細がページに無ければ、続きの`offset`と`start_date`を`position`に持って`more`にする。途中で日本時間の0時を越えても、読み終えるまで同じ`start_date`を使う。読む間に増えた明細は後ろへずれるだけで、飛ばない
 4. 取引の一覧を`type=income`、`status=unsettled`、`start_issue_date=<lookbackDays日前>`、`limit=100`で読む。5ページ（500件）までにする。`meta.total_count`が500を超えたら`config`で止める。`lookbackDays`を短くするよう`last_error`に書く。黙って切ると、切った分がsettledとして読まれるためである
 5. 前回の集まりに無いidは、unsettledにする。1回のpollで95件までにし、超えた分は次の一覧で見つけ直す。次の2つはunsettledにしない
    - 発生日が、前回の一覧の初めの日より前のもの。`lookbackDays`を伸ばしたときに、前からある取引でEventを作らないためである

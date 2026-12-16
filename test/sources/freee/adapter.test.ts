@@ -277,6 +277,16 @@ describe("明細", () => {
     expect(keys(t.events()).sort()).toEqual(range(2, last - 1).map(receivedKey).sort())
   })
 
+  test("何ページも読む途中で日本時間の0時を越えても、読む範囲を変えず、前からある明細を飛ばさない", async () => {
+    const t = setup()
+    // 最後に作られた30件が、0時を越えると範囲から外れる日付を持つ
+    t.freee.txns.push(...range(1, 250).map((id) => txn(id, { date: id > 220 ? "2026-12-10" : "2026-12-16" })))
+    const { at } = await t.settle(Date.parse("2026-12-17T23:58:00+09:00"))
+    expect(at).toBe(Date.parse("2026-12-18T00:01:00+09:00"))
+    t.freee.txns.push(txn(251, { date: "2026-12-17" }))
+    expect(keys((await t.settle(at + 15 * MINUTE)).events)).toEqual([receivedKey(251)])
+  })
+
   test("7日より前の明細は、覚えている一覧から消す", async () => {
     const t = await observing()
     t.freee.txns.push(txn(2, { date: "2026-12-20" }))

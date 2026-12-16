@@ -105,6 +105,8 @@ When you replace `SOURCE_FREEE`, the value in D1 is ignored and the new value is
 
 After the fix it continues from where it stopped. Deals settled in between still become events. If it was stopped for more than 7 days, older incoming transactions are missed.
 
+If it stopped because of more than 500 unpaid deals, reducing them in freee is not enough to continue. Lower `lookbackDays`, or change something else in the settings of this source, for example raise `everyMinutes` by one, and deploy.
+
 A token refresh is cut off when the Worker stops after freee returns the new token and before it is written to D1. The new value is lost and the old one no longer works, so you have to authorize again.
 
 In these cases it does not stop. It keeps trying at longer and longer intervals, and continues once you fix it on freee's side.
