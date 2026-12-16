@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import type { defineConfig } from "void/config"
 import type { Targets } from "../src/core/hooks/types"
+import { costCeiling, DATA_MAX_BYTES, nanoUsd, QUESTION_MAX_CHARS, type JudgeLimits, type JudgePrice } from "../src/core/judge"
 import { KINDS, withDefaults, type SourceKind, type SourceSetting } from "../src/sources/kinds"
 import { each, fail, list, object, text, wholeNumber } from "./checks"
 
@@ -26,6 +27,8 @@ export type Settings = {
     hookClientIds?: string[]
     /** POST /api/events を呼べるトークンと、その Event に書く source */
     eventClients?: { clientId: string; source: string }[]
+    /** /mcp に置く別の Access のアプリ。無ければ /mcp は 404 を返す。proposers は提案の道具を使える呼び手（OAuth の email かサービストークンの client id） */
+    mcp?: { aud: string; proposers?: string[] }
   }
   /** webhook を積む GitHub のアカウント。GitHub App を public にすると誰でもインストールできるので、ここに無いものは積まない */
   allowedAccounts: string[]
@@ -52,7 +55,19 @@ export type Settings = {
   watches?: Watch[]
   /** 観測する外部サービス。書かなければ、どれも読まない */
   sources?: SourceSetting[]
+  /** AI の判定。鍵（secret の AI_API_KEY）とそろうまで動かない */
+  ai?: AiSetting
 }
+
+/** 設定ファイルに書く形。limits は省いたキーを AI_LIMITS で埋めて、vars の AI に入れる */
+export type AiSetting = { provider: AiProvider; model: string; baseUrl?: string; price: JudgePrice; limits?: Partial<JudgeLimits> }
+/** vars の AI の JSON の形 */
+export type AiVar = Omit<AiSetting, "limits"> & { limits: JudgeLimits }
+export type AiProvider = (typeof AI_PROVIDERS)[number]
+
+export const AI_PROVIDERS = ["anthropic"] as const
+/** 仮の値。導入する人が決める（docs/design/phase-5-ai.md の5.1と16.3） */
+export const AI_LIMITS: JudgeLimits = { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 300, callsPerHookPerDay: 50, testCallsPerDay: 20 }
 
 export type Watch = {
   id: string
@@ -81,9 +96,9 @@ const HOOK_ID = /^h_[0-9a-z]{12}$/
 const TARGET = /^[A-Za-z][A-Za-z0-9_-]{0,38}$/
 const SOURCE = /^[a-z][a-z0-9-]{0,38}$/
 // Worker が自分で書く source と、GitHub の2つ目の実体に使う名前（github-2 など）。トークンに許すと、外から送った Event と重複の鍵がぶつかる
-const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook|source|execution|intervention)$/
+const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook|source|execution|intervention|judgment)$/
 const SOURCE_ID = /^[a-z][a-z0-9-]{1,31}$/
-const SOURCE_KEYS = ["id", "kind", "credential", "retentionDays", "expose"]
+const SOURCE_KEYS = ["id", "kind", "credential", "retentionDays", "expose", "aiAccess"]
 // 保持期間の Poller の名前。jobs の行は Poller の名前で分かれ、Source の Poller は id を名前にする
 const RETENTION_POLLER = "retention"
 // Slack の Signing Secret は32桁の16進なので、それより短くし、値を貼り間違えたら vars に入る前に止める
@@ -99,6 +114,12 @@ const FIXED_HEADERS = ["host", "content-length", "cookie"]
 const SECRET_PLACEHOLDER = /\{\{secret\.[A-Za-z0-9_-]+\}\}/g
 const WATCH_EVERY_MINUTES = 15
 const WATCH_MIN_MINUTES = 5
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/
+const EMAIL = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/
+// http:// は偽の AI で試すためのもの（docs/design/phase-5-ai.md の6.1）
+const LOOPBACK = ["localhost", "127.0.0.1"]
+// 台帳は10億分の1ドルの整数で数え、1日の合計も D1 の整数と JavaScript の安全な整数に収める
+const USD_LIMIT_MAX = 1_000_000
 
 const isTargetHost = (host: string) => HOST.test(host) && !host.endsWith(".localhost")
 
@@ -115,6 +136,7 @@ function checkSources(value: unknown, pushed: unknown[]): void {
     text(source.id, `${at}.id`, SOURCE_ID, "2-32 lowercase letters, digits or hyphens, starting with a letter")
     if (RESERVED_SOURCE.test(source.id as string) || source.id === RETENTION_POLLER) fail(`${at}.id "${source.id}" is reserved`)
     if (seen.has(source.id)) fail(`${at}.id "${source.id}" appears more than once in sources`)
+    if (source.aiAccess !== undefined && typeof source.aiAccess !== "boolean") fail(`${at}.aiAccess must be true or false`)
     if (pushed.includes(source.id)) fail(`${at}.id "${source.id}" is already a source in access.eventClients`)
     seen.add(source.id)
     if (source.credential !== undefined || !("credential" in kind.defaults)) text(source.credential, `${at}.credential`, CREDENTIAL, `the name of an entry in ${kind.secret.name} (1-24 lowercase letters, digits or hyphens, starting with a letter), not the secret itself`)
@@ -130,8 +152,43 @@ function checkSources(value: unknown, pushed: unknown[]): void {
 
 const sourcesVar = (sources: SourceSetting[] | undefined) => JSON.stringify((sources ?? []).map(withDefaults))
 
+function isBaseUrl(value: unknown): boolean {
+  const url = typeof value === "string" ? URL.parse(value) : null
+  if (!url || url.username || url.password || url.search || url.hash || (url.href !== value && url.href !== `${value}/`)) return false
+  return url.protocol === "https:" ? isTargetHost(url.hostname) : url.protocol === "http:" && LOOPBACK.includes(url.hostname)
+}
+
+function usd(value: unknown, at: string): void {
+  if (typeof value !== "number" || !Number.isFinite(value) || nanoUsd(value) < 1 || value > USD_LIMIT_MAX) fail(`${at} must be a number of US dollars from 0.000000001 to ${USD_LIMIT_MAX}`)
+}
+
+function checkAi(value: unknown): void {
+  const ai = object(value, "ai", ["provider", "model", "baseUrl", "price", "limits"])
+  if (!AI_PROVIDERS.includes(ai.provider as AiProvider)) fail(`ai.provider must be one of ${AI_PROVIDERS.join(", ")}`)
+  text(ai.model, "ai.model", MODEL, "a model ID, like claude-haiku-5-5")
+  if (ai.baseUrl !== undefined && !isBaseUrl(ai.baseUrl)) fail("ai.baseUrl must be an https:// URL without a query, or http://localhost or http://127.0.0.1 for a fake AI, written in lowercase")
+  const price = object(ai.price, "ai.price", ["inputPerMTok", "outputPerMTok"])
+  for (const key of ["inputPerMTok", "outputPerMTok"]) {
+    const v = price[key]
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) fail(`ai.price.${key} must be a positive number of US dollars per million tokens`)
+  }
+  const given = ai.limits === undefined ? {} : object(ai.limits, "ai.limits", Object.keys(AI_LIMITS))
+  for (const key of ["usdPerCall", "usdPerDay"]) if (given[key] !== undefined) usd(given[key], `ai.limits.${key}`)
+  if (given.callsPerDay !== undefined) wholeNumber(given.callsPerDay, "ai.limits.callsPerDay", 1)
+  if (given.callsPerHookPerDay !== undefined) wholeNumber(given.callsPerHookPerDay, "ai.limits.callsPerHookPerDay", 1)
+  if (given.testCallsPerDay !== undefined) wholeNumber(given.testCallsPerDay, "ai.limits.testCallsPerDay", 0)
+  const limits = { ...AI_LIMITS, ...given } as JudgeLimits
+  if (limits.usdPerCall > limits.usdPerDay) fail("ai.limits.usdPerCall must not be more than ai.limits.usdPerDay")
+  if (limits.callsPerHookPerDay > limits.callsPerDay) fail("ai.limits.callsPerHookPerDay must not be more than ai.limits.callsPerDay")
+  if (limits.testCallsPerDay > limits.callsPerDay) fail("ai.limits.testCallsPerDay must not be more than ai.limits.callsPerDay")
+  const worst = costCeiling(price as JudgePrice)
+  if (!(worst <= nanoUsd(limits.usdPerCall))) fail(`ai.limits.usdPerCall must cover the worst cost of one call, ${worst / 1e9} US dollars at ai.price (a ${QUESTION_MAX_CHARS}-character question and ${DATA_MAX_BYTES} bytes of data). Check that ai.price is per million tokens`)
+}
+
+const aiVar = (ai: AiSetting): AiVar => ({ ...ai, limits: { ...AI_LIMITS, ...ai.limits } })
+
 export function parseSettings(input: unknown): Settings {
-  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources"])
+  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources", "ai"])
   text(s.name, "name", /^[a-z]([a-z0-9-]{0,52}[a-z0-9])?$/, "1-54 lowercase letters, digits or hyphens, starting with a letter")
   list(s.allowedAccounts, "allowedAccounts", LOGIN, "a GitHub user or organization name", 1)
   if (s.accountId !== undefined) text(s.accountId, "accountId", /^[0-9a-f]{32}$/, "32 hex characters")
@@ -142,7 +199,7 @@ export function parseSettings(input: unknown): Settings {
   if (s.workersSubdomain !== undefined) text(s.workersSubdomain, "workersSubdomain", /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/, "the part before .workers.dev")
   if (s.database !== undefined) text(s.database, "database", /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, "a D1 database name (letters, digits, hyphens or underscores)")
   if (s.access !== undefined) {
-    const a = object(s.access, "access", ["teamDomain", "aud", "apiClientIds", "hookClientIds", "eventClients"])
+    const a = object(s.access, "access", ["teamDomain", "aud", "apiClientIds", "hookClientIds", "eventClients", "mcp"])
     text(a.teamDomain, "access.teamDomain", TEAM_DOMAIN, "like https://<team>.cloudflareaccess.com")
     text(a.aud, "access.aud", AUD, "64 hex characters")
     if (a.apiClientIds !== undefined) list(a.apiClientIds, "access.apiClientIds", CLIENT_ID, CLIENT_ID_SHAPE)
@@ -156,6 +213,19 @@ export function parseSettings(input: unknown): Settings {
         if (RESERVED_SOURCE.test(e.source as string)) fail(`${at}.source "${e.source}" is reserved`)
         if (seen.has(e.clientId)) fail(`${at}.clientId appears more than once in access.eventClients`)
         seen.add(e.clientId)
+      }
+    }
+    if (a.mcp !== undefined) {
+      const m = object(a.mcp, "access.mcp", ["aud", "proposers"])
+      text(m.aud, "access.mcp.aud", AUD, "64 hex characters")
+      if (m.aud === a.aud) fail("access.mcp.aud must be the AUD of a separate Access application for /mcp, not access.aud")
+      if (m.proposers !== undefined) {
+        list(m.proposers, "access.mcp.proposers", new RegExp(`${EMAIL.source}|${CLIENT_ID.source}`), "an email address or a service token client ID")
+        // 根のアプリのポリシーに入ったトークンは、/mcp の外の口で、そのトークンの権限で通る（docs/design/phase-5-ai.md の9.2）
+        const rooted = [...((a.apiClientIds as string[] | undefined) ?? []), ...((a.hookClientIds as string[] | undefined) ?? []), ...(((a.eventClients as { clientId: string }[] | undefined) ?? []).map((e) => e.clientId))]
+        ;(m.proposers as string[]).forEach((p, i) => {
+          if (rooted.includes(p)) fail(`access.mcp.proposers[${i}] must not also be in access.apiClientIds, access.hookClientIds or access.eventClients`)
+        })
       }
     }
   }
@@ -213,6 +283,7 @@ export function parseSettings(input: unknown): Settings {
       }
     }
   }
+  if (s.ai !== undefined) checkAi(s.ai)
   if (s.sources !== undefined) checkSources(s.sources, ((s.access as Settings["access"])?.eventClients ?? []).map((e) => e.source))
   return input as Settings
 }
@@ -250,6 +321,9 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         HOOK_TARGETS: Object.keys(s.targets ?? {}).length > 0 ? JSON.stringify(s.targets) : "",
         WATCHES: s.watches?.length ? JSON.stringify(s.watches.map((w) => ({ ...w, everyMinutes: w.everyMinutes ?? WATCH_EVERY_MINUTES }))) : "",
         SOURCES: sourcesVar(s.sources),
+        AI: s.ai ? JSON.stringify(aiVar(s.ai)) : "",
+        CF_ACCESS_MCP_AUD: s.access?.mcp?.aud ?? "",
+        ACCESS_MCP_PROPOSERS: (s.access?.mcp?.proposers ?? []).join(","),
       },
     },
     cloudflare: {

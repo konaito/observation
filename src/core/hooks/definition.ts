@@ -1,3 +1,4 @@
+import { FIELDS_MAX, QUESTION_MAX_CHARS } from "../judge"
 import type { Json } from "../types"
 import { nextRun, SCHEDULE_TYPE } from "./schedule"
 import { byteLength, isSecret, pathProblem, splitTemplate, UNTRUSTED_HEADER } from "./template"
@@ -22,6 +23,7 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const SECRET_PATH = /^secret\.[\w-]+$/
 const TRACKED_STATES: readonly Exclude<RunState, "unknown">[] = ["queued", "running", "needs_input", "succeeded", "failed", "cancelled"]
 const RUN_ID = "run.id"
+const JUDGMENT_PATH = "judgment.match"
 
 const VALUES = [
   ...["id", "type", "source", "deduplicationKey", "resourceId", "actor", "occurredAt", "receivedAt"].map((n) => `event.${n}`),
@@ -95,9 +97,27 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     if (t.delayMinutes !== undefined) integer(t.delayMinutes, under(at, "delayMinutes"), 1, DELAY_MAX_MINUTES)
   }
 
-  const condition = (value: unknown, at: string) => {
-    const c = object(value, at, ["path", "op", "value", "not", "ignoreCase"])
+  const judge = (c: Record<string, unknown>, at: string, inAny: boolean) => {
+    if (inAny) fail(under(at, "judge"), "any の中には書けない")
+    if (c.path !== JUDGMENT_PATH) fail(under(at, "path"), `judge を書く条件は ${JUDGMENT_PATH} にする`)
+    if (c.op !== "eq") fail(under(at, "op"), "judge を書く条件は eq にする")
+    if (c.value !== true) fail(under(at, "value"), "judge を書く条件は true にする")
+    for (const key of ["not", "ignoreCase"]) if (c[key] !== undefined) fail(under(at, key), "judge を書く条件には書けない")
+    const j = object(c.judge, under(at, "judge"), ["question", "fields"])
+    if (!j) return
+    if (filled(j.question, under(at, "judge.question")) && [...j.question].length > QUESTION_MAX_CHARS) fail(under(at, "judge.question"), `${QUESTION_MAX_CHARS} 文字までにする`)
+    const [fields, where] = [j.fields, under(at, "judge.fields")]
+    if (!Array.isArray(fields) || fields.length === 0 || fields.length > FIELDS_MAX) return fail(where, `1 から ${FIELDS_MAX} 個の path の配列にする`)
+    fields.forEach((path: unknown, i) => {
+      if (typeof path !== "string" || !isReadable(path)) fail(under(where, i), "event. か resource. の、読める値にする")
+      else if (fields.indexOf(path) !== i) fail(under(where, i), `${path} は2回書いてある`)
+    })
+  }
+
+  const condition = (value: unknown, at: string, inAny = false) => {
+    const c = object(value, at, ["path", "op", "value", "not", "ignoreCase", "judge"])
     if (!c) return
+    if (c.judge !== undefined) return judge(c, at, inAny)
     if (typeof c.path !== "string" || !isReadable(c.path)) fail(under(at, "path"), "event. か resource. の、読める値にする")
     for (const key of ["not", "ignoreCase"]) if (c[key] !== undefined && typeof c[key] !== "boolean") fail(under(at, key), "true か false にする")
     const where = under(at, "value")
@@ -127,18 +147,23 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
   const conditions = (value: unknown, at: string) => {
     if (!Array.isArray(value)) return fail(at, "配列にする")
     let count = 0
+    const judged: string[] = []
+    const judging = (c: unknown) => typeof c === "object" && c !== null && Object.hasOwn(c, "judge")
     value.forEach((group: unknown, i) => {
       const where = under(at, i)
       if (typeof group !== "object" || group === null || !Object.hasOwn(group, "any")) {
         count += 1
+        if (judging(group)) judged.push(where)
         return condition(group, where)
       }
       const any = object(group, where, ["any"])?.any
       if (!Array.isArray(any) || any.length === 0) return fail(under(where, "any"), "1つ以上の条件の配列にする")
       count += any.length
-      any.forEach((c: unknown, k) => condition(c, under(where, `any.${k}`)))
+      any.forEach((c: unknown, k) => condition(c, under(where, `any.${k}`), true))
     })
     if (count > CONDITIONS_MAX) fail(at, `条件は ${CONDITIONS_MAX} 個までにする`)
+    for (const where of judged.slice(1)) fail(under(where, "judge"), "judge を書く条件は、1つの Hook に1つだけにする")
+    if (judged.length > 0) fail(under(judged[0], "judge"), "まだ使えない: #75")
   }
 
   const template = (text: string, at: string, secrets: boolean) => {

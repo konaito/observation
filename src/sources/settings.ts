@@ -1,7 +1,8 @@
 import type { JsonObject } from "../../lib/checks"
 import type { FieldRule } from "../core/boundary"
 
-type SourceBase<Kind extends string> = { id: string; kind: Kind; credential: string; retentionDays: number; expose: string[] }
+/** aiAccess は省くと種類の既定になる（kinds.ts の aiAccessOf）。既定を埋めないのは、書かない導入先の SOURCES の値を変えないため */
+type SourceBase<Kind extends string> = { id: string; kind: Kind; credential: string; retentionDays: number; expose: string[]; aiAccess?: boolean }
 
 /** 既定を埋めた後の形。vars の SOURCES に JSON で入り、Worker が読む */
 export type WebhookSource<Kind extends string> = SourceBase<Kind>
