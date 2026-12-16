@@ -23,6 +23,8 @@ export const ok = (body: Fields, status: 200 | 201 = 200): Reply => ({ status, b
 export const invalid = (details: Problem[]): Reply => ({ status: 400, body: { error: "要求に誤りがある", details } })
 const refused = ({ status, error }: Refusal): Reply => ({ status, body: { error } })
 const missing = (what: string): Reply => ({ status: 404, body: { error: `その id の${what}は無い` } })
+// MCP でつないだ外の AI は、止めた Hook を作って変えるところまで。有効にするのは人とトークンである（docs/design/phase-5-ai.md の9.4）
+const AGENT_CANNOT_ENABLE: Reply = { status: 403, body: { error: "MCP の呼び手は Hook を有効にできない。有効にするのは人である" } }
 
 export const iso = (ms: number) => new Date(ms).toISOString()
 export const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms))
@@ -95,6 +97,7 @@ export async function addHook(exec: Executor, deps: HookDeps, caller: Caller, bo
   const shape = problemsIn(body, { definition: anything, enabled: optional(flag) })
   const { definition, problems } = definitionIn((body as Fields | null)?.definition, deps)
   if (!definition || shape.length > 0) return invalid([...shape, ...problems])
+  if (caller.kind === "agent" && (body as { enabled?: boolean }).enabled === true) return AGENT_CANNOT_ENABLE
   const created = await createHook(exec, { definition, enabled: (body as { enabled?: boolean }).enabled ?? false, createdBy: caller.id }, deps.now())
   return created.ok ? ok({ hook: hookView(created.hook) }, 201) : refused(created)
 }
@@ -111,7 +114,8 @@ export async function changeHook(exec: Executor, deps: HookDeps, caller: Caller,
   if (problems.length === 0 && input?.definition === undefined && input?.enabled === undefined) problems.push({ path: "", message: "definition か enabled を書く" })
   const given = input?.definition === undefined ? { problems: [] } : definitionIn(input.definition, deps)
   if (!input || problems.length > 0 || given.problems.length > 0) return invalid([...problems, ...given.problems])
-  const updated = await updateHook(exec, id, { version: input.version, definition: given.definition, enabled: input.enabled, createdBy: caller.id, lockedApproval: caller.kind !== "person" }, deps.now())
+  if (caller.kind === "agent" && input.enabled === true) return AGENT_CANNOT_ENABLE
+  const updated = await updateHook(exec, id, { version: input.version, definition: given.definition, enabled: input.enabled, createdBy: caller.id, lockedApproval: caller.kind !== "person", onlyStopped: caller.kind === "agent" && given.definition !== undefined }, deps.now())
   return updated.ok ? ok({ hook: hookView(updated.hook) }) : refused(updated)
 }
 

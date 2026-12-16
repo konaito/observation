@@ -88,6 +88,20 @@ export function authorizePerson(r: AccessRequest, email: string | null): Verdict
   return { ok: true, caller: { kind: "person", id: email, source: "manual" } }
 }
 
+/** /mcp の Access のアプリだけが受ける path。router が合わせた path と、届いた URL のままの path の両方が一致したときだけ、/mcp の JWT を受ける */
+export const MCP_PATH = "/mcp"
+
+export const isMcpRequest = (r: Pick<AccessRequest, "pathname" | "path">) => r.pathname === MCP_PATH && r.path === MCP_PATH
+
+/** /mcp の aud で通った呼び手。email があっても person にしない（docs/design/phase-5-ai.md の9.2） */
+export function authorizeAgent(r: AccessRequest, claims: Record<string, unknown>, env: { ACCESS_MCP_PROPOSERS?: string }): Verdict {
+  if (!isMcpRequest(r)) return { ok: false, reason: "forbidden: an MCP token is limited to /mcp" }
+  const named = (value: unknown) => (typeof value === "string" && value ? value : null)
+  const id = named(claims.email) ?? named(claims.common_name)
+  const role = id !== null && entries(env.ACCESS_MCP_PROPOSERS).includes(id) ? "propose" : "read"
+  return { ok: true, caller: { kind: "agent", id, source: null, role } }
+}
+
 export function authorizeToken(r: AccessRequest, clientId: unknown, lists: AccessLists): Verdict {
   const outside: Verdict = { ok: false, reason: "forbidden: service token is limited to deploy checks and /api/" }
   if (typeof clientId !== "string" || !clientId || !r.pathname.startsWith("/api/")) return outside
