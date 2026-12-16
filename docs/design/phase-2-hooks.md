@@ -413,6 +413,7 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 
 - `Retry-After`は、秒の数と日付の両方を読む。無ければ1時間、短くても5分、長くても7日にする
 - `hooks.paused_until`に時刻を書き、それまではそのHookを1件も送らない。止めるきっかけになった実行は`pending`に戻し、回数を減らす
+- 同じ`batch`で、そのHookの`pending`の`due_at`を`paused_until`へ送る。止めている間に判定で作る行も、`due_at`を`paused_until`にする。送る時刻が来たのに送れない行が溜まると、片づけと取る文が、tickのたびにそれを全部読むためである（8.3）
 - 時刻が過ぎたら、待っている分を1件ずつ送る。また429なら、その1件で再び止まる
 - 待っている間に24時間を過ぎた実行は送らない。長い停止の後に古い要求がまとめて送られないようにするためである。取る文が`expires_at`を見るので、送る時刻の前でも送られない。`expired`に書き換えるのは、送る時刻が来た後である（付録A）。期限の判定を、送る時刻の来た行だけの索引の範囲で行うためである（8.3）
 - 同じ宛先のほかのHookは止めない。それぞれが1回ずつ429を受けて止まる
@@ -559,6 +560,7 @@ Resourceとdetailを別に数えるのは、detailを`SourceReader.details`が�
 | `WHERE <ACTIVE> AND status = 'sending' AND lease_until < ?`のように、`due_at`の範囲が無い文 | 動いている行の索引の全部か、表の全部を読む。`waiting`の数だけ毎回読む | `due_at <= ?`を足す。送信中の行は、取った時点で`due_at`を過ぎている |
 | 取り消しの文を、結果を書くたびに流す | Hookが有効でも、そのHookの動いている行を全部たどる | 結果が`failed`のときだけ`batch`に入れる |
 | `hook_id IN (SELECT id FROM hooks WHERE id = ? AND enabled = 0)` | ANALYZEの統計があると、表を全部読む計画に変わった | 使わない |
+| 429で止めたHookの`pending`を、`due_at`のまま残す | 送る時刻が来たのに送れない行を、片づけと取る文がtickのたびに読む。`(hook_id, due_at)`の索引では、取る文の読む量が行の数の2乗になった | 止めるときに`due_at`を`paused_until`へ送る（7.2）。索引は`(hook_id, status, due_at)`にする |
 
 数は15.6にある。どれも、`waiting`の無いデータでは差が出ない。テストは`waiting`を10万行入れたデータで見る（14.1）。
 
@@ -813,7 +815,7 @@ Phase 2で置き換えると、`yonabe_requests`に行が入らなくなり、�
 索引は4つにする。
 
 - `executions_active_idx`: `(due_at) WHERE status IN ('waiting', 'pending', 'sending')`。終わった行を含まない部分索引なので、過去の実行が増えても、送る行を引く費用は変わらない
-- `executions_hook_active_idx`: `(hook_id, due_at) WHERE status IN ('waiting', 'pending', 'sending')`。同じHookの送信中の行と、止めたHookの待っている行を引く。これが無いと、`delayMinutes`の`waiting`が溜まったときに、取るたびにその全部を読む（8.3）
+- `executions_hook_active_idx`: `(hook_id, status, due_at) WHERE status IN ('waiting', 'pending', 'sending')`。同じHookの送信中の行と、止めたHookの待っている行を引く。これが無いと、`delayMinutes`の`waiting`が溜まったときに、取るたびにその全部を読む。`status`を2列目に置くのは、送信中の行を`status = 'sending'`で直接引くためである。`(hook_id, due_at)`では、送れない`pending`が溜まると、取る文の読む量が行の数の2乗で増えた（8.3）
 - `executions_started_idx`: `(started_at, hook_id)`。1時間の件数を数える
 - `executions_hook_idx`: `(hook_id, created_at)`。Hookごとの一覧に使う
 
@@ -959,6 +961,7 @@ Phase 1と同じく、`Executor`を`test/helpers/sqlite.ts`のbun:sqliteに差�
 
 - 付録Aの文は、`EXPLAIN QUERY PLAN`の結果に、`observation_events`と`executions`の`SCAN`が出ないことをテストで見る。別名（`e`、`b`）と、部分索引を使う`SCAN`も含める。部分索引の全部を読む`SCAN`は、`waiting`が溜まると表の全部を読むのと同じになるためである（8.3）
 - 計画は、`waiting`を10万行と、期限の来た`pending`を同じHookに1行入れたデータで見る。ANALYZEを流した場合と流さない場合の両方で見る。15.6の誤りは、`waiting`の無いデータでは計画にも数にも出なかった
+- 送る時刻が来たのに送れない`pending`は、`SEARCH`なので計画には出ない。止めたHookの`pending`を1万行入れたデータで、取る文と片づけの文が返すまでの手数が、行の数に比例して増えないことを見る
 - 1回の`tick`で`Executor.batch`が呼ばれた回数を数え、上限いっぱいの入力で50回以内であることを見る
 
 ### 14.2 手元の開発サーバー
@@ -1036,12 +1039,16 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 - 終わった実行が数十万件に増えたときに、1件を取る文にかかる時間。計画は見たが、時間は測っていない
 - 止まったことのEvent（7.4）と、15.6で直した付録Aの文は、試作に入れていない。sqlite3で文を流しただけで、D1の`rows_read`は測っていない
 - 10.2のpathの食い違いは、Honoだけで確かめた。Voidの開発サーバーでは確かめていない
+- `lost`と`expired`の文は、送る時刻の来た動いている行を全部たどる。429の行は7.2で外したが、全体の上限（8.1）で送れない間の`pending`は残る。その数は、その間に合ったEventの数までである。多いときの読む行の量は測っていない
+- Hookを止めたときの取り消しは、1つの文でそのHookの動いている行を全部書き換える。D1は、数十万行を書き換える1つの文を実行の上限で断る（D1のLimits）。`waiting`が数十万行あるHookを止めたときの動きは確かめていない
 
 ### 15.6 見直しで確かめたこと
 
 設計を書いた人とは別の人が、2026-12-17に確かめた。台本と出力は、本体のcheckoutの`artifacts/18/`に置き、repoには入れていない。どれも1回だけである。
 
-付録Aの文は、macOSのsqlite3 3.54.0で流し、`.stats`の数を見た。全件の走査の段数（Fullscan Steps）と、VMの段数である。D1の`rows_read`ではない。データは、`observation_events`5万行、終わった実行5,000行、期限の来た`pending`9行（うち1行は`waiting`を持つHook）、送信中1行、`delayMinutes`のHookの`waiting`10万行である。
+付録Aの文は、macOSのsqlite3 3.54.0で流し、`.stats`の数を見た。全件の走査の段数（Fullscan Steps）と、VMの段数である。D1の`rows_read`ではない。データは、`observation_events`5万行、終わった実行5,000行、期限の来た`pending`8行（うち1行は`waiting`を持つHook）、送信中1行、`delayMinutes`のHookの`waiting`10万行である。表の数は、索引を`(hook_id, due_at)`にした形で測った。
+
+12.1の最後の形（`(hook_id, status, due_at)`）では、付録Aの16の文をこの文書から取り出し、同じデータで`EXPLAIN QUERY PLAN`を見た。ANALYZEのあり・なしの両方で、`executions`と`observation_events`を`SCAN`する文は無かった。前の版の14の文では、5つが`SCAN`した。
 
 | 文 | 前の版、ANALYZEあり | 直した版、ANALYZEあり | 直した版、ANALYZEなし |
 | --- | --- | --- | --- |
@@ -1053,14 +1060,15 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 - 直した版は、`executions_hook_active_idx`を足し、`+hook_id`をやめ、`lost`、`expired`、送信中の行を見る条件に`due_at <= ?`を足した形である
 - 索引だけを足し、送信中の行を見る条件に`due_at <= ?`を足さない形では、1件を取る文がVM 500,646段だった。`waiting`を持つHookの実行を取るときに、そのHookの`waiting`を全部たどる
 - 取り消しは、直した版でも、そのHookの動いている行を全部たどる。Hookが有効なときも同じだった。そのため、結果が`failed`のときだけ`batch`に入れる（付録A）
-- `waiting`が1万行のとき、前の版の`lost`と`expired`は、tickごとに合わせて約2万行を走査した。1日では約2,900万行になり、無料プランの1日の量（読む行500万）を超える。超えると、webhookの書き込みも失敗する
+- `waiting`が1万行のとき、前の版の`lost`と`expired`は、tickごとに合わせて約2万段の全件の走査をした。1日に直すと約2,900万で、これを読む行と見ると、無料プランの1日の量（読む行500万）を超える。超えると、そのアカウントのD1に問い合わせられなくなり、webhookの書き込みも失敗する（[D1のPricing](https://developers.cloudflare.com/d1/platform/pricing/)、2026-12-16に読んだ）
+- 送る時刻が来たのに送れない`pending`（429で止めたHookの行）を1万行入れると、ANALYZEの無い計画で、1件を取る文が、`(hook_id, due_at)`の索引ではVM 500,330,248段になった。行ごとに、同じHookの行を全部たどる。`(hook_id, status, due_at)`ではVM 360,251段、止めるときに`due_at`を`paused_until`へ送った形ではVM 252段だった。片づけの2つの文は、送った形でVM 25段と22段、送らない形でVM 50,024段と50,021段だった
 - `waiting`の無いデータでは、前の版も直した版も差が出なかった。15.4で見落とした理由である
 
 止める文と、止まったことのEventの文。
 
 - 付録Aの`hooks`のUPDATEは、人が止めたHookでも、送っている途中だった実行が失敗で終わると、`stopped_reason`を`consecutive_failures`に、`stopped_at`をその時刻に書き換えた。`enabled = 1`を条件に足した文は書き換えなかった
-- 止めた`batch`で、7.4のEventが1行入った。同じ`batch`をもう一度流しても、1行のままだった
 - 持ち時間が切れて別のtickが取り直した実行に、遅れて戻ったtickが失敗を書くと、付録Aの前の版ではHookが止まった。1つ目の文が書いた行があることを条件にした文では、数えず、止めなかった
+- 付録Aの最後の形の文をこの文書から取り出し、値を入れてbun:sqliteで8つの場合を流した。3回目の失敗、`lost`で終えた3回目の失敗、1時間の上限のそれぞれで、Hookが止まり、7.4のEventが1行入った。同じ停止のEventをもう一度書いても1行のままだった。人が止めた後の失敗、取り直された実行の遅れた結果、もう止まっていたHookでは、Eventは入らず、止まった理由も変わらなかった。429では、同じHookの`pending`の`due_at`が`paused_until`へ移り、`waiting`は動かなかった
 
 pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、届いたrouteを比べた。
 
@@ -1115,7 +1123,7 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 | A | マイグレーションが12.1のとおり（索引は4つ。部分索引のWHEREは`ACTIVE`の定数から作る）で、`void db generate`を流し直しても差分が出ない。`replay-compare.sh`と`core-compare.sh`がPASS。`src/server/tick.ts`は段を呼ぶ順番まで書き、まだどこからも呼ばない |
 | B | 10.2の表の全部の組み合わせと、人が書く要求の確認をテストで見る。`/api/items`と`/api/links`への要求は、メソッドを問わずいまと同じ判定になる。読むトークンで、`POST /api/%68ooks`のように書き方を変えた書くpathが断られる（15.6）。6.1と10.4の断る値（`hook`を含む）を`settings.test.ts`で見る。新しいキーを書かない設定から、いまと同じvarsができる（足した名前は空）。`replay-compare.sh`がPASS。READMEの英日に、足した設定のキーと`HOOK_SECRETS`の入れ方を書く |
 | C | 9つの演算、`any`、`not`、値が無いとき、継承した名前をテストで見る。5.3の手順を、書く`batch`の前で止めて流し直すテストがある。写した古い行、24時間を過ぎた行、深さ5のEventが5.5と8.1のとおりになる。要求を組み立てられないEventで、`request`がnullの`pending`ができる。headerに差し込む値に`{{`があるEventも同じになる。8.3の計画のテストがあり、`waiting`が10万行あっても判定の文が`executions`を`SCAN`しないことを`EXPLAIN QUERY PLAN`で見る（14.1） |
-| D | 7.1の表の全部の行、`Retry-After`の2つの形と上下の限り、3件続けた停止、1時間の上限、全体の上限、2本を重ねた取り合いをテストで見る。`executions`のどの列にも、秘密の値が残らない。7.4のEventが、止める3つの`batch`のそれぞれで1行だけ入り、人が止めたときと、もう止まっていたときには入らない。人が止めた後に送信中の実行が失敗で終わっても、止まった理由と時刻が書き換わらない。取り直された実行に遅れて戻った結果では、失敗を数えない。`request`がnullの`pending`は、送らずに`failed`（`template`）になり、失敗に数える。`waiting`が10万行あっても、付録Aの文が`executions`を`SCAN`しないことを`EXPLAIN QUERY PLAN`で見る（14.1） |
+| D | 7.1の表の全部の行、`Retry-After`の2つの形と上下の限り、3件続けた停止、1時間の上限、全体の上限、2本を重ねた取り合いをテストで見る。`executions`のどの列にも、秘密の値が残らない。7.4のEventが、止める3つの`batch`のそれぞれで1行だけ入り、人が止めたときと、もう止まっていたときには入らない。人が止めた後に送信中の実行が失敗で終わっても、止まった理由と時刻が書き換わらない。取り直された実行に遅れて戻った結果では、失敗を数えない。`request`がnullの`pending`は、送らずに`failed`（`template`）になり、失敗に数える。429で止めたとき、同じHookの`pending`の`due_at`が`paused_until`へ移る。`waiting`が10万行あっても、付録Aの文が`executions`を`SCAN`しないことを`EXPLAIN QUERY PLAN`で見る（14.1） |
 | E | 4.6のAPIが動く。版の違う`PATCH`が409になる。`test`の応答に秘密の値が入らない。`targets`が空なら、tickがD1を1回も呼ばない。1回のtickの`batch`が50回以内である。`replay-compare.sh`と`core-compare.sh`がPASS。Gの台本がPASS。READMEの英日に、APIの使い方、止め方、止まったことの知らせ方（7.4の例）、ループの注意、差し込む値の注意、費用、写す台本を流すときの注意を書く |
 | F | 10.3の断る順番と、10.4の名前の決まりをテストで見る。`causedBy`の無いEventの文が、変える前と同じ文字列である。深さ4の実行からのEventが深さ5になる |
 | G | 15.2の表の全部の行と、`delayMinutes`、時刻のHook、`POST /api/events`からの連鎖が深さで止まること、watchの変化と無変化、Hookが自動で止まったときに知らせのHookが1回だけ送ることを、手元の開発サーバーで判定する。yonabeのHookの要求が、いまの経路が偽のYonabeへ送る要求と同じことを見る。判定を1か所変えた版でFAILになる |
@@ -1206,7 +1214,7 @@ Hookの本文に書いた値は、privateのrepoの題や本文でも宛先へ�
 判定で読む3つの文（1つの`batch`）。
 
 ```sql
-SELECT h.id, h.version, h.after_event_id, h.active_since, v.definition
+SELECT h.id, h.version, h.after_event_id, h.active_since, h.paused_until, v.definition
 FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.enabled = 1;
 
 SELECT max(id) AS m FROM observation_events;
@@ -1220,7 +1228,7 @@ WHERE id > max(
 ORDER BY id LIMIT 50;
 ```
 
-判定で書く文（1つの`batch`）。1つ目を、合ったHookとEventの組ごとに並べる。
+判定で書く文（1つの`batch`）。1つ目を、合ったHookとEventの組ごとに並べる。`paused_until`が今より先のHookの行は、`due_at`を`paused_until`にする（7.2）。
 
 ```sql
 INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at)
@@ -1259,7 +1267,7 @@ WHERE id = (
 RETURNING id, hook_id, hook_version, attempts, max_attempts, request;
 ```
 
-結果を書く文（1つの`batch`）。2つ目から4つ目の文の番号は、`?1`が新しいstatus、`?2`が`failed`なら1、`?3`が429で止める時刻、`?4`が今、`?5`がHookのid、`?6`が実行のid、`?7`が`error_code`である。1つ目の文は`updated_at`を`?4`と同じ値にする。1つ目の最後の条件は、持ち時間が切れて別のtickが取り直した実行を、遅れて戻ったtickが書き換えないためにある。
+結果を書く文（1つの`batch`）。2つ目から5つ目の文の番号は、`?1`が新しいstatus、`?2`が`failed`なら1、`?3`が429で止める時刻、`?4`が今、`?5`がHookのid、`?6`が実行のid、`?7`が`error_code`である。1つ目の文は`updated_at`を`?4`と同じ値にする。1つ目の最後の条件は、持ち時間が切れて別のtickが取り直した実行を、遅れて戻ったtickが書き換えないためにある。
 
 ```sql
 UPDATE executions SET status = ?, response_status = ?, response_excerpt = ?, error_code = ?, error = ?, due_at = coalesce(?, due_at),
@@ -1287,10 +1295,15 @@ ON CONFLICT(source, dedup_key) DO NOTHING;
 
 UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', finished_at = ?4, updated_at = ?4
 WHERE <ACTIVE> AND hook_id = ?5 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?5) = 0;
+
+-- 429で止めたとき（?3がnullでない）だけ入れる
+UPDATE executions SET due_at = ?3, updated_at = ?4
+WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at < ?3;
 ```
 
 - 2つ目の`enabled = 1`は、もう止まっているHookを止め直さないためにある。人が止めた後に送信中の実行が失敗で終わっても、`stopped_reason`と`stopped_at`を書き換えず、Eventも書かない
 - 2つ目の最後の条件は、1つ目の文がこの実行を書いたときだけ数えるためにある。取り直された実行には、別のtickの持ち時間が入っている
+- 5つ目の文は、429で止めたときだけ入れる。止めている間に送れない行を、送る時刻の来た行の索引の範囲から外す（7.2）
 - 3つ目と4つ目の文は、結果が`failed`のときだけ`batch`に入れる。4つ目は、Hookが有効なときも、そのHookの動いている行を全部たどるためである（15.6）
 - `lost`で終えた行のHookには、Hookごとに2つ目から4つ目の文を並べ、1つの`batch`で流す。2つ目の最後の条件は`EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'failed' AND error_code = 'lost' AND finished_at = ?4)`に替え、`?4`は`lost`の文の時刻にする
 
