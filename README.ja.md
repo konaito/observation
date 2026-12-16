@@ -534,9 +534,9 @@ bun scripts/backfill-core.ts --remote --apply
 - コードだけを前のコミットに戻して、デプロイし直してもかまいません。そのときも、`db/migrations/`のSQLと`meta/`、`db/schema.ts`の表は、そろえて残します
 - Cron Triggerのある版から戻すときは、`void project rollback`の出力に`This rollback keeps the current domains, routes, and schedules.`の行があるかを見ます
   - この行が無ければ、VoidはCron Triggerを戻す先の版に合わせます。戻す先の版に無ければ、Cron Triggerは消えます
-  - この行があれば、Cron Triggerは残ります。2つの版のどちらかを`void secret put`が作ったときに、こうなります。その版はtriggerの記録を持たないためです。残ったCron Triggerは、戻した先のコードを`bunx void deploy --platform cloudflare`で出し直すと消えます
-  - 前のコードを`void deploy`で出し直したときも、そのコードに無いCron Triggerは消えます
-- Cron Triggerが消えた後も数分の間は、Cloudflareが予定どおりにWorkerを呼びます。Cron Triggerの無い版は、何もせずにエラー無しで終わります。2026-12-17にVoid 1.14.0で試すと、4〜8分続きました。Cron Triggerが残っていれば、消すまで続きます
+  - この行があれば、Cron Triggerは残ります。2つの版のどちらかがtriggerの記録を持たないときに、こうなります。`void secret put`が作った版は、この記録を持ちません
+  - 1つ上の手順でCron Triggerの無いコードを出し直すと、どちらの場合もCron Triggerは消えます
+- Cron Triggerが消えた後も、数分の間はCloudflareが予定どおりにWorkerを呼びます。Cloudflareの文書では、最大15分かかります。Cron Triggerの無い版は、何もせずにエラー無しで終わります。2026-12-17にVoid 1.14.0で3回試すと、3分半から8分続きました。Cron Triggerが残っていれば、消すまで続きます
 - 戻している間に届いたwebhookは、既存の表にだけ入ります。新しい版に戻したら、`scripts/backfill-core.ts`を流し直します
 - `void db restore`は使いません。戻した時点より後に届いた行が消えます
 
