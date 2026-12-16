@@ -8,7 +8,7 @@ evidence_dir() {
   mktemp -d "$base/$(date -u +%Y%m%dT%H%M%SZ)-$1-XXXXXX"
 }
 
-# yonabe-check.ts の LIKE '<RUN>-%' で _ が任意の1文字になり、fake-yonabe.ts は repo の名前の最後の - の後で応え方を決めるので、英数字と - だけで作る
+# yonabe-local.sh と minimal-local.sh の LIKE '<RUN>-%' で _ が任意の1文字になり、fake-yonabe.ts は repo の名前の最後の - の後で応え方を決めるので、英数字と - だけで作る
 run_id() {
   echo "$1$(date +%s)-$$"
 }
@@ -18,33 +18,33 @@ in_main_shell() {
 }
 MAIN_SHELL="$(exec sh -c 'echo $PPID')"
 
-# .env と手元の D1（.void）は作業ツリーに1つなので、それを使う台本は同じ作業ツリーでは1本ずつしか流せない
+# .env と手元の D1（.void）は作業ツリーに1つなので、それを使う台本は同じ作業ツリーでは1本ずつしか流せない。
+# ロックは pid を指す symlink にする。作るのと pid を書くのが1回で済むので、2本目が pid の無いロックを見ることが無い
 lock_worktree() {
-  local other
-  LOCK="$(git -C "$REPO" rev-parse --absolute-git-dir)/verify-observation.lock"
-  if ! mkdir "$LOCK" 2>/dev/null; then
-    other="$(cat "$LOCK/pid" 2>/dev/null || true)"
+  local path other
+  path="$(git -C "$REPO" rev-parse --absolute-git-dir)/verify-observation.lock"
+  if ! ln -s "$$" "$path" 2>/dev/null; then
+    other="$(readlink "$path" 2>/dev/null || true)"
     if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
-      LOCK=""
       fail "同じ作業ツリーで別の台本（pid ${other}）が走っている。.env と手元の D1 を使い合うので、終わってから流す"
     fi
-    rm -rf "$LOCK"
-    mkdir "$LOCK" || { LOCK=""; fail "$LOCK を作れない"; }
+    rm -f "$path"
+    ln -s "$$" "$path" 2>/dev/null || fail "${path} を作れない"
   fi
-  echo $$ > "$LOCK/pid"
+  LOCK=$path
 }
 unlock_worktree() {
-  [ -n "${LOCK:-}" ] && [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK"
+  [ -n "${LOCK:-}" ] && [ "$(readlink "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"
   return 0
 }
 
 PIDS=""
 TAKEN=""
-# 探し始めを pid でずらす。同じ下端から探すと、同時に流した台本が毎回同じポートを取り合う
+# 探し始めを毎回乱数で決める。同じ所から探すと、同時に流した台本が同じポートを取り合い、負けた2本がそろって次の番号へ進んでまた取り合う
 pick_port() {
-  local lo=$1 n=$(( $2 - $1 + 1 )) i p
+  local lo=$1 n=$(( $2 - $1 + 1 )) start=$RANDOM i p
   for i in $(seq 0 $(( n - 1 ))); do
-    p=$(( lo + ( $$ + i ) % n ))
+    p=$(( lo + ( start + i ) % n ))
     case " $TAKEN " in *" $p "*) continue ;; esac
     lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1 && continue
     TAKEN="$TAKEN $p"
@@ -109,15 +109,17 @@ ready() {
   return 1
 }
 
-# await_server <名前> <パス> <秒>: ready を待ち、立たなければ別のポートで5回まで立て直す。立った後の <名前>_PORT を使う
+# await_server <名前> <パス> <秒>: ready を待ち、立たなければ別のポートで8回まで立て直す。立った後の <名前>_PORT を使う。
+# 立て直す前に乱数で待つのは、vite の inspector のポート（9229 から上）を同時に立てた vite と取り合って落ちることがあるため
 await_server() {
   local name=$1 path=$2 secs=$3 tries pid port argsvar="${1}_ARGS"
-  for tries in 1 2 3 4 5; do
+  for tries in 1 2 3 4 5 6 7 8; do
     eval "pid=\$${name}_PID port=\$${name}_PORT"
     ready "$pid" "$port" "$path" "$secs" && return 0
     stop_pid "$pid" "${KIDS_UNDER:-}"
     echo "$name: port $port で立たないか、ほかの pid もそのポートで LISTEN している（${tries}回目）" >&2
-    [ "$tries" = 5 ] && break
+    [ "$tries" = 8 ] && break
+    sleep "$(( RANDOM % 2 )).$(( RANDOM % 10 ))"
     eval "launch $name ${!argsvar}" || return 1
   done
   return 1

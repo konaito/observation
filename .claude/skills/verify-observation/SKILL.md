@@ -25,8 +25,8 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 - local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1（`.void`）を使うので、同じ作業ツリーでは1本ずつ順に流す。走っている間は git の作業ツリーの dir（`git rev-parse --absolute-git-dir`）に `verify-observation.lock` を置き、同じ作業ツリーで2本目を流すと「別の台本が走っている」で止まる
 - 別の作業ツリーで流している台本とは同時に流せる。`.env` と `.void` は作業ツリーごとにあり、証拠の dir は乱数の6文字で分かれる
 - replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
-- サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、pid でずらした所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて別のポートで5回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
-- 2つの作業ツリーで8本ずつを同時に流した2回（2026-12-17）では、16本中4本で立て直しが起きた。3本は、開発サーバーの inspector のポート（9229 から上で空いているもの）を2つの vite が同時に選び、片方が `EADDRINUSE` で落ちた。1本は、2つの replay-compare.sh が同じポートを選び、片方が `Port 5420 is already in use` で落ちた。どれも別のポートで立て直して PASS になった
+- サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、毎回乱数で決めた所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて0〜2秒待ち、別のポートで8回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
+- 立て直しは、同じポートの取り合い（`Port <N> is already in use`）と、開発サーバーの inspector のポート（9229 から上で空いているもの）の取り合い（`EADDRINUSE`）で起きる。2026-12-17 に replay-compare.sh を同じ作業ツリーから4本同時に1回流した。探し始めを pid でずらしていた版では、取り合いに負けた2本がそろって次の番号へ進み、1つのサーバーで4回まで立て直した。乱数にした版では、どのサーバーも2回目までに立った
 - webhook の delivery と repo の名前に入れる RUN は `<頭の文字><UNIX 秒>-<pid>` なので、同じ秒に始めた2本でも重ならない
 
 ## local.sh
