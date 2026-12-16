@@ -150,7 +150,7 @@ test("宛先は https:// とホスト名だけ。パス、ポート、IP アド�
     "https://notify.example.com#a",
     "https://notify.example.com:443",
     "https://notify.example.com:8443",
-    "https://user:pass@notify.example.com",
+    "https://user:pass@example.com",
     "https://notify.example.com.",
     "https://NOTIFY.example.com",
     " https://notify.example.com",
@@ -209,7 +209,7 @@ test("足したキーの誤りの文に、書いた値を出さない", () => {
   const secret = "s3cr3t-value"
   const inputs = [
     { ...base, HOOK_SECRETS: secret },
-    { ...base, targets: { notify: { origin: `https://${secret}:x@notify.example.com` } } },
+    { ...base, targets: { notify: { origin: `https://${secret}:x@example.com` } } },
     { ...base, targets: { notify: { origin: "https://notify.example.com", token: secret } } },
     { ...base, targets: { notify: secret } },
     { ...base, targets, watches: [{ ...watch, path: `/a b?token=${secret}` }] },

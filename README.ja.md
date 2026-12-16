@@ -373,6 +373,7 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 | `database` | `name`と同じ | D1のデータベースの名前 |
 | `access.teamDomain`、`access.aud` | なし | Accessのチームとアプリ。`access`が無い間は、Workerに外から届く住所を付けません |
 | `access.apiClientIds` | なし | `/api/`を読めるサービストークンのClient ID |
+| `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | まだ作っている途中のHookのためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
@@ -389,6 +390,56 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | `GITHUB_WEBHOOK_SECRET` | いつも |
 | `YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN` | Yonabeを使うとき |
 | `YONABE_MODEL` | Yonabeを使うとき。無くても動きます |
+| `HOOK_SECRETS` | トークンや鍵を送るHookを使うとき。[Hookのためのキー](#hookのためのキー)を見てください |
+
+### Hookのためのキー
+
+Hookは、選んだイベントが届いたときにHTTPの要求を送る仕組みです。まだ作っている途中です（[#18](../../issues/18)）。次のキーは今から書けますが、使う処理はまだありません。書かなければ、何も変わりません。
+
+```json
+"access": {
+  "teamDomain": "https://example.cloudflareaccess.com",
+  "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+  "apiClientIds": [],
+  "hookClientIds": ["00000000000000000000000000000000.access"],
+  "eventClients": [{ "clientId": "00000000000000000000000000000000.access", "source": "ci" }]
+},
+"targets": { "notify": { "origin": "https://notify.example.com" } },
+"watches": [{ "id": "status", "target": "notify", "path": "/status.json" }]
+```
+
+| キー | 意味 |
+| --- | --- |
+| `access.hookClientIds` | Hookを読み書きできるサービストークンのClient ID |
+| `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`は使えません |
+| `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります |
+| `watches` | 定期に読むURL。中身が変わると、イベントになります |
+
+- `hookClientIds`と`eventClients`を書かなければ、Hookを変えられるのも、イベントを送れるのも、ブラウザでログインした自分だけです
+- `apiClientIds`のトークンは、Hookを読めますが、変えられません。すでに配ったトークンに、書く権限は増えません
+- 宛先がこのWorkerと同じCloudflareのゾーンにあると、要求はその宛先のAccessのログインとWAFの規則を通らずに届きます
+
+`watches`の1件には、次のキーを書きます。
+
+| キー | 既定 | 意味 |
+| --- | --- | --- |
+| `id` | 必須 | 自分で決める名前 |
+| `target` | 必須 | `targets`にある名前 |
+| `path` | 必須 | 読むパス。`/`で始めます |
+| `everyMinutes` | `15` | 読む間隔（分）。最小は5です |
+| `select` | 全体 | 応答のJSONのうち、比べる部分。例は`incidents`や`page.status`です。時刻のように毎回変わる値を外すために使います |
+| `headers` | なし | 付けるheader。秘密の値は、値そのものではなく`{{secret.<名前>}}`と書きます |
+
+秘密の値は、Workerの1つのsecret`HOOK_SECRETS`に、1行のJSONでまとめて入れます。外側のキーは`targets`の名前、内側のキーは`{{secret.<名前>}}`に書く名前です。要求に差し込めるのは、その宛先の値だけです。
+
+```sh
+bunx void secret put HOOK_SECRETS
+```
+
+値を尋ねられるので、`{"notify":{"token":"自分のトークン"}}`のように入れます。headerには`"authorization": "Bearer {{secret.token}}"`と書けます。
+
+- 値に使えるのは、ASCIIの表示できる文字だけです。JSONの全体は5KBまでです
+- もう一度流すと、全体が置き換わります。前の値はCloudflareから読み出せません。控えを安全な場所に残し、1つ足すときも全体を入れ直してください
 
 ## 保存するもの
 
