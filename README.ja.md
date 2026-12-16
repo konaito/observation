@@ -374,6 +374,7 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 | `access.teamDomain`、`access.aud` | なし | Accessのチームとアプリ。`access`が無い間は、Workerに外から届く住所を付けません |
 | `access.apiClientIds` | なし | `/api/`を読めるサービストークンのClient ID |
 | `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | まだ作っている途中のHookのためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
+| `sources` | なし | まだ作っている途中の、GitHub以外の外部サービスを観測するためのキー。今は形を検査するだけで、書いても何も読みません。形は[設計](docs/design/phase-4-sources.md)の3.2と7章にあります |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
@@ -411,7 +412,7 @@ Hookは、選んだイベントが届いたときにHTTPの要求を送る仕組
 | キー | 意味 |
 | --- | --- |
 | `access.hookClientIds` | Hookを読み書きできるサービストークンのClient ID |
-| `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`は使えません |
+| `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`は使えません |
 | `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります |
 | `watches` | 定期に読むURL。中身が変わると、イベントになります |
 

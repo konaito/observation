@@ -221,6 +221,10 @@ describe("Hook の表", () => {
       "failures INTEGER NOT NULL",
       "last_error TEXT",
       "updated_at INTEGER NOT NULL",
+      "stopped_reason TEXT",
+      "stopped_at INTEGER",
+      "stopped_fingerprint TEXT",
+      "last_success_at INTEGER",
     ])
     expect(defaults(db, "jobs")).toEqual({ failures: "0" })
   })
@@ -317,5 +321,70 @@ describe("test/helpers/sqlite.ts の Executor", () => {
     const { db, exec } = migratedExecutor()
     await expect(exec.batch([insertEvent("b"), { sql: "INSERT INTO resources (id) VALUES (?)", params: ["test:x"] }])).rejects.toThrow()
     expect(db.query("SELECT count(*) AS n FROM observation_events").get()).toEqual({ n: 0 })
+  })
+})
+
+const SOURCES_MIGRATION = "20261216182504_opposite_toxin"
+const JOB_COLUMNS = ["stopped_reason", "stopped_at", "stopped_fingerprint", "last_success_at"]
+
+describe("外部サービスの Source のマイグレーション", () => {
+  test("表を1つ、索引を2つ、null を許す列を4つ足すだけ", () => {
+    expect(migrationTags().filter((t) => t > HOOKS_MIGRATION)).toContain(SOURCES_MIGRATION)
+    const statements = migrationStatements(SOURCES_MIGRATION)
+    expect(statements.map((s) => s.split("\n")[0])).toEqual([
+      "CREATE TABLE `source_credentials` (",
+      "ALTER TABLE `jobs` ADD `stopped_reason` text;",
+      "ALTER TABLE `jobs` ADD `stopped_at` integer;",
+      "ALTER TABLE `jobs` ADD `stopped_fingerprint` text;",
+      "ALTER TABLE `jobs` ADD `last_success_at` integer;",
+      "CREATE INDEX `observation_events_source_received_idx` ON `observation_events` (`source`,`received_at`);",
+      "CREATE INDEX `resources_source_observed_idx` ON `resources` (`source`,`observed_at`);",
+    ])
+  })
+
+  test("前の版の D1 に当てても、既存の表の行は変わらず、足した4列は null", () => {
+    const db = databaseBefore(SOURCES_MIGRATION)
+    fillEveryColumn(db)
+    const before = Object.fromEntries(tableNames(db).map((t) => [t, rowsOf(db, t)]))
+    expect(Object.keys(before)).toEqual([...OLD_TABLES, ...CORE_TABLES, ...HOOK_TABLES].sort())
+
+    for (const sql of migrationStatements(SOURCES_MIGRATION)) db.exec(sql)
+
+    expect(tableNames(db)).toEqual([...Object.keys(before), "source_credentials"].sort())
+    const added = Object.fromEntries(JOB_COLUMNS.map((c) => [c, null]))
+    for (const [table, rows] of Object.entries(before)) expect(rowsOf(db, table)).toEqual(table === "jobs" ? rows.map((r) => ({ ...r, ...added })) : rows)
+  })
+
+  test("前の版の Worker が書く jobs の文は、列を足した後もそのまま通る", () => {
+    const db = migratedDatabase()
+    db.exec("INSERT INTO jobs (name, updated_at) VALUES ('poll:watch:status', 1)")
+    db.exec("UPDATE jobs SET position = '{}', next_at = 2, lease_until = NULL, failures = 0, last_error = NULL, updated_at = 2 WHERE name = 'poll:watch:status'")
+    expect(rowsOf(db, "jobs")).toMatchObject([{ position: "{}", next_at: 2, failures: 0, ...Object.fromEntries(JOB_COLUMNS.map((c) => [c, null])) }])
+  })
+})
+
+describe("外部サービスの Source の表と索引", () => {
+  const db = migratedDatabase()
+  const planOf = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...Array(db.prepare(sql).paramsCount).fill("1")) as { detail: string }[]).map((r) => r.detail)
+
+  test("source_credentials は name が主キーで、どの列も null を許さない", () => {
+    expect(columns(db, "source_credentials")).toEqual(["name TEXT NOT NULL pk1", "version INTEGER NOT NULL", "secret_fingerprint TEXT NOT NULL", "ciphertext TEXT NOT NULL", "iv TEXT NOT NULL", "updated_at INTEGER NOT NULL"])
+    expect(defaults(db, "source_credentials")).toEqual({})
+  })
+
+  test("2つの索引は、source と時刻の順", () => {
+    expect(indexColumns(db, "observation_events_source_received_idx")).toEqual(["source", "received_at"])
+    expect(indexColumns(db, "resources_source_observed_idx")).toEqual(["source", "observed_at"])
+  })
+
+  test.each([
+    ["最後に受けた時刻", "SELECT received_at FROM observation_events WHERE source = ? ORDER BY received_at DESC LIMIT 1", "observation_events_source_received_idx"],
+    ["期間を過ぎた Event", "SELECT rowid FROM observation_events WHERE source = ? AND received_at < ? ORDER BY received_at LIMIT 200", "observation_events_source_received_idx"],
+    ["期間を過ぎた Resource", "SELECT id FROM resources WHERE source = ? AND observed_at < ? ORDER BY observed_at LIMIT 100", "resources_source_observed_idx"],
+  ])("%s は索引だけで引き、表を全部読まず、並べ替えもしない", (_, sql, index) => {
+    const plan = planOf(sql)
+    expect(plan.length).toBe(1)
+    expect(plan[0]).toStartWith("SEARCH ")
+    expect(plan[0]).toContain(`INDEX ${index} `)
   })
 })

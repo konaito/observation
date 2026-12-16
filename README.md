@@ -374,6 +374,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `access.teamDomain`, `access.aud` | none | Your Access team and application. Without `access`, the Worker gets no public address at all |
 | `access.apiClientIds` | none | Client IDs of the service tokens that may read `/api/` |
 | `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For hooks, which are not finished yet. See [Keys for hooks](#keys-for-hooks) |
+| `sources` | none | For observing services other than GitHub, which is not finished yet. Today the keys are only checked, and nothing is read. The [design](docs/design/phase-4-sources.md) (in Japanese, 3.2 and chapter 7) has the format |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
@@ -411,7 +412,7 @@ A hook sends an HTTP request when an event you chose arrives. Hooks are still be
 | Key | Meaning |
 | --- | --- |
 | `access.hookClientIds` | Client IDs of the service tokens that may read and change hooks |
-| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual` or `hook` |
+| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook` or `source` |
 | `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused |
 | `watches` | URLs to read regularly. A change becomes an event |
 
