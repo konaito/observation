@@ -20,11 +20,15 @@ export type AccessToken = (ctx: Pick<PollContext, "fetch">) => Promise<string>
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const nameOf = (error: unknown) => (error instanceof Error ? error.name : typeof error)
 
+// ctx.fetch が cost を超えたときに投げる文（src/core/poll.ts）
+const OVER_COST = /^[a-z0-9-]+ が cost\.requests の \d+ 回を超えた$/
+
 /** 実行環境の例外の文は URL や応答の一部を含みうる。メールの検索の URL には送り主のアドレスが入るので、名前だけを残す */
 export async function googleFetch(ctx: Pick<PollContext, "fetch">, what: string, url: string, init: RequestInit): Promise<Response> {
   try {
     return await ctx.fetch(url, init)
   } catch (error) {
+    if (error instanceof Error && OVER_COST.test(error.message)) throw error
     throw new Error(`${what} につながらない（${nameOf(error)}）`)
   }
 }

@@ -442,6 +442,25 @@ describe("historyId が古くなったとき", () => {
     expect(new Set(run.keys().filter((k) => k.endsWith(":received"))).size).toBe(150)
   })
 
+  test("取り直しの途中に届いたメールを落とさない", async () => {
+    const { run, gmail } = await started()
+    const early = gmail.deliver({ at: T0 + MINUTE })
+    gmail.historyId += 100
+    gmail.oldest = gmail.historyId
+    const during: string[] = []
+    let resyncing = 0
+    gmail.before = (url) => {
+      // getProfile と最初の検索の、どちらが先でも、その間に1通届く
+      const isFirstOfResync = url.pathname.endsWith("/profile") || url.pathname.endsWith("/messages")
+      if (isFirstOfResync && ++resyncing === 2) during.push(gmail.deliver({ at: T0 + 5 * MINUTE }).id)
+      return undefined
+    }
+    await run.drain(T0 + 5 * MINUTE)
+    await run.drain(T0 + 10 * MINUTE)
+    expect(during).toHaveLength(1)
+    expect(run.keys().filter((k) => k.endsWith(":received")).sort()).toEqual([early.id, ...during].map((id) => `${id}:received`).sort())
+  })
+
   test("取り直して足すメールが無ければ、次の間隔まで待つ", async () => {
     const { run, gmail } = await started()
     gmail.oldest = Number.MAX_SAFE_INTEGER

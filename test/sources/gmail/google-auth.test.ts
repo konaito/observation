@@ -70,7 +70,7 @@ describe("authorize", () => {
 
     expect(shown.status).toBe(200)
     expect(await shown.text()).not.toContain(CODE)
-    expect(fetch(asked.redirect_uri)).rejects.toThrow()
+    await expect(fetch(asked.redirect_uri)).rejects.toThrow()
   })
 
   test("認可のたびに、state と code_verifier を変える", async () => {

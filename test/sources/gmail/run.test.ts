@@ -86,3 +86,10 @@ test("runPollers を通して、初めて、受信、返信、404 の取り直�
   for (const value of ["refresh-token", "example-client-secret", "ya29."]) expect(everything).not.toContain(value)
   for (const address of ["notes@", "owner@"]) expect(JSON.stringify(jobs(db))).not.toContain(address)
 })
+
+test("cost を超えたときは、Core の文が last_error に残る", async () => {
+  const { db, exec } = migratedExecutor()
+  const [gmail] = await pollers(secretOf("1//refresh-token"))
+  await runPollers(exec, [{ ...gmail, cost: { queries: 1, requests: 1 } }], T0, new FakeGmail().fetch)
+  expect(jobs(db)).toMatchObject([{ failures: 1, last_error: "gmail が cost.requests の 1 回を超えた" }])
+})
