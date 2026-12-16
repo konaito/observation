@@ -266,9 +266,10 @@ export const executions = sqliteTable(
     index("executions_active_idx")
       .on(t.dueAt)
       .where(sql`status IN ('waiting', 'pending', 'sending')`),
-    // Hook ごとの取り消しと、送信中の重なりの確認が、待っている行の溜まった Hook でも動いている行だけを読むようにする
+    // Hook ごとの取り消しと、送信中の重なりの確認に使う。status が2列目に無いと、送れない pending が溜まった Hook で、
+    // 1件を取る文の読む量が行の数の2乗で増えた（docs/design/phase-2-hooks.md の15.6）
     index("executions_hook_active_idx")
-      .on(t.hookId, t.dueAt)
+      .on(t.hookId, t.status, t.dueAt)
       .where(sql`status IN ('waiting', 'pending', 'sending')`),
     index("executions_started_idx").on(t.startedAt, t.hookId),
     index("executions_hook_idx").on(t.hookId, t.createdAt),

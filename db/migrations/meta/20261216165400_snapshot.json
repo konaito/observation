@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "42e34479-b09b-487e-a279-fb95cbda4762",
+  "id": "cbf25f00-52f6-453e-87f8-5c917f1e21a0",
   "prevId": "68fe9537-1c68-48e8-963d-50b81ff7dbdd",
   "tables": {
     "events": {
@@ -307,6 +307,7 @@
           "name": "executions_hook_active_idx",
           "columns": [
             "hook_id",
+            "status",
             "due_at"
           ],
           "isUnique": false,
