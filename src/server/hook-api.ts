@@ -112,7 +112,7 @@ export async function changeHook(exec: Executor, deps: HookDeps, caller: Caller,
   const given = input?.definition === undefined ? { problems: [] } : definitionIn(input.definition, deps)
   if (!input || problems.length > 0 || given.problems.length > 0) return invalid([...problems, ...given.problems])
   const updated = await updateHook(exec, id, { version: input.version, definition: given.definition, enabled: input.enabled, createdBy: caller.id, lockedApproval: caller.kind !== "person" }, deps.now())
-  return updated.ok ? ok({ hook: hookView(updated.hook) }) : refused(updated)
+  return updated.ok ? ok({ hook: hookView(updated.hook), cancelled: updated.cancelled }) : refused(updated)
 }
 
 export async function removeHook(exec: Executor, id: string, now: number): Promise<Reply> {
