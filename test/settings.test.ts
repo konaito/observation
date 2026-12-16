@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { LOCAL_SETTINGS, parseSettings, voidConfig } from "../lib/settings"
 import { costCeiling } from "../src/core/judge"
+import { AI_LIMITS, aiIn } from "../src/judges/settings"
 
 const example = () => JSON.parse(readFileSync(new URL("../observation.config.example.json", import.meta.url), "utf8"))
 const access = { teamDomain: "https://example.cloudflareaccess.com", aud: "0".repeat(64) }
@@ -405,6 +406,10 @@ test("ai は provider、model、price が要る。省いた limits は仮の値�
   expect(JSON.parse(aiVar(asked({ baseUrl: "http://127.0.0.1:5341" })())).baseUrl).toBe("http://127.0.0.1:5341")
   for (const key of ["provider", "model", "price"]) expect(() => parseSettings({ ...base, ai: without(ai, key) })).toThrow(`ai.${key}`)
 })
+test("Worker は AI_SETTINGS を設定と同じ形で読み、設定に ai が無ければ null になる", () => {
+  expect(aiIn({ AI_SETTINGS: aiVar(asked({})()) })).toEqual({ ...ai, provider: "anthropic", limits: AI_LIMITS })
+  for (const env of [{}, { AI_SETTINGS: aiVar(parseSettings(base)) }]) expect(aiIn(env)).toBeNull()
+})
 test("ai の形の違う値を断る", () => {
   const cases: [object, string][] = [
     [{ provider: "openrouter" }, "ai.provider must be one of anthropic"],
@@ -438,7 +443,7 @@ test("1回の最悪の額が usdPerCall を超える単価と上限の組を断�
 })
 test("ai.baseUrl は https:// の URL か、手元の http:// だけ", () => {
   for (const baseUrl of ["https://gateway.example.com", "https://gateway.example.com/v1/acme", "http://localhost:5341", "http://127.0.0.1:5341", "http://127.0.0.1/"]) expect(asked({ baseUrl })).not.toThrow()
-  for (const baseUrl of ["http://gateway.example.com", "http://127.0.0.1.example.com", "http://localhost.example.com", "http://0.0.0.0", "http://[::1]", "https://127.0.0.1", "https://localhost", "https://user:pass@example.com", "https://gateway.example.com?a=1", "https://gateway.example.com#a", "https://GATEWAY.example.com", "https://gateway.example.com/a/../b", "//gateway.example.com", "gateway.example.com", "ftp://gateway.example.com", "", 1, null])
+  for (const baseUrl of ["http://gateway.example.com", "http://127.0.0.1.example.com", "http://localhost.example.com", "http://0.0.0.0", "http://[::1]", "https://127.0.0.1", "https://localhost", "https://user:pass@example.com", "https://gateway.example.com?a=1", "https://gateway.example.com/?a=1", "https://gateway.example.com#a", "https://gateway.example.com/#a", "https://GATEWAY.example.com", "https://gateway.example.com/a/../b", "//gateway.example.com", "gateway.example.com", "ftp://gateway.example.com", "", 1, null])
     expect(asked({ baseUrl })).toThrow("ai.baseUrl must be")
 })
 
