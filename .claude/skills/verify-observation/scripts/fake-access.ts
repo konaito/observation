@@ -1,6 +1,8 @@
 // 偽の Cloudflare Access。鍵を自分で作り、公開鍵を /cdn-cgi/access/certs で返し、POST /sign に渡した値に署名した JWT を返す。
 // executions-local.sh が CF_ACCESS_TEAM_DOMAIN に向ける。鍵と JWT は、ファイルにもログにも書かない。
 // 使い方: bun fake-access.ts <port> <aud>
+export {}
+
 const [portArg, aud] = process.argv.slice(2)
 if (!portArg || !aud) {
   console.error("usage: bun fake-access.ts <port> <aud>")

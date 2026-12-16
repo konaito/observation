@@ -59,7 +59,7 @@ const shownAnswer = ({ status, body }: Answer) => ({ http: status, status: body?
 
 const shown = async (id: string): Promise<Row> => (await must("GET", `/api/executions/${encodeURIComponent(id)}`)).execution
 const stateOf = (id: string) => one("SELECT status, approval, error_code FROM executions WHERE id = ?", id)
-const eventsFrom = (executionId: string, source = "execution") =>
+const eventsFrom = (executionId: string, source = "execution"): Row[] =>
   rows("SELECT type, after, depth, resource_id FROM observation_events WHERE source = ? AND cause_execution_id = ? ORDER BY id", source, executionId).map((e) => ({ ...e, after: JSON.parse(e.after) }))
 
 /** 状態を読む時刻を、いまにする。1分から60分の間隔を待たない */
@@ -428,7 +428,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
   // README の「Hook に任せた」の行に出る状態と、Hook を止めない断り
   async "move:screen"(f) {
     const look = async (repo: string, number: number) => (await page(repo, number)).map((p) => p.hook ?? p.outcome)
-    const refused = []
+    const refused: Awaited<ReturnType<typeof label>>[] = []
     for (let i = 0; i <= STOP_AFTER_FAILURES; i++) refused.push(await label("move-s422"))
     await settle(f.hook)
     await ticks(2)

@@ -485,7 +485,7 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 元の形に戻すときは、次の順に進めます。
 
 1. Hookは有効のまま、`yonabe.hook`を消して[デプロイし直します](#更新)。ここから、また両方が頼みます
-2. 2分ほど待ち、`api "executions?hook=$HOOK&status=pending"`と`api "executions?hook=$HOOK&status=waiting"`の`executions`がどちらも空なのを見ます。空でなければ、空になるまで待ちます。Hookを先に止めると、出し直す直前に付けたラベルが、どちらからも頼まれずに終わります
+2. 2分ほど待ち、`api "executions?hook=$HOOK&status=pending"`と`api "executions?hook=$HOOK&status=waiting"`の`executions`がどちらも空なのを見ます。空でなければ、空になるまで待ちます。承認を待っているものには、先に答えます。Hookを先に止めると、出し直す直前に付けたラベルが、どちらからも頼まれずに終わります
 3. Hookを止めます。`version`には、いまの版の番号を書きます
 
    ```sh

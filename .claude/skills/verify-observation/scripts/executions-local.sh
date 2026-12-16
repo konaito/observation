@@ -62,6 +62,7 @@ await_server access "" 10 || fail "偽の Cloudflare Access を立てられな�
 export YONABE_AT="http://127.0.0.1:$yonabe_PORT" DEST_AT="http://127.0.0.1:$dest_PORT" ACCESS_AT="http://127.0.0.1:$access_PORT"
 
 (cd "$APP" && bun install --frozen-lockfile) > "$OUT/install.log" 2>&1 || fail "bun install が落ちた（$OUT/install.log）"
+bun "$HERE/readme-check.ts" "$APP" > "$OUT/readme.txt" 2>&1 || fail "README の JSON の例が検査を通らない（$OUT/readme.txt）: $(tail -1 "$OUT/readme.txt")"
 write_env() { bun "$HERE/executions-drive.ts" "$OUT" "$APP" - env "$1" > "$APP/.env"; }
 write_env none
 (cd "$APP" && bunx void db migrate) > "$OUT/migrate.txt" 2>&1 || fail "void db migrate が落ちた（$OUT/migrate.txt）"

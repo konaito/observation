@@ -21,7 +21,7 @@ observation is an unofficial tool. It is not affiliated with, endorsed by, or su
 - Returns the same data as JSON from [`/api/items`](#apiitems), filtered by repository, state, label or assignee
 - Answers which pull requests mention an issue, and which issues a pull request mentions, from [`/api/links`](#apilinks)
 - Optionally, asks [Yonabe](https://github.com/konaito/yonabe) for a pull request when you put the label `yonabe` on an issue. [Setup](#asking-yonabe-for-a-pull-request)
-- Optionally, sends an HTTP request to a place you choose when an event arrives, when the content of a URL changes, or at a set time. [Hooks](#hooks)
+- Optionally, sends an HTTP request to a place you choose when an event arrives, when the content of a URL changes, or at a set time. It can follow the work it asked for until it ends, and wait for a person to approve or answer. [Hooks](#hooks)
 
 It only reads from GitHub. The App gets no write permission.
 
@@ -360,6 +360,140 @@ A run starts only when someone in `senders` adds the label to an open issue. Oth
 
 The result appears on the issue's page: whether Yonabe accepted it, the reason if not, the run and the pull request. When Yonabe cannot be reached or answers with a 5xx error, the Worker tries up to 3 times. It does not retry other errors.
 
+### Handing the label to a hook
+
+With the setup above, the Worker calls Yonabe as soon as the webhook for the label arrives. A [hook](#hooks) can do the same. If the setup above works for you, you do not have to move. Moving gives you these:
+
+- When Yonabe refuses with 429, the hook waits and sends again. You do not have to add the label again
+- The Worker follows the run until it ends. Results such as a pull request, a failure or a question become events, and they can start other hooks
+- A person can approve each request before it is sent
+
+In return, the time from the label to the request grows from a few seconds to about a minute.
+
+While you move, both ways run at once. Both send the ID of the webhook delivery as `Idempotency-Key`. Yonabe answers the second request with the same key with the same run, so there is one run. If you follow the steps in this order, there is no time when a label is ignored.
+
+Before you start, go through [Your first hook](#your-first-hook). You need the token and the `api` function from there.
+
+1. **Add the targets.** In `targets` in `observation.config.json`, add your Yonabe and a place that receives notices. Leave the `yonabe` key as it is. `notify` is a place of your own that takes its key in a header
+
+   ```json
+   "targets": {
+     "yonabe": { "origin": "https://yonabe.example.com" },
+     "notify": { "origin": "https://notify.example.com" }
+   }
+   ```
+
+2. **Store the keys and deploy again.** Run `bunx void secret put HOOK_SECRETS` and enter the following. The three values of `yonabe` are the ones you stored in `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET` and `YONABE_API_TOKEN`. If you already have values for other targets, include them. Then [deploy again](#update)
+
+   ```json
+   {
+     "yonabe": { "clientId": "your Client ID", "clientSecret": "your Client Secret", "token": "your Yonabe API token" },
+     "notify": { "token": "your token" }
+   }
+   ```
+
+   Enter it as one line. Keep the three values that start with `YONABE_` even after you move. The issue's page uses them to read the run and the pull request, and you need them to move back
+3. **Create the hooks that tell you about failures.** Create and turn on the [hook that tells you when a hook stops](#when-a-hook-stops-and-how-to-hear-about-it) and the [hook that tells you when it is your turn](#hearing-that-it-is-your-turn). With them, you hear about a failed request without opening a page
+4. **Write the hook that takes over the label.** Make `yonabe.json` with this content
+
+   ```json
+   {
+     "definition": {
+       "name": "Ask Yonabe for a pull request",
+       "trigger": { "event": "github.issue.labeled" },
+       "conditions": [
+         { "path": "event.payload.label.name", "op": "eq", "value": "yonabe", "ignoreCase": true },
+         { "path": "event.payload.sender.login", "op": "in", "value": ["example"], "ignoreCase": true },
+         { "path": "event.payload.issue.state", "op": "eq", "value": "open" },
+         { "path": "event.payload.issue.pull_request", "op": "exists", "not": true }
+       ],
+       "action": {
+         "type": "http",
+         "target": "yonabe",
+         "method": "POST",
+         "path": "/api/runs",
+         "headers": {
+           "cf-access-client-id": "{{secret.clientId}}",
+           "cf-access-client-secret": "{{secret.clientSecret}}",
+           "authorization": "Bearer {{secret.token}}",
+           "accept-language": "en",
+           "idempotency-key": "{{event.deduplicationKey}}"
+         },
+         "body": {
+           "repo": "{{event.payload.repository.full_name}}",
+           "issue": "{{event.payload.issue.number}}",
+           "source": "observation"
+         },
+         "acceptStatus": [403, 404, 409, 422],
+         "track": {
+           "id": "run.id",
+           "path": "/api/runs/{{run.id}}",
+           "state": ["run.error.kind", "run.state"],
+           "states": {
+             "queued": ["queued"],
+             "running": ["starting", "running"],
+             "needs_input": ["needs-input", "needs-env"],
+             "succeeded": ["done"],
+             "failed": ["failed"],
+             "cancelled": ["cancelled"]
+           },
+           "url": "run.threadUrl",
+           "artifactUrls": ["run.prUrl"],
+           "question": "run.error.message",
+           "error": "run.error.message"
+         }
+       },
+       "policy": { "maxPerHour": 20 }
+     }
+   }
+   ```
+
+   - `["example"]` is the same list as `yonabe.senders`
+   - If you use `YONABE_MODEL`, add it to `body`, for example `"model": "claude-haiku-5-5"`
+   - The four values in `acceptStatus` come back for a closed issue, or for a repository Yonabe has no token for. They count as a failure of that one issue and do not stop the hook. 401, which means a wrong token, is not in the list, so three in a row stop the hook
+   - Make `maxPerHour` larger than the number of labels you add in an hour. Beyond it the hook stops, and the rest of the labels are not asked for
+5. **Create it stopped and test it on past labels.** The conditions are right if `"matched"` is `true` for open issues you labeled yourself, and `false` for closed issues and labels from others. Nothing is sent yet
+
+   ```sh
+   api hooks --data @yonabe.json
+   HOOK=h_0123456789ab   # the id in the answer
+   api "hooks/$HOOK/test" --data '{}'
+   ```
+
+6. **Turn it on.** From here, Yonabe gets two requests for each label
+
+   ```sh
+   api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":true}'
+   ```
+
+   Add the label to a small issue, wait about two minutes, and look at these three
+
+   | Where | What you should see |
+   | --- | --- |
+   | `api "executions?hook=$HOOK"` | `status` is `sent`, `responseStatus` is 200, and there is a `runId` |
+   | The issue's page | 受け付けた (accepted). The run has the same ID as the `runId` above |
+   | Yonabe | One run for the issue |
+
+7. **Leave it to the hook alone.** Add `hook` to `yonabe` and [deploy again](#update). The Worker stops calling Yonabe when the webhook arrives, and only the hook asks. Try one more label, and `responseStatus` is 202
+
+   ```json
+   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
+   ```
+
+After the move, the results still appear on the same issue's page. Until the hook has sent the request, the result is "Hook に任せた" (left to the hook), and the reason column says why, such as "Hook の判定を待っている" (waiting for the hook to check it) or "承認待ち" (waiting for approval).
+
+To go back, follow this order.
+
+1. Leave the hook on, remove `yonabe.hook`, and [deploy again](#update). From here, both ask again
+2. Wait about two minutes. Then check that `executions` is empty in both `api "executions?hook=$HOOK&status=pending"` and `api "executions?hook=$HOOK&status=waiting"`. If not, wait until it is. Answer the ones that wait for your approval. If you stop the hook first, a label you added just before you deployed is never asked for by either way
+3. Stop the hook. `version` is its current version
+
+   ```sh
+   api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
+   ```
+
+If you added a label while only the hook was asking, and never opened that issue's page, its table stays at "送信中" (sending) after you go back. Yonabe already has the request, so do not add the label again. `api "executions?hook=$HOOK"` shows the real result. To have the table right too, open each of those pages once before you go back. If you notice it only later, put `yonabe.hook` back, deploy, open the pages, and go back in the same order. Turn the hook on before you do this, so that labels are still asked for.
+
 ## Hooks
 
 A hook sends an HTTP request to a place you choose when an event you chose arrives. For example, it can post to your chat when an issue gets the label `bug`, or call your own tool when the status of an outside service changes. It can also send at a set time.
@@ -481,9 +615,13 @@ api "hooks/$HOOK" -X DELETE
 | `trigger` | required | What starts the hook: `{ "event": "github.issue.labeled" }` or `{ "schedule": { "cron": "0 9 * * 1-5", "timezone": "Asia/Tokyo" } }`. `event` can also be a list of up to 10. A `schedule` must be at least 5 minutes apart |
 | `trigger.delayMinutes` | no wait | With `event`, waits this long before sending, up to 30 days. Conditions on `resource.` are checked after the wait. Use it for things like "tell me if the issue is still open after three days" |
 | `conditions` | required | A list. The hook sends when all of them hold. Use `[]` for none. In `{ "any": [ ... ] }`, one is enough |
-| `action` | required | The request. `type` is always `http`. `target`, `method` and `path` are required. `headers`, `body` and `acceptStatus` are optional. `headers` cannot contain `x-observation-untrusted`. `acceptStatus` lists responses that count as success besides 2xx |
+| `action` | required | The request. `type` is always `http`. `target`, `method` and `path` are required. `headers`, `body`, `acceptStatus` and `track` are optional. `headers` cannot contain `x-observation-untrusted`. `acceptStatus` lists responses that count as success besides 2xx |
 | `policy.maxPerHour` | `20` | How many requests may start in an hour. At most 300 |
 | `policy.maxAttempts` | `3` | How many times one request is tried |
+| `action.track` | not followed | Reads the state from the receiver's API until the work you asked for ends. See [Following the work you asked for](#following-the-work-you-asked-for) |
+| `policy.approval` | `false` | With `true`, a person has to approve before the request is sent. See [Waiting for a person](#waiting-for-a-person) |
+| `policy.review` | `false` | With `true`, waits for a person to check the work after it succeeded. Needs `action.track` |
+| `policy.cooldownMinutes` | none | Minutes, from 1 to 1440. After this hook acted on something, such as an issue, it does not send for later events on the same thing within this time. Those end as `skipped`. It does not apply to `run`, which you call yourself |
 
 Events have these names:
 
@@ -495,6 +633,8 @@ Events have these names:
 | `github.issue.comment_created`, `github.pr.comment_created`, `github.pr.review_submitted` and so on | Comments and reviews |
 | `watch.changed` | The content of a URL in [`watches`](#keys-for-hooks) changed |
 | `hook.stopped` | A hook [stopped by itself](#when-a-hook-stops-and-how-to-hear-about-it) |
+| `execution.succeeded`, `execution.failed`, `execution.cancelled`, `execution.needs_input`, `execution.unknown` | [Work a hook asked for](#following-the-work-you-asked-for) ended or stopped. Only for hooks with `track` |
+| `intervention.requested`, `intervention.resolved`, `intervention.expired` | It became [a person's turn](#waiting-for-a-person), the person answered, or 7 days passed without an answer |
 | A name you choose | You sent it to [`/api/events`](#sending-events-from-your-own-tools) |
 
 A condition is `{ "path": ..., "op": ..., "value": ... }`.
@@ -509,6 +649,192 @@ In `path`, `headers` and `body` you can insert the same names, written like `{{e
 - If a value does not exist, the request is not sent and counts as failed
 - A value in `path` is escaped to fit between two slashes. Even the `/` in `example/app` becomes `%2F`, so insert the owner and the name separately
 
+### Following the work you asked for
+
+A receiver may only say that it accepted the request, and finish the work later. For that, write `track` in `action`. The every-minute job reads the state from the receiver's API, and writes an event when the work ends. Without `track`, it ends when the receiver accepts the request.
+
+This example is for a receiver that answers `POST /jobs` with `{"job":{"id":"42"}}` and gives the state at `GET /jobs/42`. The one for Yonabe is in [Handing the label to a hook](#handing-the-label-to-a-hook).
+
+```json
+"track": {
+  "id": "job.id",
+  "path": "/jobs/{{run.id}}",
+  "state": "job.status",
+  "states": { "running": ["queued", "running"], "succeeded": ["success"], "failed": ["failure", "error"] },
+  "url": "job.url",
+  "error": "job.message"
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `id` | Required. Where the ID of the work is in the answer to the request |
+| `path` | Required. The path to read the state from. `{{run.id}}` becomes the ID read above. It is a `GET` to the same target with the same headers |
+| `state` | Required. Where the state is in the answer to that `GET`. With a list of up to 5, the first one whose value is in `states` is used |
+| `states` | Required. On the left, `queued`, `running`, `needs_input`, `succeeded`, `failed` or `cancelled`. On the right, the values the receiver uses. `succeeded` and `failed` must be there |
+| `url` | Where the URL for a person to open is |
+| `artifactUrls` | A list of up to 10 places with the URL of something the work made |
+| `question` | Where the question is, for `needs_input` |
+| `error` | Where the reason for a failure is |
+
+- The first read is about 1 minute after the receiver accepted the request. After that, it waits a tenth of the time since then, between 1 and 60 minutes. For work that takes 30 minutes, you know about 3 minutes after it ends
+- If the work has not ended after 24 hours, it stops reading, and the state is `execution.unknown`. The same happens when the receiver answers 404 or 410
+- When the work ends, one event that starts with `execution.` is written. A request that could not be sent also becomes `execution.failed`. The event belongs to the same issue or other thing as the first event, so the next hook can use `resource.url` and so on
+- `event.after` has `hookId`, `hookName`, `runState`, `runId`, `url`, `artifactUrls`, `error` and more. `event.payload` is the last answer that was read
+- If the receiver sends an event to `POST /api/events` with `causedBy`, the state is read in the next run of the every-minute job, without waiting
+
+`GET /api/executions` also shows the result in `runState`, `runUrl`, `artifactUrls` and `runError`. If the state could not be read, `checkError` says why.
+
+The result can start the next hook. This one tells you when the Yonabe hook above made a pull request. Replace `h_0123456789ab` with the `id` of the hook that asked for the work.
+
+```json
+{
+  "definition": {
+    "name": "Tell me about a new pull request",
+    "trigger": { "event": "execution.succeeded" },
+    "conditions": [
+      { "path": "event.after.hookId", "op": "eq", "value": "h_0123456789ab" },
+      { "path": "event.after.artifactUrls", "op": "empty", "not": true }
+    ],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "text": "New pull request: {{event.after.artifactUrls.0}}", "issue": "{{resource.url}}" }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+### Waiting for a person
+
+A hook waits for a person in three cases. Each one expires after 7 days without an answer.
+
+| `kind` | When | Answer (`decision`) |
+| --- | --- | --- |
+| `approval` | Before a request is sent, when `policy.approval` or `approval` in `targets` is `true` | `approve` sends it in the next run of the every-minute job. `reject` does not send it |
+| `review` | After the work succeeded, when `policy.review` is `true` | `approve` or `reject` |
+| `question` | When the work stopped at `needs_input`. Always made | `answer` or `dismiss`. `answer` needs `text` |
+
+The answer to a `review` or a `question` only becomes the event `intervention.resolved`. What happens next is up to another hook. Set its `trigger` to `intervention.resolved`, and narrow it with conditions on `event.after.kind` and `event.after.decision`.
+
+**If a target must always have approval, write `approval` in `targets`.** Every hook that sends to it then waits, and only someone who changes the settings and deploys can remove that. `policy.approval` is a mark on one hook. A token that can write hooks can still make another hook for the same target without it.
+
+```json
+"targets": { "deploy": { "origin": "https://deploy.example.com", "approval": true } }
+```
+
+#### Answering from a terminal
+
+Only a person who is logged in can answer. A service token gets 403. There is no page for this yet, so log in as yourself with [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) and answer from a terminal. `login` opens your browser.
+
+```sh
+export OBSERVATION=https://observation.example.com
+cloudflared access login "$OBSERVATION"
+me() { curl -sS "$OBSERVATION/api/$1" -H "cf-access-token: $(cloudflared access token --app="$OBSERVATION")" \
+  -H 'content-type: application/json' "${@:2}"; echo; }
+
+me interventions
+me "interventions/h_0123456789ab:123:approval/respond" --data '{"decision":"approve"}'
+```
+
+The first command lists what waits for an answer. Look at `title`, `resource.url` and `request`, which is the request it is about to send. In the second, replace `h_0123456789ab:123:approval` with an `id` from the list. If you approve, the request you saw is sent as it is. If someone else answered first, you get 409 and their answer.
+
+Do not let an AI use a terminal or a browser that is logged in. Its answer looks the same as yours.
+
+#### Hearing that it is your turn
+
+Turn on this hook to hear when it is a person's turn, and when work failed.
+
+```json
+{
+  "definition": {
+    "name": "Tell me when it is my turn",
+    "trigger": { "event": ["intervention.requested", "intervention.expired", "execution.failed", "execution.unknown"] },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "text": "{{event.type}}: {{event.after.hookName}} ({{event.resourceId}})", "detail": "{{event.after}}" }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+- Do not put `approval` on the target that receives this. The notice that asks for approval would need approval too, and never arrive
+- Do not write `track` in this hook
+- The target must take its key in a header. If you put a webhook address with a key in the URL into `path`, the key stays in the database and in `GET /api/hooks`
+
+#### Answering a question to continue
+
+When a Yonabe run stops with a question, one `question` is made. Send the answer to Yonabe, and the work continues in the same thread. First add another target to `targets`, with the same `origin` as `yonabe`.
+
+```json
+"targets": { "yonabe-answer": { "origin": "https://yonabe.example.com" } }
+```
+
+Then create a hook with this content.
+
+```json
+{
+  "definition": {
+    "name": "Continue with my answer",
+    "trigger": { "event": "intervention.resolved" },
+    "conditions": [
+      { "path": "event.after.kind", "op": "eq", "value": "question" },
+      { "path": "event.after.decision", "op": "eq", "value": "answer" }
+    ],
+    "action": {
+      "type": "http",
+      "target": "yonabe-answer",
+      "method": "POST",
+      "path": "/api/runs/{{event.after.runId}}/messages",
+      "headers": {
+        "cf-access-client-id": "{{secret.clientId}}",
+        "cf-access-client-secret": "{{secret.clientSecret}}",
+        "authorization": "Bearer {{secret.token}}",
+        "accept-language": "en"
+      },
+      "body": { "text": "{{event.after.text}}" },
+      "acceptStatus": [403, 404, 409, 422],
+      "track": {
+        "id": "run.id",
+        "path": "/api/runs/{{run.id}}",
+        "state": ["run.error.kind", "run.state"],
+        "states": {
+          "queued": ["queued"],
+          "running": ["starting", "running"],
+          "needs_input": ["needs-input", "needs-env"],
+          "succeeded": ["done"],
+          "failed": ["failed"],
+          "cancelled": ["cancelled"]
+        },
+        "url": "run.threadUrl",
+        "artifactUrls": ["run.prUrl"],
+        "question": "run.error.message",
+        "error": "run.error.message"
+      }
+    },
+    "policy": { "maxPerHour": 20 }
+  },
+  "enabled": true
+}
+```
+
+- In `HOOK_SECRETS`, `yonabe-answer` gets an API token that Yonabe allows to send text. Do not allow that for the token of the label hook. Anyone with a token that can write hooks can send any text to this target
+- When the continued run ends, events such as `execution.succeeded` are written as the result of this hook. If it stops with a question again, another `question` is made
+- If you follow work of other receivers with `track` too, add a condition on `event.after.hookId`
+- If you answered directly in the thread, close the question with `dismiss`
+
 ### The hooks API
 
 | Request | What it does |
@@ -520,14 +846,17 @@ In `path`, `headers` and `body` you can insert the same names, written like `{{e
 | `DELETE /api/hooks/<id>` | Deletes it. Waiting requests are cancelled, and the records of past ones stay |
 | `POST /api/hooks/<id>/test` | Tests it without sending. `{"eventId": 12}` picks one event |
 | `POST /api/hooks/<id>/run` | Sends once for the event in `{"eventId": 12}`, without checking the conditions |
-| `GET /api/executions` | Lists requests, newest first. Filter with `hook`, `status` and `limit` (50 by default, 200 at most) |
+| `GET /api/executions` | Lists requests, newest first. Filter with `hook`, `status`, `runState` and `limit` (50 by default, 200 at most) |
 | `GET /api/executions/<id>` | One request, with what was sent and the start of the response |
 | `POST /api/executions/<id>/retry` | Sends the same request again, if it is `failed`, `cancelled` or `expired` |
+| `GET /api/interventions` | What waits for a person, the one that expires first at the top. Filter with `status` (`pending`, `resolved`, `expired`, `cancelled` or `all`) and `limit` |
+| `GET /api/interventions/<id>` | One of them |
+| `POST /api/interventions/<id>/respond` | [Answers it](#answering-from-a-terminal). The body is `{"decision": "approve", "text": "optional"}` |
 
 - `version` is the version you read. If someone else changed the hook first, the answer is 409. Read it again before changing it. Only a new `definition` raises the version
-- With `status`, only the latest 1,000 requests are searched
-- `run` and `retry` also wait for the next run of the every-minute job. They answer 409 for a stopped hook
-- A token in `apiClientIds` can only read. You, logged in, and tokens in `hookClientIds` can change things
+- With `status` or `runState`, only the latest 1,000 requests are searched
+- `run` and `retry` also wait for the next run of the every-minute job. They answer 409 for a stopped hook. If the hook needs approval, both wait for a person
+- A token in `apiClientIds` can only read. You, logged in, and tokens in `hookClientIds` can change things. Only you, logged in, can answer what waits for a person and take `policy.approval` off a hook
 
 ### When a hook stops, and how to hear about it
 
@@ -619,7 +948,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
-| `yonabe.hook` | none | ID of the hook that takes over the `yonabe` label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. The [design](docs/design/phase-3-executions.md) (in Japanese, 7.4) has the steps to move |
+| `yonabe.hook` | none | ID of the hook that takes over the `yonabe` label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. See [Handing the label to a hook](#handing-the-label-to-a-hook) for the steps to move |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
@@ -702,7 +1031,8 @@ Everything is in one D1 database in your Cloudflare account.
 | `observation_events` | Every observed change, one row each, in the shared form. For GitHub the body stays only in `events` |
 | `resource_relations` | Links between observed items, in the shared form. Today, which pull request mentions which issue |
 | `hooks`, `hook_versions` | The current state of each hook, and every version of its definition |
-| `executions` | Each request a hook sent, its result, and the first 2,000 characters of the response. One row each |
+| `executions` | Each request a hook sent, its result, the first 2,000 characters of the response, and the state of the work it asked for. One row each |
+| `interventions` | Each approval, review and question for a person, the answer, and the email address of who answered |
 | `jobs` | How far the job that runs every minute has got. If you delete rows by hand, changes of a watched URL can be missed |
 
 - This includes titles, texts and comments from your private repositories. Values a hook puts in a request stay in `executions` too
@@ -790,6 +1120,7 @@ Also run it:
   - Deploying code without the Cron Trigger as in the item above removes them in both cases
 - For a few minutes after the Cron Triggers are removed, Cloudflare still calls the Worker on schedule. Cloudflare says this can take up to 15 minutes. The version without them does nothing and ends without an error. In three tries with Void 1.14.0 on 2026-12-17, it went on for 3.5 to 8 minutes. If the Cron Triggers stay, it goes on until you remove them
 - While the previous version runs, deliveries go only to the old tables. After you deploy the new version again, run `scripts/backfill-core.ts` again
+- Before you go back to a version without `policy.approval`, stop the hooks that need approval. That version sends requests for new events without approval, and `retry` sends even a request a person rejected
 - Do not use `void db restore`. It removes every row received after the point you restore to
 
 ## Remove
@@ -808,7 +1139,8 @@ If you used Yonabe, delete its API token and service token there too.
 - Deliveries larger than 5 MB are refused. For those over 900 KB, the state is updated but the body is not kept
 - Deliveries that fail are lost unless you press **Redeliver** within 3 days
 - The pages are in Japanese and in Japan time. There is no setting for either
-- Not tested: a new Cloudflare account, Workers Free, workers.dev instead of your own domain, and the Cloudflare dashboard for step 2 and for [Remove](#remove). On 2026-12-16 and 17, on an account that already used Workers and Zero Trust, we followed [Install](#install) from start to end, deployed again as in [Update](#update), and followed [Remove](#remove). We did the Cloudflare parts of step 2 and of Remove with `cf` instead of the dashboard
+- There is no page yet to answer approvals, reviews and questions. You [answer from a terminal](#answering-from-a-terminal), so you cannot answer from a phone
+- Not tested: answering an approval on a deployed Worker from a terminal logged in with `cloudflared`, a new Cloudflare account, Workers Free, workers.dev instead of your own domain, and the Cloudflare dashboard for step 2 and for [Remove](#remove). On 2026-12-16 and 17, on an account that already used Workers and Zero Trust, we followed [Install](#install) from start to end, deployed again as in [Update](#update), and followed [Remove](#remove). We did the Cloudflare parts of step 2 and of Remove with `cf` instead of the dashboard
 
 ## Development
 
