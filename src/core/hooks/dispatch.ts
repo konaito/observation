@@ -221,11 +221,12 @@ function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Fate {
   return { ...assembled, status: "pending", dueAt: Math.max(now, f.firing.pausedUntil ?? 0) }
 }
 
-// 同じ batch で先に作った実行も rowid で比べるので、同じ tick の2つの Event も数える（同じ8章）
+// 同じ batch で先に作った実行も rowid で比べるので、同じ tick の2つの Event も数える（同じ8章）。
+// rowid の比較を索引に使うと、窓の外の古い実行まで全部たどる。単項の + で外し、executions_hook_idx で窓の中だけを読む（https://sqlite.org/optoverview.html#disqualifying_where_clause_terms_using_unary_）
 const COOLDOWN = `UPDATE executions SET status = 'skipped', error_code = 'cooldown', approval = NULL, request = NULL, finished_at = ?1, updated_at = ?1
 WHERE id = ?2 AND created_at = ?1 AND status IN ('waiting', 'pending') AND EXISTS (
   SELECT 1 FROM executions x JOIN observation_events o ON o.id = x.event_id
-  WHERE x.hook_id = ?3 AND x.created_at > ?4 AND x.rowid < executions.rowid
+  WHERE x.hook_id = ?3 AND x.created_at > ?4 AND +x.rowid < executions.rowid
     AND x.status IN ('waiting', 'pending', 'sending', 'sent') AND o.resource_id IS ?5)`
 
 /** 送り終わるまでは CHECKABLE に当たらないので、作る時に入れても早く読まれない */
