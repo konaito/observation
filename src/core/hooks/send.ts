@@ -1,6 +1,6 @@
 import type { Executor, Statement } from "../types"
 import { classify } from "./classify"
-import { fillSecrets } from "./template"
+import { fillSecrets, masker } from "./template"
 import { ACTIVE, type ErrorCode, type ExecutionStatus, type HookDeps, type PreparedRequest } from "./types"
 
 const SECOND = 1000
@@ -104,13 +104,6 @@ function stopStatements(hookId: string, now: number, cause: { executionId: strin
     { sql: STOPPED_EVENT, params: [cause?.executionId ?? null, cause?.errorCode ?? null, hookId, now] },
     { sql: CANCEL, params: [cancelCode, now, hookId] },
   ]
-}
-
-/** 宛先が要求の header をそのまま返しても残らないよう、全部の宛先の値と、JSON と URL に書いた形を伏せる。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える */
-export function masker(secrets: HookDeps["secrets"]): (text: string) => string {
-  const values = Object.values(secrets).flatMap((s) => Object.values(s))
-  const forms = [...new Set(values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1), encodeURIComponent(v)]))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length)
-  return (text) => forms.reduce((masked, form) => masked.replaceAll(form, "***"), text)
 }
 
 const describe = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error))

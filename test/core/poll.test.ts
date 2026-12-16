@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { LIMITED_DEFAULT_MS, LIMITED_MAX_MS, LIMITED_MIN_MS, POLL_ERROR_MAX, POLL_LEASE_MS, POLL_MAX_INTERVAL_MS, PollError, type Poller, pollJobName, runPollers } from "../../src/core/poll"
+import { LIMITED_DEFAULT_MS, LIMITED_MAX_MS, LIMITED_MIN_MS } from "../../src/core/hooks/classify"
+import { POLL_ERROR_MAX, POLL_LEASE_MS, POLL_MAX_INTERVAL_MS, PollError, type Poller, pollJobName, runPollers } from "../../src/core/poll"
 import type { Executor, Observation, Statement } from "../../src/core/types"
 import { migratedExecutor } from "../helpers/sqlite"
 
@@ -265,12 +266,12 @@ describe("runPollers", () => {
   })
 
   test("limited は失敗に数えず、時刻を5分から7日の間に収め、無ければ1時間待つ", async () => {
-    const cases: [retryAt: number | undefined, expected: number][] = [
+    const cases: [retryAt: number | null, expected: number][] = [
       [T0 + 3 * 60 * MINUTE, T0 + 3 * 60 * MINUTE],
       [T0 + MINUTE, T0 + LIMITED_MIN_MS],
       [T0 - MINUTE, T0 + LIMITED_MIN_MS],
       [T0 + 30 * 24 * 60 * MINUTE, T0 + LIMITED_MAX_MS],
-      [undefined, T0 + LIMITED_DEFAULT_MS],
+      [null, T0 + LIMITED_DEFAULT_MS],
     ]
     for (const [retryAt, expected] of cases) {
       const { db, exec } = migratedExecutor()

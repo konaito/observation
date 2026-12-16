@@ -1,4 +1,6 @@
 import type { Watch } from "../../../lib/settings"
+import { retryAfterAt } from "../../core/hooks/classify"
+import { fillSecrets, masker } from "../../core/hooks/template"
 import { PollError, type Poller } from "../../core/poll"
 import type { Json, Observation } from "../../core/types"
 
@@ -15,11 +17,9 @@ export const WATCH_SOURCE = "watch"
 export const WATCH_TIMEOUT_MS = 10_000
 export const WATCH_MAX_BODY_BYTES = 1024 * 1024
 export const WATCH_MAX_PAYLOAD_BYTES = 64 * 1024
-const RETRY_AFTER_DEFAULT_MS = 60 * 60_000
 
 type Position = { hash: string; changes: number }
 
-const SECRET = /\{\{secret\.([A-Za-z0-9_-]+)\}\}/g
 const UNSAFE_HEADER_VALUE = /[^\x20-\x7e]/
 
 const bytes = (text: string) => new TextEncoder().encode(text).length
@@ -35,25 +35,15 @@ function readPosition(position: string | null, id: string): Position | null {
   throw new Error(`watch ${id} の前回の位置が読めない`)
 }
 
-function fillHeaders(watch: WatchSpec, secrets: Record<string, string> | undefined): Record<string, string> {
+function fillHeaders(watch: WatchSpec, secrets: Record<string, string>): Record<string, string> {
+  const filled = fillSecrets(watch.headers ?? {}, secrets)
+  if (!filled.ok) throw new Error(`watch ${watch.id} の秘密の値 ${filled.missing.join(", ")} が HOOK_SECRETS の ${watch.target} に無い`)
   const headers: Record<string, string> = { accept: "application/json", "user-agent": "observation" }
-  for (const [name, template] of Object.entries(watch.headers ?? {})) {
-    const value = template.replace(SECRET, (_, key: string) => {
-      if (!secrets || !Object.hasOwn(secrets, key)) throw new Error(`watch ${watch.id} の秘密の値 ${key} が HOOK_SECRETS の ${watch.target} に無い`)
-      return secrets[key]
-    })
+  for (const [name, value] of Object.entries(filled.headers)) {
     if (UNSAFE_HEADER_VALUE.test(value)) throw new Error(`watch ${watch.id} の header ${name} に使えない文字がある`)
     headers[name.toLowerCase()] = value
   }
   return headers
-}
-
-function retryAt(headers: Headers, now: number): number {
-  const value = headers.get("retry-after")?.trim()
-  if (!value) return now + RETRY_AFTER_DEFAULT_MS
-  if (/^\d+$/.test(value)) return now + Number(value) * 1000
-  const date = Date.parse(value)
-  return Number.isNaN(date) ? now + RETRY_AFTER_DEFAULT_MS : date
 }
 
 // content-length は相手が名乗る値なので使わず、読んだ量で数える
@@ -109,12 +99,7 @@ async function sha256(text: string): Promise<string> {
 
 // payload は Hook で別の宛先へ送れるので、どの宛先の秘密の値も残さない（6.2）
 function maskedPayload(body: Json, secrets: WatchDeps["secrets"]): string | null {
-  const values = Object.values(secrets)
-    .flatMap((s) => Object.values(s))
-    .filter((v) => v.length > 0)
-    .sort((a, b) => b.length - a.length)
-  let text = JSON.stringify(body)
-  for (const v of values) text = text.replaceAll(v, "***").replaceAll(JSON.stringify(v).slice(1, -1), "***")
+  const text = masker(secrets)(JSON.stringify(body))
   if (bytes(text) > WATCH_MAX_PAYLOAD_BYTES) return null
   try {
     JSON.parse(text)
@@ -147,7 +132,7 @@ async function fetchWithin(deps: WatchDeps, url: string, headers: Record<string,
     }
     if (status === 429 || (status === 403 && response.headers.has("retry-after"))) {
       await response.body?.cancel()
-      throw new PollError("limited", `watch ${id} の応答が ${status} で、時刻まで待つ`, retryAt(response.headers, now))
+      throw new PollError("limited", `watch ${id} の応答が ${status} で、時刻まで待つ`, retryAfterAt(response.headers.get("retry-after"), now))
     }
     if (status < 200 || status >= 300) {
       await response.body?.cancel()
@@ -185,7 +170,7 @@ export function watchPoller(watch: WatchSpec, deps: WatchDeps): Poller {
       const { origin } = deps.targets[watch.target]
       const url = URL.parse(`${origin}${watch.path}`)
       if (url?.origin !== origin) throw new Error(`watch ${id} の path が宛先の外を指す`)
-      const secrets = Object.hasOwn(deps.secrets, watch.target) ? deps.secrets[watch.target] : undefined
+      const secrets = Object.hasOwn(deps.secrets, watch.target) ? deps.secrets[watch.target] : {}
       const body = await fetchWithin(deps, url.href, fillHeaders(watch, secrets), id, deps.timeoutMs ?? WATCH_TIMEOUT_MS, now)
       const hash = await sha256(canonical(pick(body, watch.select, id)))
       if (previous === null) return { observation: empty(), position: JSON.stringify({ hash, changes: 0 }) }

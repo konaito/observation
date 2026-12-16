@@ -1,3 +1,4 @@
+import { LIMITED_DEFAULT_MS, LIMITED_MAX_MS, LIMITED_MIN_MS } from "./hooks/classify"
 import { assertD1Limits, planRecord } from "./store"
 import type { AdapterIdentity, Executor, Observation, Statement } from "./types"
 
@@ -5,7 +6,7 @@ export class PollError extends Error {
   constructor(
     readonly kind: "limited",
     message: string,
-    readonly retryAt?: number,
+    readonly retryAt: number | null = null,
   ) {
     super(message)
   }
@@ -22,9 +23,6 @@ const MINUTE = 60_000
 export const POLLS_PER_TICK = 2
 export const POLL_LEASE_MS = MINUTE
 export const POLL_MAX_INTERVAL_MS = 24 * 60 * MINUTE
-export const LIMITED_DEFAULT_MS = 60 * MINUTE
-export const LIMITED_MIN_MS = 5 * MINUTE
-export const LIMITED_MAX_MS = 7 * 24 * 60 * MINUTE
 export const POLL_ERROR_MAX = 200
 // 2の16乗分の間隔は、最小の5分でも1日を超える
 const BACKOFF_EXPONENT_MAX = 16
