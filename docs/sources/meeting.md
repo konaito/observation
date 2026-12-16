@@ -2,8 +2,6 @@
 
 Records the meeting notes that services such as Google Meet and Zoom send by email. It searches Gmail and reads only mail from the senders you list.
 
-> This does not work yet. This version only checks the settings and reads nothing.
-
 日本語: [meeting.ja.md](meeting.ja.md)
 
 ## What it reads and keeps

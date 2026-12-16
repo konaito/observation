@@ -8,6 +8,11 @@ export const gmailRules = [
     "event.payload.internalDate",
     "event.payload.direction",
     "event.after.direction",
+    // gmail.sync.reset の位置と件数。メールの中身を持たない
+    "event.after.oldHistoryId",
+    "event.after.newHistoryId",
+    "event.after.added",
+    "event.after.truncated",
     "resource.url",
     "resource.data.lastMessageId",
     "resource.data.labelIds",

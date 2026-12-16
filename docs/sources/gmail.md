@@ -2,8 +2,6 @@
 
 Records the mail you receive, and your replies to it, one row per Gmail thread. It does not read message bodies.
 
-> This does not work yet. This version only checks the settings and reads nothing.
-
 日本語: [gmail.ja.md](gmail.ja.md)
 
 ## What it reads and keeps

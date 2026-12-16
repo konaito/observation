@@ -582,6 +582,15 @@ describe("枠と境界", () => {
     const { run, gmail } = await started()
     gmail.deliver({ at: T0 + 1 })
     await run.poll(T0 + 5 * MINUTE)
+    // 位置が古くなったときの gmail.sync.reset も書く
+    gmail.oldest = Number.MAX_SAFE_INTEGER
+    const heal = gmail.before
+    gmail.before = (url) => {
+      if (url.pathname.endsWith("/profile")) gmail.oldest = 0
+      return heal(url, 0)
+    }
+    await run.poll(T0 + 10 * MINUTE)
+    expect(run.events().map((e) => e.type)).toEqual(["gmail.thread.received", "gmail.sync.reset"])
     expect([...writtenPaths(run.events(), run.resources())].sort()).toEqual(gmailRules.map((r) => r.path).sort())
   })
 })
