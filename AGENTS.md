@@ -14,6 +14,7 @@
 
 ## 変えるとき
 
+- Source を問わない処理（Core）は `src/core/` に、Source ごとの処理は `src/sources/<id>/` に置く。`src/core/` には Source の名前を書かず、`src/sources/` と `src/server/` を import しない。設計は docs/design/phase-1-core.md にある
 - 表を変えたら `bunx void db generate` で作ったマイグレーションを同じ PR でコミットする。`db/migrations/` の既存のファイルは、導入先の D1 に適用済みなので、名前も中身も変えない
 - Worker の vars、secret、D1 の binding（`DB`）の名前は、導入先が使っているので変えない
 - 画面の色は `src/server/layout.tsx` の `:root` のトークンだけを使う

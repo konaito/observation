@@ -1,7 +1,7 @@
 // 正本は events（受けた webhook を1件1行で追記し、消さない）。
 // items は events から作る「いまの状態」の表で、受けるたびに上書きする。作り直すなら events から作れる。
 // 時刻: received_at は Worker が受けた時刻（UTC の Unix ミリ秒）。updated_at、created_at、closed_at、merged_at は GitHub の issue・PR の値（ISO 8601、UTC、秒まで）。
-import { index, integer, primaryKey, sqliteTable, text } from "void/schema-d1"
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "void/schema-d1"
 
 export const events = sqliteTable(
   "events",
@@ -143,4 +143,55 @@ export const yonabeRequests = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
   },
   (t) => [index("yonabe_requests_item_idx").on(t.repo, t.number, t.requestedAt), index("yonabe_requests_branch_idx").on(t.repo, t.branch)],
+)
+
+// 以下は Source を問わない Core の表（docs/design/phase-1-core.md の4章）。
+// 時刻はすべて UTC の Unix ミリ秒。Source ごとに ISO 8601 の書き方（秒まで、ミリ秒まで）が違っても、並べ替えと比較を正しくするため
+export const resources = sqliteTable("resources", {
+  // "<source>:<external_id>"。関連の相手がまだ観測されていなくても指せるよう、受けた値から作る
+  id: text("id").primaryKey(),
+  source: text("source").notNull(),
+  type: text("type").notNull(),
+  externalId: text("external_id").notNull(),
+  title: text("title"),
+  url: text("url"),
+  state: text("state"),
+  // 共通の列に入らない値の JSON
+  data: text("data").notNull(),
+  createdAt: integer("created_at"),
+  // Source の更新時刻。古い版で上書きしないための比較に使う
+  updatedAt: integer("updated_at").notNull(),
+  observedAt: integer("observed_at").notNull(),
+})
+
+export const observationEvents = sqliteTable(
+  "observation_events",
+  {
+    // 行を消した後に同じ id を使い直さないよう AUTOINCREMENT にする。過去の Event を読み直すときの読み進めの位置に使うため
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    source: text("source").notNull(),
+    type: text("type").notNull(),
+    dedupKey: text("dedup_key").notNull(),
+    resourceId: text("resource_id"),
+    actor: text("actor"),
+    occurredAt: integer("occurred_at").notNull(),
+    receivedAt: integer("received_at").notNull(),
+    before: text("before"),
+    after: text("after"),
+    // 本文を Core の外に持つ Source では null
+    payload: text("payload"),
+  },
+  (t) => [uniqueIndex("observation_events_dedup_idx").on(t.source, t.dedupKey), index("observation_events_resource_idx").on(t.resourceId, t.occurredAt)],
+)
+
+export const resourceRelations = sqliteTable(
+  "resource_relations",
+  {
+    fromId: text("from_id").notNull(),
+    // 関連を導いた元（"<source>.<名前>"）。主キーに入れ、ある元の入れ直しが別の元の関連を消さないようにする
+    origin: text("origin").notNull(),
+    toId: text("to_id").notNull(),
+    type: text("type").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.fromId, t.origin, t.toId, t.type] }), index("resource_relations_to_idx").on(t.toId)],
 )
