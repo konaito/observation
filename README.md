@@ -55,7 +55,7 @@ It is a [Void](https://void.cloud) app. `lib/settings.ts` turns `observation.con
 
 The order matters: Cloudflare Access comes before the first deployment, so that the login exists before the address does.
 
-The examples use `observation.example.com`. Replace it with your hostname.
+The examples use `observation.example.com`. Replace it with your hostname. Do not open or look up the hostname until the first deployment in step 4 has finished. If you do, your own DNS may remember that the name does not exist, and the deployment can time out.
 
 ### 1. Get the code
 
@@ -100,7 +100,9 @@ Create `observation.config.json` next to `package.json`:
 }
 ```
 
-- `accountId` is your Cloudflare account ID
+- `name` becomes the name of the Worker and of the D1 database. If you change it later, you get a second Worker
+- `domain` is the hostname you protected in step 2
+- `accountId` is your Cloudflare account ID. [Cloudflare's docs](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/) show where to find it, and `bunx void cloudflare status` lists it if you are already signed in
 - `access.teamDomain` is `https://`, your team name, and `.cloudflareaccess.com`. The team name is shown in **Zero Trust** > **Settings**
 - `access.aud` is the AUD tag of the first application, not the webhook one
 - `allowedAccounts` lists the GitHub users and organizations to record. Events from any other account are dropped
@@ -127,9 +129,13 @@ export CF_ACCESS_READINESS_ORIGIN=https://observation.example.com
 bunx void deploy --platform cloudflare
 ```
 
-This creates the D1 database, applies the migrations in `db/migrations/`, uploads the Worker and connects the hostname. If it times out while the new hostname is still being set up, wait and run the last command again.
+This creates the D1 database, applies the migrations in `db/migrations/`, uploads the Worker and connects the hostname. At the end it checks that the new Worker answers at the hostname. If that check times out:
 
-**Keep `void.lock.json` and `observation.config.json`.** The deployment writes the ID of your database to `void.lock.json`. Git ignores both files here, so make your own copy. You need them to update.
+- Run `dig @1.1.1.1 observation.example.com`. If it returns an address, the name exists, and your own DNS may still remember that it did not. Wait about 30 minutes and run the last command again. The 30 minutes is an estimate from the zone's SOA record, not a measured time
+- If it returns no address, Cloudflare may not have finished setting up the hostname. Wait and run the last command again
+- Do not run the `void db restore` that the error message suggests. [Roll back](#roll-back-to-the-previous-version) explains why
+
+**Keep `void.lock.json` and `observation.config.json`.** `bunx void connect` creates `void.lock.json`, and the deployment writes the ID of your database to it. Git ignores both files here, so make your own copy. You need them to update.
 
 Check from outside that the login is in place and the webhook path is open:
 
@@ -144,7 +150,7 @@ If the second one also gives 302, the bypass application does not match. Check i
 
 ### 5. Create your GitHub App
 
-On GitHub, open **Settings** > **Developer settings** > **GitHub Apps** > **New GitHub App**. For an App owned by an organization, start from the organization's settings.
+On GitHub, open **Settings** > **Developer settings** > **GitHub Apps** > **New GitHub App**. For an App owned by an organization, start from the organization's settings. GitHub may first ask you to confirm your identity on a **Confirm access** page.
 
 | Field | Value |
 | --- | --- |
@@ -152,18 +158,18 @@ On GitHub, open **Settings** > **Developer settings** > **GitHub Apps** > **New 
 | Homepage URL | `https://observation.example.com` |
 | Webhook | **Active** |
 | Webhook URL | `https://observation.example.com/webhook/github` |
-| Webhook secret | The value printed in step 4 |
+| Secret | The value printed in step 4 |
 | Repository permissions | **Issues**, **Metadata** and **Pull requests**, all **Read-only** |
 | Subscribe to events | **Issues**, **Issue comment**, **Pull request**, **Pull request review**, **Pull request review comment**, **Pull request review thread** |
 | Where can this GitHub App be installed? | **Only on this account** for one account. **Any account** for several |
 
 A private App can be installed only on the account that owns it, so choose **Any account** if you want your own account and your organizations together. Anyone on GitHub can then install it, but only events from `allowedAccounts` are recorded. For another account, the Worker keeps just its name and installation ID, and only when it installs, changes or removes the App.
 
-Press **Create GitHub App**. Then open **Install App** in the App's settings, choose **Install** next to each account, and select **All repositories** or the ones you want.
+Press **Create GitHub App**. You can ignore the message "You must generate a private key in order to install your GitHub App": the App installs without a key, and you create one in step 7. Then open **Install App** in the App's settings, choose **Install** next to each account, and select **All repositories** or the ones you want.
 
 ### 6. Check that events arrive
 
-In the App's settings, open **Advanced**. **Recent deliveries** lists what GitHub sent and what the Worker answered.
+In the App's settings, open **Advanced**. **Recent deliveries** lists what GitHub sent and what the Worker answered. To see an answer, press **…** on the delivery and open **Response**.
 
 | Response | Meaning |
 | --- | --- |
@@ -183,7 +189,7 @@ GitHub keeps deliveries for 3 days and does not resend failed ones by itself. Af
 
 The App only reports what happens after you install it. To add the issues that were open before, run `scripts/backfill-items.ts` once. It needs:
 
-- A private key of your App, to read the issues from GitHub. In the App's settings, create one under **Credentials** > **Key pairs** > **New key**. GitHub downloads a PEM file
+- A private key of your App, to read the issues from GitHub. In the App's settings, create one under **Credentials** > **Key pairs** > **New key**. GitHub downloads a PEM file. If your browser asks whether to keep it, keep it
 - The App ID, shown in the App's settings
 - [`cf`](https://github.com/cloudflare/cf), Cloudflare's command line tool, to reach the deployed database
 
@@ -209,6 +215,12 @@ The first run writes nothing to the database. It prints the counts and saves the
 It skips repositories where issues are turned off. It does not correct rows that differ from GitHub. It only reports them.
 
 The Worker never needs the private key. You can delete the key file when you are done.
+
+Last, copy the added issues into the shared tables. Until you do, they are missing from `resources`. [Copy old rows into the shared tables](#copy-old-rows-into-the-shared-tables) explains the script.
+
+```sh
+bun scripts/backfill-core.ts --remote --apply
+```
 
 ## Pages
 
@@ -390,6 +402,9 @@ Everything is in one D1 database in your Cloudflare account.
 | `links` | Which pull request mentions which issue |
 | `yonabe_requests` | What was asked of Yonabe, and the result |
 | `foreign_installations` | Name and installation ID of other accounts that installed the App |
+| `resources` | The current state of each observed item, in the [shared form](#copy-old-rows-into-the-shared-tables). Today these are your issues and pull requests |
+| `observation_events` | Every observed change, one row each, in the shared form. For GitHub the body stays only in `events` |
+| `resource_relations` | Links between observed items, in the shared form. Today, which pull request mentions which issue |
 
 - This includes titles, texts and comments from your private repositories
 - Nothing is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
@@ -450,6 +465,7 @@ The first run writes nothing to the database. It counts the rows each statement 
 
 Also run it:
 
+- after you run `scripts/backfill-items.ts` or `scripts/backfill-links.ts` with `--apply`
 - after you roll back to the previous version and then deploy the new one again
 - when the Worker log shows that writing to the shared tables failed
 
@@ -472,9 +488,9 @@ Also run it:
 
 `void project delete` does not remove anything from Cloudflare, so do it by hand, in this order:
 
-1. On GitHub, open the App's settings > **Advanced** > **Delete GitHub App**. This also uninstalls it from every account
+1. On GitHub, open the App's settings > **Advanced** > **Delete GitHub App**. This also uninstalls it from every account. GitHub asks you to type the App's name, and the deletion takes a few minutes
 2. In the Cloudflare dashboard, delete the Worker, then the D1 database. Both have the name from your settings. The collected data is gone after that
-3. In Zero Trust, delete the two Access applications and the service tokens
+3. In Zero Trust, delete the two Access applications. Then, under **Access controls** > **Policies**, delete the three policies from step 2 if they are still there. Delete the service tokens last, because Cloudflare refuses to delete a token that a policy still uses
 4. On your computer, delete the folder and the App's private key. `artifacts/` can contain texts from your issues
 
 If you used Yonabe, delete its API token and service token there too.
@@ -484,7 +500,7 @@ If you used Yonabe, delete its API token and service token there too.
 - Deliveries larger than 5 MB are refused. For those over 900 KB, the state is updated but the body is not kept
 - Deliveries that fail are lost unless you press **Redeliver** within 3 days
 - The pages are in Japanese and in Japan time. There is no setting for either
-- Not tested: Workers Free, workers.dev instead of your own domain, a Cloudflare account that has never used Workers or Zero Trust, and following this page from the beginning on a new account
+- Not tested: a new Cloudflare account, Workers Free, workers.dev instead of your own domain, and the Cloudflare dashboard for step 2 and for [Remove](#remove). On 2026-12-16 and 17, on an account that already used Workers and Zero Trust, we followed [Install](#install) from start to end, deployed again as in [Update](#update), and followed [Remove](#remove). We did the Cloudflare parts of step 2 and of Remove with `cf` instead of the dashboard
 
 ## Development
 
