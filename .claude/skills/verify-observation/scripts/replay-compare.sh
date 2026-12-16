@@ -26,25 +26,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export_version() {
-  local label=$1 arg=$2 dir="$WORK/$1" top rev
-  mkdir -p "$dir"
-  if [ -d "$arg" ]; then
-    top="$(git -C "$arg" rev-parse --show-toplevel 2>/dev/null)" || fail "$label: $arg は git の作業ツリーでない"
-    (cd "$top" && git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
-      if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
-    done | tar --null -T - -cf -) | tar -xf - -C "$dir"
-    {
-      echo "$label: 作業ツリー（HEAD $(git -C "$top" log -1 --format='%h %s')、まだコミットしていない変更 $(git -C "$top" status --porcelain | wc -l | tr -d ' ') 件）"
-      git -C "$top" status --porcelain | sed 's/^/  /'
-    } >> "$OUT/versions.txt"
-  else
-    rev="$(git -C "$REPO" rev-parse --verify --quiet "$arg^{commit}")" || fail "$label: $arg はコミットでもディレクトリでもない"
-    git -C "$REPO" archive "$rev" | tar -xf - -C "$dir"
-    echo "$label: コミット $(git -C "$REPO" log -1 --format='%h %s' "$rev")" >> "$OUT/versions.txt"
-  fi
-}
-
 : > "$OUT/versions.txt"
 export_version old "$OLD_ARG"
 export_version new "$NEW_ARG"
