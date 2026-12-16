@@ -2,6 +2,8 @@
 // 特定の人の値をこのファイルに書かない（test/no-private-values.test.ts が見る）
 import { existsSync, readFileSync } from "node:fs"
 import type { defineConfig } from "void/config"
+import { KINDS, withDefaults, type SourceKind, type SourceSetting } from "../src/sources/kinds"
+import { each, fail, list, object, text, wholeNumber } from "./checks"
 
 export type Settings = {
   /** Worker の名前。出した後に変えると、別の Worker になる */
@@ -42,6 +44,8 @@ export type Settings = {
   targets?: Record<string, { origin: string }>
   /** 定期に読み、変わったら Event にする URL */
   watches?: Watch[]
+  /** 観測する外部サービス。書かなければ、どれも読まない */
+  sources?: SourceSetting[]
 }
 
 export type Watch = {
@@ -70,7 +74,16 @@ const PREFIX = /^[^\s,]([^,\r\n]{0,38}[^\s,])?$/
 const TARGET = /^[A-Za-z][A-Za-z0-9_-]{0,38}$/
 const SOURCE = /^[a-z][a-z0-9-]{0,38}$/
 // Worker が自分で書く source と、GitHub の2つ目の実体に使う名前（github-2 など）。トークンに許すと、外から送った Event と重複の鍵がぶつかる
-const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook)$/
+const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook|source)$/
+const SOURCE_ID = /^[a-z][a-z0-9-]{1,31}$/
+const SOURCE_KEYS = ["id", "kind", "credential", "retentionDays", "expose"]
+// 保持期間の Poller の名前。jobs の行は Poller の名前で分かれ、Source の Poller は id を名前にする
+const RETENTION_POLLER = "retention"
+// Slack の Signing Secret は32桁の16進なので、それより短くし、値を貼り間違えたら vars に入る前に止める
+const CREDENTIAL = /^[a-z][a-z0-9-]{0,23}$/
+const RETENTION_MAX_DAYS = 3650
+// Workers の vars は1つ 5 KB まで（https://developers.cloudflare.com/workers/platform/limits/）。1,000 と 1,024 のどちらで数えるかは書かれていない
+const VAR_MAX_BYTES = 5_000
 const WATCH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 const SELECT = /^[^.\r\n]+(\.[^.\r\n]+)*$/
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/
@@ -85,26 +98,33 @@ const isTargetHost = (host: string) => HOST.test(host) && !host.endsWith(".local
 /** .. の区切りや空白など、fetch が書き換えて送る path と、// で始まって別のホストを指しうる path を断る */
 const isExactPath = (path: string) => /^\/(?!\/)/.test(path) && !path.includes("#") && URL.parse(`https://example.com${path}`)?.href === `https://example.com${path}`
 
-/** 間違った値は、黙って既定に戻さずに止める */
-export function parseSettings(input: unknown): Settings {
-  const fail = (what: string): never => {
-    throw new Error(`observation.config.json: ${what}`)
+function checkSources(value: unknown, pushed: unknown[]): void {
+  const entries = each(value, "sources").map(([at, v]) => ({ at, source: object(v, at) }))
+  const seen = new Set<unknown>()
+  for (const { at, source } of entries) {
+    if (typeof source.kind !== "string" || !Object.hasOwn(KINDS, source.kind)) fail(`${at}.kind must be one of ${Object.keys(KINDS).join(", ")}`)
+    const kind = KINDS[source.kind as SourceKind]
+    object(source, at, [...SOURCE_KEYS, ...(kind.poll ? ["everyMinutes"] : []), ...kind.scope, ...kind.keys])
+    text(source.id, `${at}.id`, SOURCE_ID, "2-32 lowercase letters, digits or hyphens, starting with a letter")
+    if (RESERVED_SOURCE.test(source.id as string) || source.id === RETENTION_POLLER) fail(`${at}.id "${source.id}" is reserved`)
+    if (seen.has(source.id)) fail(`${at}.id "${source.id}" appears more than once in sources`)
+    if (pushed.includes(source.id)) fail(`${at}.id "${source.id}" is already a source in access.eventClients`)
+    seen.add(source.id)
+    if (source.credential !== undefined || !("credential" in kind.defaults)) text(source.credential, `${at}.credential`, CREDENTIAL, `the name of an entry in ${kind.secret.name} (1-24 lowercase letters, digits or hyphens, starting with a letter), not the secret itself`)
+    if (kind.poll && source.everyMinutes !== undefined) wholeNumber(source.everyMinutes, `${at}.everyMinutes`, kind.poll.min)
+    if (source.retentionDays !== undefined) wholeNumber(source.retentionDays, `${at}.retentionDays`, 1, RETENTION_MAX_DAYS)
+    const kept = kind.rules.map((r) => r.path)
+    for (const [where, path] of source.expose === undefined ? [] : each(source.expose, `${at}.expose`)) if (!kept.includes(path as string)) fail(`${where} must be one of ${kept.join(", ")}`)
   }
-  const object = (value: unknown, at: string, keys?: string[]) => {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return fail(`${at || "the file"} must be a JSON object`)
-    for (const k of Object.keys(value)) if (keys && !keys.includes(k)) fail(`unknown key "${at ? `${at}.` : ""}${k}"`)
-    return value as Record<string, unknown>
-  }
-  const text = (value: unknown, at: string, shape: RegExp, what: string) => {
-    if (typeof value !== "string" || !shape.test(value)) fail(`${at} must be ${what}`)
-  }
-  const list = (value: unknown, at: string, shape: RegExp, what: string, min = 0) => {
-    if (!Array.isArray(value) || value.length < min) return fail(`${at} must be an array${min ? " with at least one entry" : ""}`)
-    value.forEach((v, i) => text(v, `${at}[${i}]`, shape, what))
-  }
-  const each = (value: unknown, at: string): [at: string, value: unknown][] => (Array.isArray(value) ? value.map((v, i) => [`${at}[${i}]`, v]) : fail(`${at} must be an array`))
+  const sources = entries.map((e) => e.source)
+  for (const { at, source } of entries) KINDS[source.kind as SourceKind].check(source, at, sources)
+  if (new TextEncoder().encode(sourcesVar(sources as unknown as SourceSetting[])).length > VAR_MAX_BYTES) fail(`sources must fit in ${VAR_MAX_BYTES} bytes as JSON`)
+}
 
-  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches"])
+const sourcesVar = (sources: SourceSetting[] | undefined) => JSON.stringify((sources ?? []).map(withDefaults))
+
+export function parseSettings(input: unknown): Settings {
+  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources"])
   text(s.name, "name", /^[a-z]([a-z0-9-]{0,52}[a-z0-9])?$/, "1-54 lowercase letters, digits or hyphens, starting with a letter")
   list(s.allowedAccounts, "allowedAccounts", LOGIN, "a GitHub user or organization name", 1)
   if (s.accountId !== undefined) text(s.accountId, "accountId", /^[0-9a-f]{32}$/, "32 hex characters")
@@ -184,6 +204,7 @@ export function parseSettings(input: unknown): Settings {
       }
     }
   }
+  if (s.sources !== undefined) checkSources(s.sources, ((s.access as Settings["access"])?.eventClients ?? []).map((e) => e.source))
   return input as Settings
 }
 
@@ -218,6 +239,7 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         IGNORED_REF_PREFIXES: (s.links?.ignoredPrefixes ?? []).join(","),
         HOOK_TARGETS: Object.keys(s.targets ?? {}).length > 0 ? JSON.stringify(s.targets) : "",
         WATCHES: s.watches?.length ? JSON.stringify(s.watches.map((w) => ({ ...w, everyMinutes: w.everyMinutes ?? WATCH_EVERY_MINUTES }))) : "",
+        SOURCES: sourcesVar(s.sources),
       },
     },
     cloudflare: {

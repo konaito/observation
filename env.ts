@@ -12,4 +12,9 @@ export default defineEnv({
   YONABE_MODEL: string().optional(),
   // Hook と watch の要求の header に差し込む値。{"<targets の名前>":{"<名前>":"<値>"}} の JSON。値の無い導入先のデプロイが止まらないよう optional にする
   HOOK_SECRETS: string().optional(),
+  // sources の認証の値。{"<設定の credential>":{"<鍵>":"<値>"}} の JSON で、鍵は src/sources/<種類>/ にある。
+  // 1つのサービスの値を入れ直すときに、ほかの値まで入れ直さずに済むよう、サービスごとに分ける
+  SOURCE_GOOGLE: string().optional(),
+  SOURCE_SLACK: string().optional(),
+  SOURCE_FREEE: string().optional(),
 })

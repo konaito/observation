@@ -622,6 +622,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
 | `links.ignoredPrefixes` | none | Words that stop the next `#12` from counting, for example the name of another tracker |
+| `sources` | none | For observing services other than GitHub, which is not finished yet. Today the keys are only checked, and nothing is read. The [design](docs/design/phase-4-sources.md) (in Japanese, 3.2 and chapter 7) has the format |
 
 When you rename a repository on GitHub, events arrive under the new name and no longer join the old rows. Add an entry to `repoAliases` to keep them together. Both names then work in addresses and in the API.
 
@@ -653,7 +654,7 @@ These keys decide where [hooks](#hooks) may send requests, and which tokens may 
 | Key | Meaning |
 | --- | --- |
 | `access.hookClientIds` | Client IDs of the service tokens that may read and change hooks |
-| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual` or `hook` |
+| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook` or `source` |
 | `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused |
 | `watches` | URLs to read regularly. A change becomes an event |
 

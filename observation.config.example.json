@@ -20,5 +20,12 @@
     "ignoredPrefixes": ["oldtracker"]
   },
   "targets": { "notify": { "origin": "https://notify.example.com" } },
-  "watches": [{ "id": "status", "target": "notify", "path": "/status.json", "everyMinutes": 15, "select": "incidents" }]
+  "watches": [{ "id": "status", "target": "notify", "path": "/status.json", "everyMinutes": 15, "select": "incidents" }],
+  "sources": [
+    { "id": "gmail", "kind": "gmail", "credential": "default", "labels": ["INBOX"] },
+    { "id": "gcal", "kind": "gcal", "credential": "default", "calendars": ["owner@example.com"], "minutesSource": "meeting" },
+    { "id": "meeting", "kind": "meeting", "credential": "default", "senders": ["notes@example.com"], "expose": ["event.payload.text"] },
+    { "id": "slack", "kind": "slack", "credential": "default", "workspace": "example", "channels": ["C0123456789"] },
+    { "id": "freee", "kind": "freee", "credential": "default", "companyId": 1234567 }
+  ]
 }

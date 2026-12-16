@@ -57,6 +57,13 @@
       "when": 1797440040018,
       "tag": "20261216165400_large_rogue",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797445504676,
+      "tag": "20261216182504_opposite_toxin",
+      "breakpoints": true
     }
   ]
 }
