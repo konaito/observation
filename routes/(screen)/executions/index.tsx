@@ -26,7 +26,7 @@ const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }
           </option>
         ))}
         {filter.hookId !== undefined && !hooks.some((hook) => hook.id === filter.hookId) && (
-          <option value={filter.hookId} selected>
+          <option value={visibleText(filter.hookId)} selected>
             消したHook {visibleText(filter.hookId)}
           </option>
         )}
@@ -72,7 +72,7 @@ const Row: FC<{ execution: ExecutionSummary; names: Map<string, string> }> = ({ 
         <Time at={execution.createdAt} />
       </td>
       <td class="main-cell">
-        <a href={pathTo.execution(execution.id)}>{name === undefined ? `消したHook ${execution.hookId}` : <Title text={name} />}</a>
+        <a href={pathTo.execution(execution.id)}>{name === undefined ? <Title text={`消したHook ${execution.hookId}`} /> : <Title text={name} />}</a>
       </td>
       <td>
         <span class="status" data-tone={executionTone(execution.status)}>

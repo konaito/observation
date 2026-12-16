@@ -276,6 +276,8 @@ describe("/executions/:id", () => {
       const html = await response.text()
       expect(testIds(html, "execution")[0].attributes).toMatchObject({ "data-id": id, "data-status": status })
       expect(html).toContain(`data-testid="status">${executionWord({ status, approval: approval as "pending" | null })}</span>`)
+      const deadline = elementsIn(html).some(({ attributes }) => attributes.class === "deadline")
+      expect([id, deadline]).toEqual([id, ["waiting", "pending", "sending", "asking"].includes(id)])
     }
   })
 
@@ -523,4 +525,24 @@ describe("/overview", () => {
     expect(result.failures).toEqual([])
     expect(result.counts).toEqual([{ status: "sent", approval: null, count: RECENT_EXECUTIONS }])
   })
+})
+
+describe("一覧と概要でも、外から来た値は HTML として働かない", () => {
+  const HOSTILE = "</option></select><script>alert(1)</script>\u202e\u200b</td></tr></table></a>"
+  const world = (text: string) => {
+    const app = screenApp(routes, { env: { SOURCES: JSON.stringify([{ id: "mail", kind: "gmail", credential: "default", labels: ["INBOX"], everyMinutes: 5, retentionDays: 90, expose: [] }]) } })
+    addHook(app.db, { id: "h_x", name: text, enabled: false, stoppedReason: "consecutive_failures", stoppedAt: NOW })
+    addExecution(app.db, { id: "h_x:1", hook: "h_x", status: "failed", errorCode: "rejected" })
+    addExecution(app.db, { id: "gone:1", hook: text, status: "failed" })
+    app.db.prepare("INSERT INTO jobs (name, failures, last_error, updated_at) VALUES ('poll:mail', 2, ?, ?)").run(text, NOW)
+    return app
+  }
+  for (const path of ["/executions", `/executions?hook=${encodeURIComponent(HOSTILE)}`, "/overview"])
+    test(path.split("?")[0] + (path.includes("?") ? "?hook=" : ""), async () => {
+      const read = async (text: string) => (await world(text).get(path.replace(encodeURIComponent(HOSTILE), encodeURIComponent(text)))).text()
+      const [hostile, plain] = [await read(HOSTILE), await read("ふつうの名前")]
+      expect(shapeOf(hostile)).toEqual(shapeOf(plain))
+      expect(otherSchemes(hostile)).toEqual([])
+      expect(hiddenIn(hostile)).toEqual([])
+    })
 })

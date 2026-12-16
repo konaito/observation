@@ -9,7 +9,7 @@ import { readExecutionPage, retryOf, type ExecutionPage, type Retry } from "../.
 import { readForm } from "../../../src/server/screen/form"
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen, seeOther } from "../../../src/server/screen/page"
-import { ExternalLink, Notice, Outside, RequestTable, Subject, Time, Title } from "../../../src/server/screen/parts"
+import { Deadline, ExternalLink, Notice, Outside, RequestTable, Subject, Time, Title } from "../../../src/server/screen/parts"
 import { errorWord, executionTone, executionWord, runTone, runWord } from "../../../src/server/screen/words"
 
 const KIND: Record<string, string> = { approval: "承認", review: "確認", question: "質問" }
@@ -186,7 +186,9 @@ const Causes: FC<{ page: ExecutionPage }> = ({ page: { execution, event, written
   </section>
 )
 
-const Times: FC<{ page: ExecutionPage }> = ({ page: { execution } }) => (
+const ACTIVE: readonly string[] = ["waiting", "pending", "sending"]
+
+const Times: FC<{ page: ExecutionPage; now: number }> = ({ page: { execution }, now }) => (
   <section data-testid="times">
     <h3>時刻</h3>
     <table class="kv">
@@ -203,8 +205,8 @@ const Times: FC<{ page: ExecutionPage }> = ({ page: { execution } }) => (
         <Row name="終えた">
           <Time at={execution.finishedAt} />
         </Row>
-        <Row name="期限">
-          <Time at={execution.expiresAt} />
+        <Row name="期限" testId="expires">
+          {ACTIVE.includes(execution.status) ? <Deadline at={execution.expiresAt} now={now} /> : <Time at={execution.expiresAt} />}
         </Row>
         <Row name="最後に変わった">
           <Time at={execution.updatedAt} />
@@ -214,13 +216,15 @@ const Times: FC<{ page: ExecutionPage }> = ({ page: { execution } }) => (
   </section>
 )
 
-const Body: FC<{ page: ExecutionPage; targets: Targets; refused: string | null }> = ({ page, targets, refused }) => {
+const Body: FC<{ page: ExecutionPage; targets: Targets; refused: string | null; now: number }> = ({ page, targets, refused, now }) => {
   const { execution, hook } = page
   const retry = retryOf(page, targets)
   return (
     <div data-testid="execution" data-id={execution.id} data-status={execution.status} data-approval={execution.approval ?? undefined}>
       <div class="lead">
-        <h2>{hook.name === null ? `Hook ${execution.hookId}` : <Title text={hook.name} />}</h2>
+        <h2>
+          <Title text={hook.name ?? `Hook ${execution.hookId}`} />
+        </h2>
         <span class="status" data-tone={executionTone(execution.status)} data-testid="status">
           {executionWord(execution)}
         </span>
@@ -241,7 +245,7 @@ const Body: FC<{ page: ExecutionPage; targets: Targets; refused: string | null }
       <Received page={page} />
       <Run page={page} />
       <Causes page={page} />
-      <Times page={page} />
+      <Times page={page} now={now} />
     </div>
   )
 }
@@ -257,10 +261,10 @@ const MISSING = (
 )
 
 async function show(c: Context, status: 200 | 400 | 409 | 413, refused: string | null): Promise<Response> {
-  const { exec, deps } = screenOf(c)
+  const { exec, deps, now } = screenOf(c)
   const page = await readExecutionPage(exec, c.req.param("id") ?? "")
   if (page === null) return renderScreen(c, { title: "実行が無い", screen: "executions", status: 404 }, MISSING)
-  return renderScreen(c, { title: page.hook.name ?? "実行", screen: "executions", status }, <Body page={page} targets={deps.targets} refused={refused} />)
+  return renderScreen(c, { title: page.hook.name ?? "実行", screen: "executions", status }, <Body page={page} targets={deps.targets} refused={refused} now={now} />)
 }
 
 export const GET = defineHandler((c) => show(c, 200, null))
