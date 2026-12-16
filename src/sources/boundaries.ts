@@ -13,6 +13,9 @@ const github: Boundary = {
   rules: [everything(false), ...["event.payload.*.title", "event.payload.*.body", "event.before.title", "event.after.title", "resource.title"].map(writtenByOthers)],
   expose: [],
 }
+// 人の答え（event.after.text）は未信頼にしない。答えられるのは人だけである
+const execution: Boundary = { rules: [everything(false), ...["event.payload.**", "event.after.error", "event.after.url", "event.after.artifactUrls.**"].map(writtenByOthers)], expose: [] }
+const intervention: Boundary = { rules: [everything(false), ...["event.after.question", "event.after.url", "event.after.artifactUrls.**"].map(writtenByOthers)], expose: [] }
 
 const pushedSources = (list: string | undefined) => (list ?? "").split(",").flatMap((entry) => entry.trim().split("=")[1] || [])
 
@@ -20,6 +23,8 @@ const pushedSources = (list: string | undefined) => (list ?? "").split(",").flat
 export function sourceBoundaries(env: { SOURCES?: string; ACCESS_EVENT_CLIENTS?: string }): Record<string, Boundary> {
   return Object.fromEntries<Boundary>([
     [GITHUB_SOURCE, github],
+    ["execution", execution],
+    ["intervention", intervention],
     ...[SCHEDULE_SOURCE, "hook", "source"].map((source): [string, Boundary] => [source, trusted]),
     ...[WATCH_SOURCE, "manual", ...pushedSources(env.ACCESS_EVENT_CLIENTS)].map((source): [string, Boundary] => [source, untrusted]),
     ...sourcesIn(env).map(({ id, kind, expose }): [string, Boundary] => [id, { rules: KINDS[kind].rules, expose }]),

@@ -215,12 +215,15 @@ function fate(f: Firing, scope: Scope, now: number): Assembled & { status: Execu
   return { ...assembled, status: "pending", dueAt: Math.max(now, f.firing.pausedUntil ?? 0) }
 }
 
+/** 送り終わるまでは CHECKABLE に当たらないので、作る時に入れても早く読まれない */
+export const firstCheckAt = ({ action }: HookDefinition, now: number) => (action.track === undefined ? null : now)
+
 function insertExecution(f: Firing, scope: Scope, now: number): Statement {
   const { status, dueAt, request, errorCode, error } = fate(f, scope, now)
   return {
     sql:
-      "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+      "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at, check_at) " +
+      "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
     params: [
       f.executionId,
       f.hook.id,
@@ -236,6 +239,7 @@ function insertExecution(f: Firing, scope: Scope, now: number): Statement {
       error,
       now,
       now,
+      firstCheckAt(f.firing.definition, now),
     ],
   }
 }

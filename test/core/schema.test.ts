@@ -3,7 +3,8 @@ import { Database } from "bun:sqlite"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
 import { CANCEL, claimSql, EXPIRED, LOST } from "../../src/core/hooks/send"
-import { ACTIVE } from "../../src/core/hooks/types"
+import { ACTIVE, CHECKABLE } from "../../src/core/hooks/types"
+import { PENDING } from "../../src/core/interventions"
 import { migratedDatabase, migratedExecutor, migrationStatements, migrationTags, MIGRATIONS_DIR } from "../helpers/sqlite"
 
 const CORE_MIGRATION = "20261216085726_messy_jubilee"
@@ -174,7 +175,7 @@ describe("Hook の表", () => {
     expect(columns(db, "hook_versions")).toEqual(["hook_id TEXT NOT NULL pk1", "version INTEGER NOT NULL pk2", "definition TEXT NOT NULL", "created_at INTEGER NOT NULL", "created_by TEXT"])
   })
 
-  test("executions と4つの索引。動いている行の2つは部分索引で、WHERE は ACTIVE と同じ文字列", () => {
+  test("executions と、Phase 2 の4つの索引。動いている行の2つは部分索引で、WHERE は ACTIVE と同じ文字列", () => {
     expect(columns(db, "executions")).toEqual([
       "id TEXT NOT NULL pk1",
       "hook_id TEXT NOT NULL",
@@ -196,6 +197,12 @@ describe("Hook の表", () => {
       "updated_at INTEGER NOT NULL",
       "started_at INTEGER",
       "finished_at INTEGER",
+      "approval TEXT",
+      "check_at INTEGER",
+      "run_id TEXT",
+      "run_state TEXT",
+      "run_finished_at INTEGER",
+      "result TEXT",
     ])
     expect(defaults(db, "executions")).toEqual({})
     expect(indexColumns(db, "executions_active_idx")).toEqual(["due_at"])
@@ -368,5 +375,67 @@ describe("外部サービスの Source の表と索引", () => {
     expect(plan.length).toBe(1)
     expect(plan[0]).toStartWith("SEARCH ")
     expect(plan[0]).toContain(`INDEX ${index} `)
+  })
+})
+
+const EXECUTIONS_MIGRATION = "20261216190207_fine_medusa"
+const EXECUTION_COLUMNS = ["approval", "check_at", "run_id", "run_state", "run_finished_at", "result"]
+
+describe("実行の追跡と介入のマイグレーション", () => {
+  test("null を許す列を6つ、表を1つ、索引を2つ足すだけ", () => {
+    expect(migrationTags().filter((t) => t > SOURCES_MIGRATION)).toContain(EXECUTIONS_MIGRATION)
+    expect(migrationStatements(EXECUTIONS_MIGRATION).map((s) => s.split("\n")[0]).sort()).toEqual([
+      "ALTER TABLE `executions` ADD `approval` text;",
+      "ALTER TABLE `executions` ADD `check_at` integer;",
+      "ALTER TABLE `executions` ADD `result` text;",
+      "ALTER TABLE `executions` ADD `run_finished_at` integer;",
+      "ALTER TABLE `executions` ADD `run_id` text;",
+      "ALTER TABLE `executions` ADD `run_state` text;",
+      `CREATE INDEX \`executions_check_idx\` ON \`executions\` (\`check_at\`) WHERE ${CHECKABLE};`,
+      `CREATE INDEX \`interventions_pending_idx\` ON \`interventions\` (\`expires_at\`) WHERE ${PENDING};`,
+      "CREATE TABLE `interventions` (",
+    ])
+  })
+
+  test("前の版の D1 に当てても、既存の表の行は変わらず、足した6列は null", () => {
+    const db = databaseBefore(EXECUTIONS_MIGRATION)
+    fillEveryColumn(db)
+    const before = Object.fromEntries(tableNames(db).map((t) => [t, rowsOf(db, t)]))
+    expect(Object.keys(before)).toEqual([...OLD_TABLES, ...CORE_TABLES, ...HOOK_TABLES, "source_credentials"].sort())
+
+    for (const sql of migrationStatements(EXECUTIONS_MIGRATION)) db.exec(sql)
+
+    expect(tableNames(db)).toEqual([...Object.keys(before), "interventions"].sort())
+    const added = Object.fromEntries(EXECUTION_COLUMNS.map((c) => [c, null]))
+    for (const [table, rows] of Object.entries(before)) expect(rowsOf(db, table)).toEqual(table === "executions" ? rows.map((r) => ({ ...r, ...added })) : rows)
+  })
+})
+
+describe("interventions の表と、足した索引", () => {
+  const db = migratedDatabase()
+  const planOf = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(1) as { detail: string }[]).map((r) => r.detail)
+
+  test("interventions", () => {
+    expect(columns(db, "interventions")).toEqual([
+      "id TEXT NOT NULL pk1",
+      "execution_id TEXT NOT NULL",
+      "kind TEXT NOT NULL",
+      "status TEXT NOT NULL",
+      "question TEXT",
+      "decision TEXT",
+      "text TEXT",
+      "responded_by TEXT",
+      "responded_at INTEGER",
+      "created_at INTEGER NOT NULL",
+      "expires_at INTEGER NOT NULL",
+    ])
+    expect(defaults(db, "interventions")).toEqual({})
+  })
+
+  test.each([
+    ["読む時刻の来た実行", `SELECT id FROM executions WHERE ${CHECKABLE} AND check_at <= ? ORDER BY check_at LIMIT 10`, "executions USING INDEX executions_check_idx (check_at>? AND check_at<?)"],
+    ["期限の来た介入", `SELECT id FROM interventions WHERE ${PENDING} AND expires_at <= ? ORDER BY expires_at LIMIT 50`, "interventions USING INDEX interventions_pending_idx (expires_at<?)"],
+  ])("%s は、終わった行を含まない索引だけで引く", (_, sql, step) => {
+    expect(planOf(sql)).toEqual([`SEARCH ${step}`])
   })
 })

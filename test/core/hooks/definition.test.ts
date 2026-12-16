@@ -167,6 +167,110 @@ describe("断る値", () => {
   })
 })
 
+const track = {
+  id: "run.id",
+  path: "/api/runs/{{run.id}}",
+  state: ["run.error.kind", "run.state"],
+  states: { queued: ["queued"], running: ["starting", "running"], needs_input: ["needs-input"], succeeded: ["done"], failed: ["failed"], cancelled: ["cancelled"] },
+  url: "run.threadUrl",
+  artifactUrls: ["run.prUrl"],
+  question: "run.error.message",
+  error: "run.error.message",
+}
+const errorsOf = (over: object, action: object = {}) => {
+  const result = parse(over, action)
+  return result.ok ? [] : result.errors
+}
+const isNotYet = ({ message }: { message: string }) => message.startsWith("まだ使えない: ")
+const checked = (over: object, action: object = {}) => errorsOf(over, action).filter((e) => !isNotYet(e)).map((e) => e.path)
+
+describe("action.track の検査", () => {
+  const trackErrors = (over: object) => checked({}, { track: { ...track, ...over } })
+
+  test("設計の例と、必須のキーだけの形は、誤りが無い", () => {
+    const { id, path, states } = track
+    expect(trackErrors({})).toEqual([])
+    expect(checked({}, { track: { id, path, state: "status", states: { succeeded: ["true"], failed: ["1"] } } })).toEqual([])
+    expect(trackErrors({ path: "/a/{{run.id}}/b?again={{run.id}}", state: Array.from({ length: 5 }, (_, i) => `s.${i}`), artifactUrls: Array(10).fill("a.0.url"), states })).toEqual([])
+  })
+
+  test("必須のキーが無ければ、全部を一度に返す", () => {
+    expect(checked({}, { track: {} })).toEqual(["id", "path", "state", "states"].map((k) => `action.track.${k}`))
+    expect(trackErrors({ states: {} })).toEqual(["action.track.states.succeeded", "action.track.states.failed"])
+    expect(trackErrors({ states: { succeeded: ["done"] } })).toEqual(["action.track.states.failed"])
+  })
+
+  test.each([
+    [{ id: "" }, "id"],
+    [{ id: "run..id" }, "id"],
+    [{ id: "{{run.id}}" }, "id"],
+    [{ id: ["run.id"] }, "id"],
+    [{ path: "/api/runs" }, "path"],
+    [{ path: "/api/runs/{{ run.id }}" }, "path"],
+    [{ path: "/api/runs/{{run.id}" }, "path"],
+    [{ path: "/api/{{event.after.title}}/{{run.id}}" }, "path"],
+    [{ path: "/api/{{secret.token}}/{{run.id}}" }, "path"],
+    [{ path: "api/runs/{{run.id}}" }, "path"],
+    [{ path: "//evil.example.com/{{run.id}}" }, "path"],
+    [{ path: "/api/../{{run.id}}" }, "path"],
+    [{ path: 1 }, "path"],
+    [{ state: [] }, "state"],
+    [{ state: Array(6).fill("run.state") }, "state"],
+    [{ state: ["run.state", ""] }, "state.1"],
+    [{ states: [] }, "states"],
+    [{ states: { ...track.states, unknown: ["lost"] } }, "states.unknown"],
+    [{ states: { ...track.states, done: ["done"] } }, "states.done"],
+    [{ states: { ...track.states, queued: [] } }, "states.queued"],
+    [{ states: { ...track.states, queued: "queued" } }, "states.queued"],
+    [{ states: { ...track.states, queued: [true] } }, "states.queued.0"],
+    [{ states: { ...track.states, failed: ["failed", "done"] } }, "states.failed.1"],
+    [{ states: { ...track.states, queued: ["queued", "queued"] } }, "states.queued.1"],
+    [{ url: "" }, "url"],
+    [{ question: null }, "question"],
+    [{ error: "a b" }, "error"],
+    [{ artifactUrls: "run.prUrl" }, "artifactUrls"],
+    [{ artifactUrls: Array(11).fill("run.prUrl") }, "artifactUrls"],
+    [{ artifactUrls: ["run.prUrl", 1] }, "artifactUrls.1"],
+    [{ every: 5 }, "every"],
+  ])("%j", (over, path) => {
+    expect(trackErrors(over)).toEqual([`action.track.${path}`])
+  })
+
+  test("オブジェクトでない track", () => {
+    for (const value of [null, true, [], "run.id"]) expect(errorsOf({}, { track: value })).toContainEqual({ path: "action.track", message: "オブジェクトにする" })
+  })
+
+  test("action.track は、まだ使えないので断る（#61 が外す）", () => {
+    expect(errorsOf({}, { track })).toEqual([{ path: "action.track", message: "まだ使えない: #61" }])
+  })
+})
+
+describe("policy の承認、確認、クールダウンの検査", () => {
+  test.each([
+    [{ approval: "true" }, "approval"],
+    [{ approval: null }, "approval"],
+    [{ review: 1 }, "review"],
+    [{ cooldownMinutes: 0 }, "cooldownMinutes"],
+    [{ cooldownMinutes: 1_441 }, "cooldownMinutes"],
+    [{ cooldownMinutes: 1.5 }, "cooldownMinutes"],
+  ])("%j", (policy, path) => {
+    expect(checked({ policy }, { track })).toEqual([`policy.${path}`])
+  })
+
+  test("境目の値は通る", () => {
+    for (const policy of [{ approval: true, review: true, cooldownMinutes: 1 }, { approval: false, review: false, cooldownMinutes: 1_440 }]) expect(checked({ policy }, { track })).toEqual([])
+  })
+
+  test("review は、終わりの分からない track の無い定義では断る", () => {
+    expect(errorsOf({ policy: { review: true } })).toContainEqual({ path: "policy.review", message: "action.track の無い定義には書けない" })
+    expect(checked({ policy: { review: false } })).toEqual([])
+  })
+
+  test("approval、review、cooldownMinutes は、まだ使えないので断る（#62 が外す）", () => {
+    for (const [key, value] of [["approval", true], ["approval", false], ["review", false], ["cooldownMinutes", 5]]) expect(errorsOf({ policy: { [key as string]: value } })).toEqual([{ path: `policy.${key}`, message: "まだ使えない: #62" }])
+  })
+})
+
 describe("大きさ", () => {
   test("条件は any の中も数えて20個まで", () => {
     const c = { path: "event.type", op: "exists" }
