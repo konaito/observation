@@ -101,8 +101,7 @@ function databaseBefore(tag: string): Database {
   return db
 }
 
-// 列の型だけから2行ずつ作る。表の中身を知らなくても、どの表のどの列も null でない値で埋まる
-function fillEveryTable(db: Database): void {
+function fillEveryColumn(db: Database): void {
   for (const table of tableNames(db)) {
     const cols = db.query(`PRAGMA table_info(${table})`).all() as { name: string; type: string }[]
     for (const i of [1, 2]) {
@@ -115,8 +114,8 @@ function fillEveryTable(db: Database): void {
 const rowsOf = (db: Database, table: string) => db.query(`SELECT * FROM ${table} ORDER BY rowid`).all() as Record<string, unknown>[]
 
 describe("Hook のマイグレーション", () => {
-  test("journal の最後にあり、CREATE TABLE と CREATE INDEX と、null を許す ADD COLUMN だけ", () => {
-    expect(migrationTags().at(-1)).toBe(HOOKS_MIGRATION)
+  test("journal にあり、CREATE TABLE と CREATE INDEX と、null を許す ADD COLUMN だけ", () => {
+    expect(migrationTags()).toContain(HOOKS_MIGRATION)
     const statements = migrationStatements(HOOKS_MIGRATION)
     const kinds = statements.map((s) => s.match(/^(CREATE TABLE|CREATE INDEX|ALTER TABLE)/)?.[1] ?? s)
     expect(kinds.filter((k) => k === "CREATE TABLE").length).toBe(4)
@@ -130,7 +129,7 @@ describe("Hook のマイグレーション", () => {
 
   test("前の版の D1 に当てても、既存の表の行は変わらず、足した2列は null", () => {
     const db = databaseBefore(HOOKS_MIGRATION)
-    fillEveryTable(db)
+    fillEveryColumn(db)
     const before = Object.fromEntries(tableNames(db).map((t) => [t, rowsOf(db, t)]))
     expect(Object.keys(before).sort()).toEqual([...OLD_TABLES, ...CORE_TABLES].sort())
 

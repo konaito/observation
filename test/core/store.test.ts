@@ -104,7 +104,6 @@ describe("planRecord", () => {
     }
   })
 
-  // Phase 2 は causedBy の付いた Event だけ文を変える。前の版と同じ文を流すため、付かない Event の文は 642b56c の文字列のままにする
   test("causedBy の無い Event と Resource と関連の文は、Phase 2 の前と1文字も変わらない", () => {
     const statements = planRecord({ id: "test" }, { events: [event()], resources: [resource({ relationSets: [refs(TEST_ORIGIN, "other:1")] })] }, 9_000)
     expect(statements.map((s) => s.sql)).toEqual([

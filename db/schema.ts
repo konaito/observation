@@ -262,7 +262,7 @@ export const executions = sqliteTable(
   },
   (t) => [
     // 終わった行を含まない部分索引。過去の実行が増えても、送る行を引く費用が変わらない。
-    // 問い合わせの側も同じ文字列で書かないと、SQLite はこの索引を使わない
+    // 問い合わせの側は src/core/hooks/types.ts の ACTIVE で同じ式を書く。式が違うと SQLite がこの索引を使えないことがある
     index("executions_active_idx")
       .on(t.dueAt)
       .where(sql`status IN ('waiting', 'pending', 'sending')`),

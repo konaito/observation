@@ -52,5 +52,6 @@ export type HookDeps = {
   log: (line: string) => void
 }
 
-// executions_active_idx の WHERE と1文字も違わずに書かないと、SQLite はその部分索引を使わない（docs/design/phase-2-hooks.md の付録A）
+// executions の2つの部分索引の WHERE と同じ式。SQLite は、問い合わせの WHERE から索引の WHERE を導けるときだけ部分索引を使う（https://sqlite.org/partialindex.html）。
+// 書く所ごとに式を変えると導けなくなるので、この定数をつなぐ
 export const ACTIVE = "status IN ('waiting', 'pending', 'sending')"
