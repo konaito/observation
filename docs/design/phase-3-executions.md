@@ -325,7 +325,7 @@ flowchart LR
 | `run`で承認なしに作る | `runHook`も、判定と同じ関数で承認が要るかを決める |
 | `retry`で、承認されていない実行を`pending`に戻す | 承認が要って`approved`でなければ、`pending`でなく承認待ちに戻す。人が断った実行は409にする |
 | トークンが、`PATCH`で`policy.approval`を外す | 403にする。人なら外せる。間違って外すのを防ぐためで、上の表のとおり守りの本体ではない |
-| 承認の要る宛先の行が、ほかの道で`pending`になる | 送る直前の`attempt()`で、宛先の設定が承認必須なのに`approval`が`approved`でない行を送らず、`failed`（`approval_required`）にする |
+| 承認の要る宛先の行が、ほかの道で`pending`になる | 送る直前の`attempt()`で、宛先の設定が承認必須なのに`approval`が`approved`でない行を送らず、`failed`（`approval_required`）にする。この失敗は連続の失敗に数えないので、設定を変えて出し直しただけでHookは止まらない。人が`retry`すれば承認待ちに戻る |
 | 外から`intervention.resolved`を名乗る | 5.3の予約で断る。名乗れても、承認は`interventions`の行でだけ決まる |
 
 最後の確認は`attempt()`に置く。承認が要るかを決める所が増えても、送る所は1つだからである。`approval`の列は、取る文の`RETURNING`に足すだけで読める。

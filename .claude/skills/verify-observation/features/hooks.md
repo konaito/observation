@@ -1,6 +1,6 @@
 # Event をきっかけに要求を送る（Hook）
 
-Event を積んだ後、毎分の Cron（`crons/tick.ts`）が Hook の条件と突き合わせ、合えば設定の `targets` にある宛先へ HTTP の要求を1回送る。決まりは `docs/design/phase-2-hooks.md`。処理は `src/core/hooks/` と `src/server/tick.ts`、表は `hooks`、`hook_versions`、`executions`、`jobs`。
+Event を積んだ後、毎分の Cron（`crons/tick.ts`）が Hook の条件と突き合わせ、合えば設定の `targets` にある宛先へ HTTP の要求を1回送る。決まりは `docs/design/phase-2-hooks.md`、承認とクールダウンは `docs/design/phase-3-executions.md` の6章と8章。処理は `src/core/hooks/`、`src/core/interventions.ts`、`src/server/tick.ts`、表は `hooks`、`hook_versions`、`executions`、`interventions`、`jobs`。
 
 ## Sub-features
 
@@ -9,15 +9,17 @@ Event を積んだ後、毎分の Cron（`crons/tick.ts`）が Hook の条件と
 - 送信: 秘密の値は送る直前に header へ差し込む。`executions` の要求には `{{secret.<名前>}}` のまま残り、応答の先頭に出た値は `***` にする。転送は追わない
 - やり直し: 5xx、つながらない、10秒の時間切れは1分と5分を空けて3回まで。429 は `Retry-After` まで Hook を止め、回数に数えない。そのほかの 4xx は1回で `failed`
 - 停止: 3件続けて失敗するか、1時間の上限（`maxPerHour`）に達すると Hook を止め、残りを `cancelled` にし、`hook.stopped` の Event を1行書く。人が止めたときは Event を書かない
+- 承認: 設定の `targets.<名前>.approval` か Hook の `policy.approval` が `true` なら、組み立てた要求を `waiting`（`approval` は `pending`）で止め、`interventions` に1行作る。人が approve した後の tick で、その要求をそのまま送る。reject なら `cancelled`（`rejected_by_person`）。2回目の答えは 409 と先の答えを返す。答えの無いまま止めた実行を `retry` すると、承認待ちに戻る
+- クールダウン: `policy.cooldownMinutes` の間に、同じ Hook と同じ Resource の実行（`waiting`、`pending`、`sending`、`sent`）が先にあれば、後の実行を `skipped`（`cooldown`）にする
 - 途中で落ちたとき: 送る前に30秒の持ち時間を取る。持ち時間を過ぎた行は、同じ `Idempotency-Key` で送り直す。`maxAttempts` に達していれば `failed`（`lost`）にする
 - 欠けた Event: `events` にあって Core に無い行を、5分おきに写す。受けてから2分は待つ
 - 外からの Event: `POST /api/events`。`causedBy` に実行の id を書くと、深さを1つ足す。深さ5以上の Event では送らない
 - Polling: 設定の `watches` の URL を読み、`select` の値が前と違えば `watch.changed` の Event を作る。初めて読んだときは作らない
-- API: `/api/hooks`（作る、読む、変える、止める、消す、`test`、`run`）と `/api/executions`（読む、`retry`）。形は設計の4.6
+- API: `/api/hooks`（作る、読む、変える、止める、消す、`test`、`run`）と `/api/executions`（読む、`retry`）。形は設計の4.6。`/api/interventions`（読む、`respond`）の形は `docs/design/phase-3-executions.md` の11.2
 
 ## How to get to it (user POV)
 
-`POST /api/hooks` に定義を渡して作る。`POST /api/hooks/:id/test` で過去の Event に当てた結果と要求を見てから、`PATCH` で有効にする。送った結果は `GET /api/executions?hook=<id>` で読む。画面は無い。
+`POST /api/hooks` に定義を渡して作る。`POST /api/hooks/:id/test` で過去の Event に当てた結果と要求を見てから、`PATCH` で有効にする。送った結果は `GET /api/executions?hook=<id>` で読む。承認が要る Hook では、`GET /api/interventions` で待っている要求を読み、`POST /api/interventions/:id/respond` に `{"decision": "approve"}` か `{"decision": "reject"}` を渡す。画面は無い。
 
 ## Driving it
 
@@ -51,4 +53,6 @@ curl -s -X POST "http://127.0.0.1:<port>/__void/scheduled" \
 - 人の書き込みは、本文が無くても `content-type: application/json` が要る。無ければ middleware が 403 を返す
 - 429 で止まった Hook を進めるときは、`hooks.paused_until` と、待っている実行の `due_at` の両方を過去にする
 - Polling の初めての tick は、いまの値を覚えるだけで Event を作らない。次の tick の前に `jobs` の `poll:watch:<id>` の `next_at` を過去にしないと、読みにも行かない
+- 介入の id は `<実行の id>:approval` で、`:` を含む。path に入れるときは URL エンコードする
+- 手元では、答えた人（`respondedBy`）がいつも null になる
 - 手元の開発サーバーには1分おきの Cron が無い。tick は呼んだときだけ動く

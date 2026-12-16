@@ -657,7 +657,7 @@ These keys decide where [hooks](#hooks) may send requests, and which tokens may 
 | --- | --- |
 | `access.hookClientIds` | Client IDs of the service tokens that may read and change hooks |
 | `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook`, `source`, `execution` or `intervention` |
-| `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused. `approval`, which makes requests to a target wait for a person, is not finished yet. Today it stops the deployment with an error |
+| `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused. With `approval: true`, no hook sends a request to that target until a person approves it through `POST /api/interventions/:id/respond`. Watches still read from it without approval. Service tokens cannot approve, and no hook can turn this off |
 | `watches` | URLs to read regularly. A change becomes an event |
 
 - Without `hookClientIds` and `eventClients`, only you can change hooks and send events, from a browser where you are logged in

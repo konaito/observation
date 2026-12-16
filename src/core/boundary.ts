@@ -111,6 +111,11 @@ export function exposeScope(scope: Scope, boundaries: Boundaries): Exposed {
   }
 }
 
+/** Resource の値のうち、その source の決まりで出してよいものだけを返す。Hook の外で Resource を返す API が使う */
+export function exposeResource(resource: { source: string } & Record<string, Json>, boundaries: Boundaries): Record<string, Json> {
+  return exposeSide("resource", resource, boundaryOf(boundaries, resource.source), [])
+}
+
 /** 値が決まりで除かれたときの理由。「値が無い」と分けるため */
 export function withheldReason(scope: Scope, boundaries: Boundaries, path: string): string {
   const source = path.startsWith("resource.") ? scope.resource?.source : scope.event.source

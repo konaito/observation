@@ -1,3 +1,4 @@
+import { needsApproval } from "../interventions"
 import type { Executor, Statement } from "../types"
 import { evaluate, needs, type Evaluation } from "./conditions"
 import { EVENT_COLUMNS, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
@@ -5,7 +6,8 @@ import { SCHEDULE_SOURCE, SCHEDULE_TYPE, scheduleEvent } from "./schedule"
 import { prepareWithin } from "./template"
 import type { HookDefinition, HookDeps, PreparedRequest } from "./types"
 
-export type TryResult = { eventId: number; evaluation: Evaluation; request: PreparedRequest | null; error: string | null }
+/** needsApproval は、宛先の設定による承認も含める。Hook の定義を見ても分からないため */
+export type TryResult = { eventId: number; evaluation: Evaluation; request: PreparedRequest | null; error: string | null; needsApproval: boolean }
 
 export const RECENT_EVENTS = 1_000
 export const TRIED_EVENTS_MAX = 20
@@ -38,6 +40,7 @@ export async function tryHook(exec: Executor, deps: HookDeps, hook: { id: string
   const events = await eventsToTry(exec, deps, hook, eventId)
   const subjects = events.map((event) => ({ event, hook: { id: hook.id, name: definition.name }, executionId: `${hook.id}:${event.id}`, filter: [], needs: needs(definition) }))
   const results: TryResult[] = []
+  const asks = needsApproval(definition, deps.targets)
   for await (const { subject, scope } of matchedScopes(exec, deps, subjects)) {
     const { event } = subject
     const evaluation = evaluate(definition.conditions, scope)
@@ -48,6 +51,7 @@ export async function tryHook(exec: Executor, deps: HookDeps, hook: { id: string
       evaluation,
       request: prepared?.ok ? prepared.request : null,
       error: !triggered ? `${event.type} は trigger に当たらない` : prepared?.ok === false ? prepared.error : null,
+      needsApproval: asks,
     })
   }
   return results

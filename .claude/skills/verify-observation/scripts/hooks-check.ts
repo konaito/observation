@@ -123,6 +123,32 @@ check("delay", "時刻の前は送らない", (f) => f.early, { calls: 0, status
 check("delay", "時刻が来たときの担当者で判定し、付いた方は送らない", (f) => [f.due.statuses, f.due.numbers], [["sent", "skipped/condition"], [true]])
 check("delay", "待っている間に定義を変えても、発火したときの版で送る", (f) => f.due.v2, 0)
 
+const ASKING = { status: "waiting", approval: "pending", error_code: null, attempts: 0 }
+// 手元は DEV_NO_AUTH なので、答えた人のメールは null になる
+const APPROVED = { http: 200, status: "resolved", decision: "approve", text: "送ってよい", respondedBy: null }
+check("approval", "承認の要る宛先へは、tick を3回呼んでも送らず、承認を待つ", (f) => [f.asked.calls, f.asked.execution], [0, ASKING])
+check("approval", "GET /api/interventions は、答えを待つ1件だけを返す", (f) => f.asked.listed, (f: F) => [f.asked.id])
+check("approval", "GET /api/interventions/:id は、送る要求を、秘密の値の名前のまま返す", (f) => {
+  const { id, kind, status, request } = f.asked.shown
+  return [id, kind, status, request.target, request.headers.authorization]
+}, (f: F) => [`${f.asked.id}:approval`, "approval", "pending", "guarded", "Bearer {{secret.token}}"])
+check("approval", "approve は、答えた人が null でも通り、次の tick までは送らない", (f) => [f.approved.answer, f.approved.calls], [APPROVED, 0])
+check("approval", "2回目の答えは 409 で、先の答えを返す", (f) => f.approved.again, { ...APPROVED, http: 409 })
+check("approval", "承認した実行を1回だけ送る", (f) => [f.sent.calls.map((c: F) => c.headers["idempotency-key"]), f.sent.execution], (f: F) => [[f.asked.id], { status: "sent", approval: "approved", error_code: null, attempts: 1 }])
+check("approval", "method、path、本文のバイト列、header が、承認したときの要求と同じ", (f) => {
+  const { method, path, raw, headers } = f.sent.calls[0]
+  return [method, path, raw, Object.keys(f.asked.shown.request.headers).map((name) => [name, headers[name]])]
+}, (f: F) => {
+  const { method, path, body, headers } = f.asked.shown.request
+  return [method, path, JSON.stringify(body), Object.entries(headers).map(([name, value]) => [name, (value as string).replace("{{secret.token}}", "fake-guarded-token")])]
+})
+check("approval", "reject した実行は送らず、cancelled にする", (f) => [f.rejected.answer, f.rejected.execution, f.rejected.calls], [{ ...APPROVED, decision: "reject", text: "送らない" }, { status: "cancelled", approval: "rejected", error_code: "rejected_by_person", attempts: 0 }, 1])
+check("approval", "答えの無いまま Hook を止めると、介入も cancelled になり、一覧から消える", (f) => [f.stopped.execution, f.stopped.shown, f.stopped.listed], [{ ...ASKING, status: "cancelled", error_code: "hook_stopped" }, "cancelled", []])
+check("approval", "止めた実行を retry すると承認待ちに戻り、tick を呼んでも送らない", (f) => f.retried, (f: F) => ({ http: 200, execution: ASKING, shown: "pending", listed: [f.stopped.id], calls: 1 }))
+
+check("cooldown", "窓の中の2件目は、送らずに skipped（cooldown）にする", (f) => [f.sent, f.statuses], [["1件目"], ["sent", "skipped/cooldown"]])
+check("cooldown", "2件の Event の Resource は、同じ issue になっている", (f) => f.resources, (f: F) => times(2, `github:example/cooldown#${f.number}`))
+
 check("schedule", "timezone の無い予定と、5分より短い間隔を断る", (f) => [f.refused.noZone.status, f.refused.tooOften.status], [400, 400])
 check("schedule", "次の時刻は、東京の平日9時", (f) => f.first.next, (f: F) => f.first.expected)
 check("schedule", "時刻の前は Event を書かず、送らない", (f) => [f.first.events, f.first.calls], [0, 0])

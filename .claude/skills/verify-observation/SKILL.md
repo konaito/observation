@@ -1,6 +1,6 @@
 ---
 name: verify-observation
-description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、Cron、/api/hooks、/api/events、watch）を変えたときは hooks-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
 # verify-observation
@@ -14,7 +14,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/local.sh` | `observation.config.example.json` | 署名、追記、一覧、履歴、links、改名した repo、items、統計 |
 | `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける | yonabe ラベルの条件、やり直し、記録、画面 |
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
-| `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、`/api/hooks` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
+| `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、承認とクールダウン、`/api/hooks` と `/api/interventions` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
 | `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
 | `scripts/core-compare.sh` | replay-compare.sh と同じ | replay-compare.sh が残した新しい版の D1 で、Core の表が既存の表と合い、写す台本を流し直しても changes が0になること |
 | `scripts/core-failure.sh` | replay-compare.sh と同じ | Core の書き込みが毎回失敗しても、応答、画面、API、既存の6表、Yonabe への要求が元の版と同じこと |
@@ -93,6 +93,8 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `stop` | 401 が続いたときと1時間の上限で止まり、知らせの Hook が1回だけ送る。人が止めたときは知らせない |
 | `old` | 古い Event を5,000件写す。24時間を過ぎた Event |
 | `delay` | `delayMinutes` の待ちと、時刻が来たときの条件 |
+| `approval` | 承認の要る宛先（`guarded`）へは、人が approve するまで送らない。承認した要求をそのまま1回だけ送る。2回目の答え、reject、答えの無いまま止めた実行の `retry` |
+| `cooldown` | `policy.cooldownMinutes` の間に同じ issue で起きた2件目を、送らずに `skipped` にする |
 | `schedule` | 時刻の Hook。過ぎた予定は1回にまとめる |
 | `chain` | `POST /api/events` からの連鎖が深さ5で止まる。断る要求 |
 | `watch` | 初めて、無変化、変化、元に戻る、読めない形 |
@@ -114,6 +116,9 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 ### 確かめないもの
 
 - Access のログインとサービストークンの権限。手元では `DEV_NO_AUTH=1` で人として通す。トークンごとの口は `test/access.test.ts` が見る
+- 介入に答えた人のメールが残ること。手元では `respondedBy` がいつも null になる
+- 承認の期限切れ、`policy.approval` の Hook、`delayMinutes` の後の承認、2人が同時に答えたとき、介入の Event の行。`test/` の試験が見る
+- 同じ tick に入った2件と、時間を過ぎた後のクールダウン。`test/core/hooks/cooldown.test.ts` が見る
 - Cloudflare の Cron が毎分動くこと。手元では tick を呼んだときだけ動く
 - 読む行の数と実行計画。`test/core/hooks/` の計画の試験が見る
 - 本物の宛先が `Idempotency-Key` を見て2回目を捨てること
