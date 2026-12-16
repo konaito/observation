@@ -208,6 +208,15 @@ describe("POST /api/events が書く行", () => {
     expect(rows()).toMatchObject([{ dedup_key: "run-1234", after: '{"state":"failed"}', cause_execution_id: EXECUTION, depth: 2 }])
   })
 
+  test("重複でも、本文の resource は Phase 1 の ingest と同じく、時刻が古くなければ書く", async () => {
+    const { db, send, rows } = setup()
+    const run = (state: string) => JSON.stringify({ ...minimal, occurredAt: "2026-12-16T00:00:00Z", resource: { type: "run", externalId: "1234", state } })
+    expect(await send(JSON_TYPE, run("failed"))).toEqual(STORED)
+    expect(await send(JSON_TYPE, run("passed"))).toEqual(DUPLICATE)
+    expect(rows().length).toBe(1)
+    expect(db.query("SELECT state FROM resources WHERE id = 'ci:1234'").get()).toEqual({ state: "passed" })
+  })
+
   test("source が違えば、同じ鍵でも別の Event になる", async () => {
     const ci = setup(CI)
     expect(await ci.send(JSON_TYPE, JSON.stringify(minimal))).toEqual(STORED)
