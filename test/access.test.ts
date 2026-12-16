@@ -262,6 +262,7 @@ describe("前の middleware との違い", () => {
       `${path}//`,
       `/${path}`,
       path.toUpperCase(),
+      path.replace(/[^/]*$/, (name) => name.toUpperCase()),
       path.replace(/\/(?=[^/]*$)/, "//"),
       ...(last > 0 ? [escape(1), escape(2), escape(last)] : []),
       `/x/..${path}`,

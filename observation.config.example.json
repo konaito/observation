@@ -7,7 +7,9 @@
   "access": {
     "teamDomain": "https://example.cloudflareaccess.com",
     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
-    "apiClientIds": []
+    "apiClientIds": [],
+    "hookClientIds": [],
+    "eventClients": [{ "clientId": "00000000000000000000000000000000.access", "source": "ci" }]
   },
   "allowedAccounts": ["example"],
   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] },
@@ -16,5 +18,7 @@
     "defaultIssueRepo": "example/new-name",
     "bareRefRepos": ["example/new-name"],
     "ignoredPrefixes": ["oldtracker"]
-  }
+  },
+  "targets": { "notify": { "origin": "https://notify.example.com" } },
+  "watches": [{ "id": "status", "target": "notify", "path": "/status.json", "everyMinutes": 15, "select": "incidents" }]
 }
