@@ -1,9 +1,13 @@
-import type { Executor } from "../types"
-import type { ErrorCode, ExecutionStatus, Hook, HookDefinition, HookDeps } from "./types"
+import type { Executor, Statement } from "../types"
+import { needs } from "./conditions"
+import { DEFAULT_MAX_ATTEMPTS, DEPTH_MAX, EVENT_COLUMNS, EXPIRES_AFTER_MS, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
+import { nextRun } from "./schedule"
+import { prepare } from "./template"
+import { ACTIVE, type ErrorCode, type ExecutionStatus, type Hook, type HookDefinition, type HookDeps } from "./types"
 
 export type HookVersion = { hookId: string; version: number; definition: HookDefinition; createdAt: number; createdBy: string | null }
 
-export type Execution = {
+export type ExecutionSummary = {
   id: string
   hookId: string
   hookVersion: number
@@ -14,9 +18,7 @@ export type Execution = {
   maxAttempts: number
   dueAt: number
   expiresAt: number
-  request: string | null
   responseStatus: number | null
-  responseExcerpt: string | null
   errorCode: ErrorCode | null
   error: string | null
   createdAt: number
@@ -25,10 +27,91 @@ export type Execution = {
   finishedAt: number | null
 }
 
+export type Execution = ExecutionSummary & { request: string | null; responseExcerpt: string | null }
+
+export type Job = { name: string; nextAt: number | null; failures: number; lastError: string | null; updatedAt: number }
+
 export type Refusal = { ok: false; status: 404 | 409; error: string }
 
-export async function createHook(exec: Executor, input: { definition: HookDefinition; enabled: boolean; createdBy: string | null }, now: number): Promise<Hook> {
-  throw new Error("まだ無い: #33")
+export const ENABLED_HOOKS_MAX = 50
+export const RECENT_EXECUTIONS = 1_000
+
+const refuse = (status: Refusal["status"], error: string): Refusal => ({ ok: false, status, error })
+const NO_HOOK = refuse(404, "その id の Hook は無い")
+const NO_EXECUTION = refuse(404, "その id の実行は無い")
+const STOPPED = refuse(409, "Hook が止まっている。有効にしてから動かす")
+const TOO_MANY = refuse(409, `有効な Hook は ${ENABLED_HOOKS_MAX} 個まで。どれかを止めてから有効にする`)
+
+const randomPart = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12)
+
+type HookRow = {
+  id: string
+  version: number
+  enabled: number
+  after_event_id: number
+  active_since: number
+  next_run_at: number | null
+  consecutive_failures: number
+  paused_until: number | null
+  stopped_reason: string | null
+  stopped_at: number | null
+  definition: string
+}
+
+const SELECT_HOOK =
+  "SELECT h.id, h.version, h.enabled, h.after_event_id, h.active_since, h.next_run_at, h.consecutive_failures, h.paused_until, h.stopped_reason, h.stopped_at, v.definition " +
+  "FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version"
+
+const toHook = (row: HookRow): Hook => ({
+  id: row.id,
+  version: row.version,
+  enabled: row.enabled === 1,
+  definition: JSON.parse(row.definition) as HookDefinition,
+  afterEventId: row.after_event_id,
+  activeSince: row.active_since,
+  nextRunAt: row.enabled === 1 ? row.next_run_at : null,
+  consecutiveFailures: row.consecutive_failures,
+  pausedUntil: row.paused_until,
+  stoppedReason: row.stopped_reason,
+  stoppedAt: row.stopped_at,
+})
+
+const hookStatement = (id: string): Statement => ({ sql: `${SELECT_HOOK} WHERE h.id = ?`, params: [id] })
+const hookIn = (rows: Record<string, unknown>[]): Hook | null => (rows[0] ? toHook(rows[0] as HookRow) : null)
+
+const nextRunOf = ({ trigger }: HookDefinition, now: number): number | null => ("schedule" in trigger ? nextRun(trigger.schedule.cron, trigger.schedule.timezone, now) : null)
+
+// WHERE を付けると、最大値を端から取れず全部の行を読む（docs/design/phase-2-hooks.md の8.3）
+const NEWEST_EVENT = "coalesce((SELECT max(id) FROM observation_events), 0)"
+const HAS_ROOM = `(SELECT count(*) FROM hooks WHERE enabled = 1) < ${ENABLED_HOOKS_MAX}`
+
+// 持ち時間の切れた sending は、送っていた tick が落ちた行。残すと、有効に戻した後に送り直される（同じ4.7）
+const cancelActive = (hookId: string, now: number, when: { sql: string; params: Statement["params"] } = { sql: "true", params: [] }): Statement => ({
+  sql:
+    "UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', lease_until = NULL, finished_at = ?, updated_at = ? " +
+    `WHERE ${ACTIVE} AND hook_id = ? AND (status <> 'sending' OR lease_until < ?) AND ${when.sql}`,
+  params: [now, now, hookId, now, ...when.params],
+})
+
+const insertVersion = (hookId: string, version: number, definition: HookDefinition, createdBy: string | null, now: number, when: { sql: string; params: Statement["params"] }): Statement => ({
+  sql: `INSERT INTO hook_versions (hook_id, version, definition, created_at, created_by) SELECT ?, ?, ?, ?, ? WHERE ${when.sql}`,
+  params: [hookId, version, JSON.stringify(definition), now, createdBy, ...when.params],
+})
+
+export async function createHook(exec: Executor, input: { definition: HookDefinition; enabled: boolean; createdBy: string | null }, now: number): Promise<{ ok: true; hook: Hook } | Refusal> {
+  const id = `h_${randomPart()}`
+  const [, , created] = await exec.batch([
+    {
+      sql:
+        "INSERT INTO hooks (id, version, enabled, after_event_id, active_since, next_run_at, created_at, updated_at) " +
+        `SELECT ?, 1, ?, ${NEWEST_EVENT}, ?, ?, ?, ? WHERE ${input.enabled ? HAS_ROOM : "true"}`,
+      params: [id, input.enabled ? 1 : 0, now, nextRunOf(input.definition, now), now, now],
+    },
+    insertVersion(id, 1, input.definition, input.createdBy, now, { sql: "EXISTS (SELECT 1 FROM hooks WHERE id = ?)", params: [id] }),
+    hookStatement(id),
+  ])
+  const hook = hookIn(created.rows)
+  return hook ? { ok: true, hook } : TOO_MANY
 }
 
 export async function updateHook(
@@ -37,33 +120,146 @@ export async function updateHook(
   input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null },
   now: number,
 ): Promise<{ ok: true; hook: Hook } | Refusal> {
-  throw new Error("まだ無い: #33")
+  const [found] = await exec.batch([hookStatement(id)])
+  const before = hookIn(found.rows)
+  if (!before) return NO_HOOK
+  const conflict = (current: number) => refuse(409, `版が違う。いまの版は ${current}。読み直してから変える`)
+  if (before.version !== input.version) return conflict(before.version)
+
+  const { definition = before.definition, enabled = before.enabled } = input
+  const version = before.version + (input.definition ? 1 : 0)
+  const starts = enabled && !before.enabled
+  const keepsSchedule = before.enabled && JSON.stringify(definition.trigger) === JSON.stringify(before.definition.trigger)
+  // 読んだ後に別の PATCH が版を進めたか、tick が自動で止めたら、どの文も0行になる
+  const unchanged = {
+    sql: `EXISTS (SELECT 1 FROM hooks WHERE id = ? AND version = ? AND enabled = ?)${starts ? ` AND ${HAS_ROOM}` : ""}`,
+    params: [id, before.version, before.enabled ? 1 : 0],
+  }
+  const set: [sql: string, value?: number | null][] = [["version = ?", version], ["enabled = ?", enabled ? 1 : 0], ["updated_at = ?", now]]
+  if (enabled && !keepsSchedule) set.push(["next_run_at = ?", nextRunOf(definition, now)])
+  if (starts) set.push([`after_event_id = ${NEWEST_EVENT}`], ["active_since = ?", now], ["consecutive_failures = 0"], ["stopped_reason = NULL"], ["stopped_at = NULL"])
+  const written = await exec.batch([
+    ...(input.definition ? [insertVersion(id, version, definition, input.createdBy, now, unchanged)] : []),
+    ...(enabled !== before.enabled ? [cancelActive(id, now, unchanged)] : []),
+    { sql: `UPDATE hooks SET ${set.map(([sql]) => sql).join(", ")} WHERE id = ? AND ${unchanged.sql}`, params: [...set.flatMap(([, value]) => (value === undefined ? [] : [value])), id, ...unchanged.params] },
+    hookStatement(id),
+  ])
+  const after = hookIn(written[written.length - 1].rows)
+  if (written[written.length - 2].changes > 0 && after) return { ok: true, hook: after }
+  if (!after) return NO_HOOK
+  if (after.version !== before.version) return conflict(after.version)
+  if (after.enabled !== before.enabled) return refuse(409, "読んだ後に Hook の状態が変わった。読み直してから変える")
+  return TOO_MANY
 }
 
 export async function deleteHook(exec: Executor, id: string, now: number): Promise<boolean> {
-  throw new Error("まだ無い: #33")
+  const [, deleted] = await exec.batch([cancelActive(id, now), { sql: "DELETE FROM hooks WHERE id = ?", params: [id] }])
+  return deleted.changes > 0
 }
 
-export async function readHooks(exec: Executor): Promise<Hook[]> {
-  throw new Error("まだ無い: #33")
+export async function readHooks(exec: Executor): Promise<{ hooks: Hook[]; jobs: Job[] }> {
+  const [hooks, jobs] = await exec.batch([
+    { sql: `${SELECT_HOOK} ORDER BY h.created_at, h.id`, params: [] },
+    { sql: "SELECT name, next_at AS nextAt, failures, last_error AS lastError, updated_at AS updatedAt FROM jobs WHERE name = 'tick' OR name LIKE 'poll:%' ORDER BY name", params: [] },
+  ])
+  return { hooks: (hooks.rows as HookRow[]).map(toHook), jobs: jobs.rows as Job[] }
 }
 
 export async function readHook(exec: Executor, id: string): Promise<{ hook: Hook; versions: HookVersion[] } | null> {
-  throw new Error("まだ無い: #33")
+  const [found, versions] = await exec.batch([
+    hookStatement(id),
+    { sql: "SELECT version, definition, created_at, created_by FROM hook_versions WHERE hook_id = ? ORDER BY version DESC", params: [id] },
+  ])
+  const hook = hookIn(found.rows)
+  if (!hook) return null
+  const rows = versions.rows as { version: number; definition: string; created_at: number; created_by: string | null }[]
+  return {
+    hook,
+    versions: rows.map((v) => ({ hookId: id, version: v.version, definition: JSON.parse(v.definition) as HookDefinition, createdAt: v.created_at, createdBy: v.created_by })),
+  }
 }
 
-export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; limit: number }): Promise<Execution[]> {
-  throw new Error("まだ無い: #33")
+const SUMMARY_COLUMNS =
+  "id, hook_id AS hookId, hook_version AS hookVersion, event_id AS eventId, depth, status, attempts, max_attempts AS maxAttempts, due_at AS dueAt, expires_at AS expiresAt, " +
+  "response_status AS responseStatus, error_code AS errorCode, error, created_at AS createdAt, updated_at AS updatedAt, started_at AS startedAt, finished_at AS finishedAt"
+const SELECT_EXECUTION = `SELECT ${SUMMARY_COLUMNS}, request, response_excerpt AS responseExcerpt FROM executions WHERE id = ?`
+
+/** status は、新しい順に RECENT_EXECUTIONS 件の中から絞る。当たる行が少ないときに、終わった実行を全部読まないため */
+export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; limit: number }): Promise<ExecutionSummary[]> {
+  const { hookId, status, limit } = filter
+  const count = status === undefined ? limit : RECENT_EXECUTIONS
+  const recent =
+    hookId === undefined
+      ? { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count] }
+      : { sql: "rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)", params: [hookId, count] }
+  const matching = status === undefined ? { sql: "", params: [] } : { sql: "AND status = ?", params: [status] }
+  const [result] = await exec.batch([
+    {
+      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.sql} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      params: [...recent.params, ...matching.params, limit],
+    },
+  ])
+  return result.rows as ExecutionSummary[]
 }
 
 export async function readExecution(exec: Executor, id: string): Promise<Execution | null> {
-  throw new Error("まだ無い: #33")
+  const [result] = await exec.batch([{ sql: SELECT_EXECUTION, params: [id] }])
+  return (result.rows[0] as Execution | undefined) ?? null
 }
 
+/** 条件を見ずに、いまの版の定義で1回動かす。送るのは次の tick */
 export async function runHook(exec: Executor, deps: HookDeps, id: string, eventId: number): Promise<{ ok: true; execution: Execution } | Refusal> {
-  throw new Error("まだ無い: #33")
+  const now = deps.now()
+  const [found, events] = await exec.batch([hookStatement(id), { sql: `SELECT ${EVENT_COLUMNS.join(", ")} FROM observation_events WHERE id = ?`, params: [eventId] }])
+  const hook = hookIn(found.rows)
+  const event = events.rows[0] as EventRow | undefined
+  if (!hook) return NO_HOOK
+  if (!hook.enabled) return STOPPED
+  if (!event) return refuse(404, `id が ${eventId} の Event は無い`)
+  if (!matchesTrigger(hook, event)) return refuse(409, `${event.type} は、この Hook の trigger に当たらない`)
+  const depth = event.depth ?? 0
+  if (depth >= DEPTH_MAX) return refuse(409, `Event の深さが ${depth} で、${DEPTH_MAX} 以上の Event では送らない`)
+
+  const { definition } = hook
+  const executionId = `${id}:m${randomPart()}`
+  const subject = { event, hook: { id, name: definition.name }, executionId, filter: [], needs: needs(definition) }
+  const { value: matched } = await matchedScopes(exec, deps, [subject]).next()
+  if (!matched) throw new Error("条件の無い組が返らなかった")
+  const prepared = prepare(definition.action, matched.scope)
+  if (!prepared.ok) return refuse(409, `要求を組み立てられない: ${prepared.error}`)
+  const [, inserted] = await exec.batch([
+    {
+      sql:
+        "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at) " +
+        "SELECT ?, id, version, ?, ?, 'pending', 0, ?, max(?, coalesce(paused_until, 0)), ?, ?, ?, ? FROM hooks WHERE id = ? AND version = ? AND enabled = 1",
+      params: [executionId, event.id, depth, definition.policy?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, now, now + EXPIRES_AFTER_MS, JSON.stringify(prepared.request), now, now, id, hook.version],
+    },
+    { sql: SELECT_EXECUTION, params: [executionId] },
+  ])
+  const execution = inserted.rows[0] as Execution | undefined
+  return execution ? { ok: true, execution } : refuse(409, "読んだ後に Hook の状態が変わった。読み直してから動かす")
 }
 
+const RETRYABLE: readonly ExecutionStatus[] = ["failed", "cancelled", "expired"]
+
+/** 要求と id を変えずに送り直す。started_at も消すのは、1時間の上限に数えるため */
 export async function retryExecution(exec: Executor, id: string, now: number): Promise<{ ok: true; execution: Execution } | Refusal> {
-  throw new Error("まだ無い: #33")
+  const [updated, found, hook] = await exec.batch([
+    {
+      sql:
+        "UPDATE executions SET status = 'pending', attempts = 0, due_at = max(?, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)), expires_at = ?, lease_until = NULL, " +
+        "response_status = NULL, response_excerpt = NULL, error_code = NULL, error = NULL, started_at = NULL, finished_at = NULL, updated_at = ? " +
+        `WHERE id = ? AND status IN (${RETRYABLE.map((s) => `'${s}'`).join(", ")}) AND request IS NOT NULL AND (SELECT enabled FROM hooks WHERE id = executions.hook_id) = 1`,
+      params: [now, now + EXPIRES_AFTER_MS, now, id],
+    },
+    { sql: SELECT_EXECUTION, params: [id] },
+    { sql: "SELECT enabled FROM hooks WHERE id = (SELECT hook_id FROM executions WHERE id = ?)", params: [id] },
+  ])
+  const execution = found.rows[0] as Execution | undefined
+  if (!execution) return NO_EXECUTION
+  if (updated.changes > 0) return { ok: true, execution }
+  if (hook.rows.length === 0) return refuse(409, "Hook が消されている")
+  if (hook.rows[0].enabled !== 1) return STOPPED
+  if (!RETRYABLE.includes(execution.status)) return refuse(409, `${execution.status} の実行は送り直せない。送り直せるのは ${RETRYABLE.join("、")}`)
+  return refuse(409, "送る要求が無い。run で、同じ Event から作り直す")
 }

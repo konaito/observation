@@ -1,0 +1,169 @@
+// /api/hooks と /api/executions の中身。routes/ のファイルは、ここの関数を呼ぶだけにする（test/hook-api.test.ts で確かめる）
+import type { Context } from "hono"
+import { d1Executor } from "../core/d1"
+import { parseDefinition } from "../core/hooks/definition"
+import { createHook, deleteHook, readExecution, readExecutions, readHook, readHooks, retryExecution, runHook, updateHook, type ExecutionSummary, type Refusal } from "../core/hooks/store"
+import { tryHook } from "../core/hooks/try"
+import type { ExecutionStatus, Hook, HookDefinition, HookDeps } from "../core/hooks/types"
+import type { Executor } from "../core/types"
+import { readers } from "../sources/registry"
+import type { Caller } from "./access"
+import { hookDeps, type HookEnv } from "./hook-env"
+
+export type Reply = { status: 200 | 201 | 400 | 404 | 409; body: Record<string, unknown> }
+type Problem = { path: string; message: string }
+type Fields = Record<string, unknown>
+
+const LIMIT_DEFAULT = 50
+const LIMIT_MAX = 200
+const STATUSES: readonly ExecutionStatus[] = ["waiting", "pending", "sending", "sent", "failed", "skipped", "cancelled", "expired"]
+
+const ok = (body: Fields, status: 200 | 201 = 200): Reply => ({ status, body })
+const invalid = (details: Problem[]): Reply => ({ status: 400, body: { error: "要求に誤りがある", details } })
+const refused = ({ status, error }: Refusal): Reply => ({ status, body: { error } })
+const missing = (what: string): Reply => ({ status: 404, body: { error: `その id の${what}は無い` } })
+
+const iso = (ms: number) => new Date(ms).toISOString()
+const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms))
+
+const hookView = (hook: Hook) => ({
+  ...hook,
+  activeSince: iso(hook.activeSince),
+  nextRunAt: isoOrNull(hook.nextRunAt),
+  pausedUntil: isoOrNull(hook.pausedUntil),
+  stoppedAt: isoOrNull(hook.stoppedAt),
+})
+
+const executionView = <T extends ExecutionSummary>(execution: T) => ({
+  ...execution,
+  dueAt: iso(execution.dueAt),
+  expiresAt: iso(execution.expiresAt),
+  createdAt: iso(execution.createdAt),
+  updatedAt: iso(execution.updatedAt),
+  startedAt: isoOrNull(execution.startedAt),
+  finishedAt: isoOrNull(execution.finishedAt),
+})
+
+const fullExecutionView = <T extends ExecutionSummary & { request: string | null }>(execution: T) => ({
+  ...executionView(execution),
+  request: execution.request === null ? null : JSON.parse(execution.request),
+})
+
+const isPositive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1
+
+type Check = (value: unknown) => string | null
+const optional = (check: Check): Check => (value) => (value === undefined ? null : check(value))
+const flag: Check = (value) => (typeof value === "boolean" ? null : "true か false にする")
+const positive: Check = (value) => (isPositive(value) ? null : "1以上の整数にする")
+const anything: Check = () => null
+
+// 知らないキーを黙って無視すると、enable と書き間違えた要求が、止めたつもりのまま 200 になる
+function problemsIn(body: unknown, checks: Record<string, Check>): Problem[] {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return [{ path: "", message: "オブジェクトにする" }]
+  const unknown = Object.keys(body).filter((key) => !Object.hasOwn(checks, key))
+  return [
+    ...unknown.map((path) => ({ path, message: "知らないキー" })),
+    ...Object.entries(checks).flatMap(([path, check]) => {
+      const message = check((body as Fields)[path])
+      return message === null ? [] : [{ path, message }]
+    }),
+  ]
+}
+
+function definitionIn(input: unknown, deps: HookDeps): { definition?: HookDefinition; problems: Problem[] } {
+  const parsed = parseDefinition(input, deps.targets)
+  if (parsed.ok) return { definition: parsed.value, problems: [] }
+  return { problems: parsed.errors.map(({ path, message }) => ({ path: path === "" ? "definition" : `definition.${path}`, message })) }
+}
+
+export async function listHooks(exec: Executor): Promise<Reply> {
+  const { hooks, jobs } = await readHooks(exec)
+  const tick = jobs.find((job) => job.name === "tick")
+  return ok({
+    hooks: hooks.map(hookView),
+    tick: tick ? { lastRunAt: iso(tick.updatedAt), lastError: tick.lastError } : null,
+    polls: jobs
+      .filter((job) => job !== tick)
+      .map((job) => ({ name: job.name.slice("poll:".length), nextAt: isoOrNull(job.nextAt), failures: job.failures, lastError: job.lastError, updatedAt: iso(job.updatedAt) })),
+  })
+}
+
+export async function addHook(exec: Executor, deps: HookDeps, caller: Caller, body: unknown): Promise<Reply> {
+  const shape = problemsIn(body, { definition: anything, enabled: optional(flag) })
+  const { definition, problems } = definitionIn((body as Fields | null)?.definition, deps)
+  if (!definition || shape.length > 0) return invalid([...shape, ...problems])
+  const created = await createHook(exec, { definition, enabled: (body as { enabled?: boolean }).enabled ?? false, createdBy: caller.id }, deps.now())
+  return created.ok ? ok({ hook: hookView(created.hook) }, 201) : refused(created)
+}
+
+export async function showHook(exec: Executor, id: string): Promise<Reply> {
+  const found = await readHook(exec, id)
+  if (!found) return missing(" Hook ")
+  return ok({ hook: hookView(found.hook), versions: found.versions.map(({ hookId, ...v }) => ({ ...v, createdAt: iso(v.createdAt) })) })
+}
+
+export async function changeHook(exec: Executor, deps: HookDeps, caller: Caller, id: string, body: unknown): Promise<Reply> {
+  const problems = problemsIn(body, { version: positive, definition: anything, enabled: optional(flag) })
+  const input = body as { version: number; definition?: unknown; enabled?: boolean } | null
+  if (problems.length === 0 && input?.definition === undefined && input?.enabled === undefined) problems.push({ path: "", message: "definition か enabled を書く" })
+  const given = input?.definition === undefined ? { problems: [] } : definitionIn(input.definition, deps)
+  if (!input || problems.length > 0 || given.problems.length > 0) return invalid([...problems, ...given.problems])
+  const updated = await updateHook(exec, id, { version: input.version, definition: given.definition, enabled: input.enabled, createdBy: caller.id }, deps.now())
+  return updated.ok ? ok({ hook: hookView(updated.hook) }) : refused(updated)
+}
+
+export async function removeHook(exec: Executor, id: string, now: number): Promise<Reply> {
+  return (await deleteHook(exec, id, now)) ? ok({ ok: true }) : missing(" Hook ")
+}
+
+export async function testHook(exec: Executor, deps: HookDeps, id: string, body: unknown): Promise<Reply> {
+  const problems = problemsIn(body, { eventId: optional(positive) })
+  if (problems.length > 0) return invalid(problems)
+  const found = await readHook(exec, id)
+  if (!found) return missing(" Hook ")
+  const { eventId } = body as { eventId?: number }
+  const results = await tryHook(exec, deps, found.hook, eventId ?? null)
+  return eventId !== undefined && results.length === 0 ? missing(" Event ") : ok({ results })
+}
+
+export async function startHook(exec: Executor, deps: HookDeps, id: string, body: unknown): Promise<Reply> {
+  const problems = problemsIn(body, { eventId: positive })
+  if (problems.length > 0) return invalid(problems)
+  const started = await runHook(exec, deps, id, (body as { eventId: number }).eventId)
+  return started.ok ? ok({ execution: fullExecutionView(started.execution) }, 201) : refused(started)
+}
+
+export async function listExecutions(exec: Executor, query: { hook?: string; status?: string; limit?: string }): Promise<Reply> {
+  const problems: Problem[] = []
+  const limit = query.limit === undefined ? LIMIT_DEFAULT : Number(query.limit)
+  if (!isPositive(limit) || limit > LIMIT_MAX) problems.push({ path: "limit", message: `1 から ${LIMIT_MAX} の整数にする` })
+  const status = STATUSES.find((s) => s === query.status)
+  if (query.status !== undefined && !status) problems.push({ path: "status", message: `${STATUSES.join("、")} のどれかにする` })
+  if (problems.length > 0) return invalid(problems)
+  return ok({ executions: (await readExecutions(exec, { hookId: query.hook, status, limit })).map(executionView) })
+}
+
+export async function showExecution(exec: Executor, id: string): Promise<Reply> {
+  const execution = await readExecution(exec, id)
+  return execution ? ok({ execution: fullExecutionView(execution) }) : missing("実行")
+}
+
+export async function resendExecution(exec: Executor, id: string, now: number): Promise<Reply> {
+  const retried = await retryExecution(exec, id, now)
+  return retried.ok ? ok({ execution: fullExecutionView(retried.execution) }) : refused(retried)
+}
+
+/** 本文の無い要求は {} と読む。応答に秘密の値が混ざらないよう、HOOK_SECRETS は渡さない */
+export async function respond(c: Context, run: (call: { exec: Executor; deps: HookDeps; caller: Caller; id: string; body: unknown }) => Promise<Reply>): Promise<Response> {
+  const { DB, HOOK_TARGETS, DEV_NO_AUTH } = c.env as HookEnv
+  const text = await c.req.text()
+  let body: unknown
+  try {
+    body = text.trim() === "" ? {} : JSON.parse(text)
+  } catch {
+    return c.json({ error: "本文が JSON でない" }, 400)
+  }
+  const deps = hookDeps({ DB, HOOK_TARGETS, DEV_NO_AUTH }, readers)
+  const reply = await run({ exec: d1Executor(DB), deps, caller: c.get("caller"), id: c.req.param("id") ?? "", body })
+  return c.json(reply.body, reply.status)
+}
