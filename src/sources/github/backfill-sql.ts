@@ -56,7 +56,7 @@ ${rows}`,
 // 同じ updated_at で transferred の行は state を残す。items と GitHub の Adapter の statesKeptOnTie と同じ決まり
 const keptState = (next: string, prev: string) => `CASE WHEN ${prev}.state = 'transferred' AND ${next}.updated_at = ${prev}.updated_at THEN ${prev}.state ELSE ${next}.state END`
 
-// 書いたら値が変わる行だけを書く。付録Aは state と created_at を書く前の値で比べていたので、同じ時刻の transferred の行を毎回書き直しうる
+// 書いたら値が変わる行だけを書く。付録Aは state を書く前の値で比べていたので、同じ時刻の transferred の行を毎回書き直しうる。付録Aは created_at を比べていない
 const changes = (next: string, prev: string) => `${next}.updated_at > ${prev}.updated_at
   OR (${next}.updated_at = ${prev}.updated_at
     AND (${next}.type, ${next}.title, ${next}.url, ${keptState(next, prev)}, ${next}.data, coalesce(${next}.created_at, ${prev}.created_at), ${next}.observed_at)

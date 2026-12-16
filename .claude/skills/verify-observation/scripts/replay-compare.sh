@@ -13,46 +13,18 @@ REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
 OLD_ARG="${1:-f89be27}"
 NEW_ARG="${2:-$REPO}"
-OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-replay-compare"
-mkdir -p "$OUT"
-WORK="$(mktemp -d -t observation-replay)"
-MAIN_PID="$(exec sh -c 'echo $PPID')"
-PIDS=""
-TAKEN=""
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
-
-stop_pid() {
-  local pid=$1 kids k
-  kill -0 "$pid" 2>/dev/null || return 0
-  kids="$(pgrep -P "$pid" || true)"
-  kill "$pid" 2>/dev/null || true
-  for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-  kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
-  for k in $kids; do
-    ps -o command= -p "$k" 2>/dev/null | grep -qF "$WORK" && kill "$k" 2>/dev/null
-  done
-  return 0
-}
+. "$HERE/lib.sh"
+OUT="$(evidence_dir replay-compare)"
+WORK="$(mktemp -d -t observation-replay)"
+KIDS_UNDER="$WORK"
 cleanup() {
-  [ "$(exec sh -c 'echo $PPID')" = "$MAIN_PID" ] || return 0
-  for pid in $PIDS; do stop_pid "$pid"; done
+  in_main_shell || return 0
+  stop_all
   rm -rf "$WORK"
   echo "証拠: $OUT"
 }
 trap cleanup EXIT
-
-listening() { lsof -nP -a -p "$1" -iTCP:"$2" -sTCP:LISTEN >/dev/null 2>&1; }
-pick_port() {
-  local p
-  for p in $(seq 5400 5459); do
-    case " $TAKEN " in *" $p "*) continue ;; esac
-    lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1 && continue
-    TAKEN="$TAKEN $p"
-    PORT=$p
-    return 0
-  done
-  return 1
-}
 
 export_version() {
   local label=$1 arg=$2 dir="$WORK/$1" top rev
@@ -73,47 +45,6 @@ export_version() {
   fi
 }
 
-start_fake() {
-  local label=$1 pid
-  for _ in 1 2 3 4 5; do
-    pick_port || fail "5400-5459 に空きが無い"
-    : > "$OUT/$label-fake-yonabe.jsonl"
-    bun "$HERE/fake-yonabe.ts" "$PORT" "$OUT/$label-fake-yonabe.jsonl" > "$OUT/$label-fake-yonabe.log" 2>&1 &
-    pid=$!
-    disown "$pid"
-    PIDS="$PIDS $pid"
-    for _ in $(seq 1 40); do
-      kill -0 "$pid" 2>/dev/null || break
-      if listening "$pid" "$PORT"; then
-        eval "FAKE_$label=$PORT"
-        return 0
-      fi
-      sleep 0.25
-    done
-    stop_pid "$pid"
-  done
-  fail "偽の Yonabe（${label}）を立てられない（${OUT}/${label}-fake-yonabe.log）"
-}
-
-launch_dev() {
-  local label=$1
-  pick_port || fail "5400-5459 に空きが無い"
-  (cd "$WORK/$label" && exec bunx vite --port "$PORT" --strictPort) > "$OUT/$label-dev.log" 2>&1 &
-  PIDS="$PIDS $!"
-  disown "$!"
-  eval "DEV_PID_$label=$! DEV_PORT_$label=$PORT"
-}
-ready_dev() {
-  local label=$1 pid port
-  eval "pid=\$DEV_PID_$label port=\$DEV_PORT_$label"
-  for _ in $(seq 1 90); do
-    kill -0 "$pid" 2>/dev/null || return 1
-    if listening "$pid" "$port" && [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/?state=all")" = 200 ]; then return 0; fi
-    sleep 1
-  done
-  return 1
-}
-
 : > "$OUT/versions.txt"
 export_version old "$OLD_ARG"
 export_version new "$NEW_ARG"
@@ -123,8 +54,10 @@ export OBSERVATION_CONFIG="$OUT/observation.config.json"
 bun -e "console.log(JSON.stringify((await import('$HERE/replay-seq.ts')).CONFIG, null, 2))" > "$OBSERVATION_CONFIG"
 SECRET="$(bun -e "console.log((await import('$HERE/replay-seq.ts')).SECRET)")"
 for label in old new; do
-  start_fake "$label"
-  eval "fport=\$FAKE_$label"
+  : > "$OUT/$label-fake-yonabe.jsonl"
+  launch "fake_$label" "$OUT/$label-fake-yonabe.log" "$WORK" 5400 5459 bun "$HERE/fake-yonabe.ts" {port} "$OUT/$label-fake-yonabe.jsonl" || fail "5400-5459 に空きが無い"
+  await_server "fake_$label" "" 10 || fail "偽の Yonabe（${label}）を立てられない（${OUT}/${label}-fake-yonabe.log）"
+  eval "fport=\$fake_${label}_PORT"
   cat > "$WORK/$label/.env" <<EOF
 DEV_NO_AUTH=1
 GITHUB_WEBHOOK_SECRET=$SECRET
@@ -142,19 +75,14 @@ done
 wait "$SETUP_old" || fail "元の版の bun install か void db migrate が落ちた（$OUT/old-install.log、$OUT/old-migrate.txt）"
 wait "$SETUP_new" || fail "新しい版の bun install か void db migrate が落ちた（$OUT/new-install.log、$OUT/new-migrate.txt）"
 
-launch_dev old
-launch_dev new
 for label in old new; do
-  tries=1
-  until ready_dev "$label"; do
-    eval "stop_pid \$DEV_PID_$label"
-    [ "$tries" -ge 3 ] && fail "開発サーバー（${label}）を立てられない（${OUT}/${label}-dev.log）"
-    tries=$((tries + 1))
-    launch_dev "$label"
-  done
+  launch "dev_$label" "$OUT/$label-dev.log" "$WORK/$label" 5400 5459 bunx vite --port {port} --strictPort || fail "5400-5459 に空きが無い"
 done
-OLD_BASE="http://127.0.0.1:$DEV_PORT_old"
-NEW_BASE="http://127.0.0.1:$DEV_PORT_new"
+for label in old new; do
+  await_server "dev_$label" "/?state=all" 90 || fail "開発サーバー（${label}）を立てられない（${OUT}/${label}-dev.log）"
+done
+OLD_BASE="http://127.0.0.1:$dev_old_PORT"
+NEW_BASE="http://127.0.0.1:$dev_new_PORT"
 
 START_MS="$(bun -e 'console.log(Date.now())')"
 set +e
@@ -165,8 +93,7 @@ set -e
 [ "$drive" = 4 ] && fail "元の版の応答が列の狙いと違う（$OUT/expect.txt）"
 [ "$drive" = 0 ] || fail "webhook か GET を送れなかった（$OUT/drive.txt）"
 
-for pid in $PIDS; do stop_pid "$pid"; done
-PIDS=""
+stop_all
 bun "$HERE/replay-collect.ts" "$WORK/old" "$OUT/old-fake-yonabe.jsonl" "$OUT/old" "$START_MS" "$OUT/d1-old.sqlite" --expect || fail "元の版の D1 を読めないか、列の狙いと違う"
 bun "$HERE/replay-collect.ts" "$WORK/new" "$OUT/new-fake-yonabe.jsonl" "$OUT/new" "$START_MS" "$OUT/d1-new.sqlite" || fail "新しい版の D1 を読めない"
 
