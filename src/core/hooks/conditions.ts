@@ -1,6 +1,6 @@
 import type { Json } from "../types"
 import { actionPaths, readPath } from "./template"
-import type { Condition, ConditionGroup, HookDefinition, Scope } from "./types"
+import type { Condition, ConditionGroup, HookDefinition, JudgeSpec, Scope } from "./types"
 
 export type ConditionResult = { condition: Condition; matched: boolean }
 export type GroupResult = { matched: boolean; conditions: ConditionResult[] }
@@ -83,6 +83,14 @@ export const conditionPaths = (groups: ConditionGroup[]): string[] => groups.fla
 
 export const groupNeeds = (group: ConditionGroup): Needs => needsOf(conditionPaths([group]))
 
+/** judge の条件は judgment.match を読むので、決まった条件と同じ評価に混ぜると、いつも外れる（docs/design/phase-5-ai.md の3.2） */
+export function splitJudge(conditions: ConditionGroup[]): { fixed: ConditionGroup[]; judge: JudgeSpec | null } {
+  const judged = conditions.find((group): group is Condition & { judge: JudgeSpec } => !("any" in group) && group.judge !== undefined)
+  return { fixed: conditions.filter((group) => group !== judged), judge: judged?.judge ?? null }
+}
+
+/** AI に送る値も読む。数えないと、payload と Resource を読まずに、AI へ空の値を送る */
 export function needs(definition: HookDefinition): Needs {
-  return needsOf([...conditionPaths(definition.conditions), ...actionPaths(definition.action)])
+  const { fixed, judge } = splitJudge(definition.conditions)
+  return needsOf([...conditionPaths(fixed), ...(judge?.fields ?? []), ...actionPaths(definition.action)])
 }

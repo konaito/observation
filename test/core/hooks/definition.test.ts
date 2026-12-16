@@ -182,8 +182,7 @@ const errorsOf = (over: object, action: object = {}) => {
   const result = parse(over, action)
   return result.ok ? [] : result.errors
 }
-const isNotYet = ({ message }: { message: string }) => message.startsWith("まだ使えない: ")
-const checked = (over: object, action: object = {}) => errorsOf(over, action).filter((e) => !isNotYet(e)).map((e) => e.path)
+const checked = (over: object, action: object = {}) => errorsOf(over, action).map((e) => e.path)
 
 describe("action.track の検査", () => {
   const trackErrors = (over: object) => checked({}, { track: { ...track, ...over } })
@@ -265,22 +264,20 @@ describe("policy の承認、確認、クールダウンの検査", () => {
 })
 
 describe("AI が真偽を答える条件（judge）の検査", () => {
-  const NOT_YET = { path: "conditions.0.judge", message: "まだ使えない: #75" }
   const judge = { question: "追加の見積もりを求めているか", fields: ["event.payload.subject", "event.payload.body"] }
   const semantic = { path: "judgment.match", op: "eq", value: true, judge }
   const errorsOf = (conditions: unknown[]) => {
     const result = parse({ conditions })
     return result.ok ? [] : result.errors
   }
-  /** 「まだ使えない」のほかに断った所 */
-  const wrong = (conditions: unknown[]) => errorsOf(conditions).flatMap((e) => (e.message === NOT_YET.message ? [] : [e.path]))
+  const wrong = (conditions: unknown[]) => errorsOf(conditions).map((e) => e.path)
   const withJudge = (over: object) => [{ ...semantic, judge: { ...judge, ...over } }]
 
-  test("形の正しい条件を断る理由は、「まだ使えない」の1つだけ", () => {
-    expect(errorsOf([semantic])).toEqual([NOT_YET])
-    expect(errorsOf([{ path: "event.type", op: "exists" }, semantic])).toEqual([{ ...NOT_YET, path: "conditions.1.judge" }])
-    for (const fields of [["event.type"], ["event.payload"], Array.from({ length: 8 }, (_, i) => `resource.data.f${i}`)]) expect(errorsOf(withJudge({ fields }))).toEqual([NOT_YET])
-    for (const question of ["a", "あ".repeat(500), "𠮷".repeat(500)]) expect(errorsOf(withJudge({ question }))).toEqual([NOT_YET])
+  test("形の正しい条件は通る。設定の ai と鍵の有無は、定義の検査でなく API が見る", () => {
+    expect(errorsOf([semantic])).toEqual([])
+    expect(errorsOf([{ path: "event.type", op: "exists" }, semantic])).toEqual([])
+    for (const fields of [["event.type"], ["event.payload"], Array.from({ length: 8 }, (_, i) => `resource.data.f${i}`)]) expect(errorsOf(withJudge({ fields }))).toEqual([])
+    for (const question of ["a", "あ".repeat(500), "𠮷".repeat(500)]) expect(errorsOf(withJudge({ question }))).toEqual([])
   })
 
   test("2つ目の judge と、any の中の judge を断る", () => {

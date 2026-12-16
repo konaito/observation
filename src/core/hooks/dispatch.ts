@@ -1,9 +1,10 @@
 import { ANSWER_WITHIN_MS, needsApproval, openApproval } from "../interventions"
+import { awaitingJudgment, judgeInput, queueJudgment, withheldJudgment, type JudgedInput } from "../judgment"
 import type { Executor, Json, Statement } from "../types"
-import { conditionPaths, evaluate, groupNeeds, needsOf, type Needs } from "./conditions"
+import { conditionPaths, evaluate, groupNeeds, needsOf, splitJudge, type Needs } from "./conditions"
 import { SCHEDULE_SOURCE, scheduleEvent } from "./schedule"
 import { actionPaths, byteLength, prepareWithin } from "./template"
-import { ACTIVE, type ConditionGroup, type ErrorCode, type ExecutionStatus, type HookDefinition, type HookDeps, type Scope } from "./types"
+import { ACTIVE, aiBoundariesOf, type ConditionGroup, type ErrorCode, type ExecutionStatus, type HookDefinition, type HookDeps, type JudgeSpec, type Scope } from "./types"
 
 export const EVENTS_PER_TICK = 50
 export const WAITING_PER_TICK = 10
@@ -194,14 +195,15 @@ const delayOf = ({ trigger }: HookDefinition) => ("event" in trigger ? (trigger.
 function firingOf(hook: FiringHook, event: EventRow): Firing {
   const delay = delayOf(hook.definition)
   const depth = event.depth ?? 0
-  const filter = delay > 0 ? hook.definition.conditions.filter((g) => !groupNeeds(g).resource) : hook.definition.conditions
+  const { fixed, judge } = splitJudge(hook.definition.conditions)
+  const filter = delay > 0 ? fixed.filter((g) => !groupNeeds(g).resource) : fixed
   const assembles = delay === 0 && depth < DEPTH_MAX
   return {
     event,
     hook: { id: hook.id, name: hook.definition.name },
     executionId: `${hook.id}:${event.id}`,
     filter,
-    needs: needsOf([...conditionPaths(filter), ...(assembles ? actionPaths(hook.definition.action) : [])]),
+    needs: needsOf([...conditionPaths(filter), ...(assembles ? [...actionPaths(hook.definition.action), ...(judge?.fields ?? [])] : [])]),
     firing: hook,
     depth,
     delay,
@@ -209,7 +211,14 @@ function firingOf(hook: FiringHook, event: EventRow): Firing {
   }
 }
 
-type Fate = Assembled & { status: ExecutionStatus; dueAt: number; approval?: { until: number } }
+type Judging = { kind: "queue"; input: JudgedInput; request: string } | { kind: "withheld"; error: string }
+type Fate = Assembled & { status: ExecutionStatus; dueAt: number; approval?: { until: number }; judging?: Judging }
+
+/** 決まった条件が当たった組を、AI の判定に回す。要求は判定で true になったときに写す（docs/design/phase-5-ai.md の3.3） */
+function judgingOf(deps: HookDeps, judge: JudgeSpec, scope: Scope, request: string): Judging {
+  const given = judgeInput(scope, judge, aiBoundariesOf(deps))
+  return given.ok ? { kind: "queue", input: given.input, request } : { kind: "withheld", error: given.error }
+}
 
 // 組み立てられなかった要求は、承認を頼まずに pending にし、送信の段が template の失敗で終える（docs/design/phase-3-executions.md の6.3）
 function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Fate {
@@ -217,6 +226,13 @@ function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Fate {
   const assembled = f.delay > 0 ? NOTHING : assemble(deps, f.firing.definition, scope)
   if (f.expiresAt <= now) return { ...assembled, status: "expired", dueAt: now }
   if (f.delay > 0) return { ...assembled, status: "waiting", dueAt: f.event.received_at + f.delay }
+  const { judge } = splitJudge(f.firing.definition.conditions)
+  if (judge && assembled.request !== null) {
+    const judging = judgingOf(deps, judge, scope, assembled.request)
+    return judging.kind === "queue"
+      ? { ...NOTHING, status: "waiting", dueAt: f.expiresAt, judging }
+      : { ...NOTHING, status: "skipped", dueAt: now, errorCode: "judge_withheld", error: judging.error, judging }
+  }
   if (assembled.request !== null && needsApproval(f.firing.definition, deps.targets)) return { ...assembled, status: "waiting", dueAt: now + ANSWER_WITHIN_MS, approval: { until: now + ANSWER_WITHIN_MS } }
   return { ...assembled, status: "pending", dueAt: Math.max(now, f.firing.pausedUntil ?? 0) }
 }
@@ -227,14 +243,14 @@ const COOLDOWN = `UPDATE executions SET status = 'skipped', error_code = 'cooldo
 WHERE id = ?2 AND created_at = ?1 AND status IN ('waiting', 'pending') AND EXISTS (
   SELECT 1 FROM executions x JOIN observation_events o ON o.id = x.event_id
   WHERE x.hook_id = ?3 AND x.created_at > ?4 AND +x.rowid < executions.rowid
-    AND x.status IN ('waiting', 'pending', 'sending', 'sent') AND o.resource_id IS ?5)`
+    AND x.status IN ('waiting', 'pending', 'sending', 'sent') AND NOT (${awaitingJudgment("x.")}) AND o.resource_id IS ?5)`
 
 /** 送り終わるまでは CHECKABLE に当たらないので、作る時に入れても早く読まれない */
 export const firstCheckAt = ({ action }: HookDefinition, now: number) => (action.track === undefined ? null : now)
 
 /** 承認もクールダウンも使わない Hook では、INSERT の1文だけを返す */
 function insertExecution(deps: HookDeps, f: Firing, scope: Scope, now: number): Statement[] {
-  const { status, dueAt, request, errorCode, error, approval } = fate(deps, f, scope, now)
+  const { status, dueAt, request, errorCode, error, approval, judging } = fate(deps, f, scope, now)
   const statements: Statement[] = [
     {
       sql:
@@ -264,7 +280,12 @@ function insertExecution(deps: HookDeps, f: Firing, scope: Scope, now: number): 
   if (cooldown !== undefined && (status === "waiting" || status === "pending"))
     statements.push({ sql: COOLDOWN, params: [now, f.executionId, f.hook.id, now - cooldown * MINUTE, f.event.resource_id] })
   if (approval) statements.push(...openApproval(f.executionId, now))
+  if (judging) statements.push(judgmentStatement({ executionId: f.executionId, hookId: f.hook.id, hookVersion: f.firing.version, eventId: f.event.id }, judging, now))
   return statements
+}
+
+function judgmentStatement(waiting: { executionId: string; hookId: string; hookVersion: number; eventId: number }, judging: Judging, now: number): Statement {
+  return judging.kind === "queue" ? queueJudgment({ ...waiting, input: judging.input, request: judging.request }, now) : withheldJudgment({ ...waiting, error: judging.error }, now)
 }
 
 const textBytes = (statements: Statement[]) => statements.flatMap((s) => s.params).reduce<number>((sum, v) => sum + (typeof v === "string" ? byteLength(v) : 0), 0)
@@ -332,7 +353,7 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
   await exec.batch(statements)
 }
 
-type WaitingRow = EventRow & { execution_id: string; hook_id: string; enabled: number | null; paused_until: number | null; definition: string; current_approval: number | null }
+type WaitingRow = EventRow & { execution_id: string; hook_id: string; hook_version: number; enabled: number | null; paused_until: number | null; definition: string; current_approval: number | null }
 
 // 承認待ちの行は due_at と expires_at が同じなので prepareWaiting は拾わない。重なった tick が拾っても書き換えないよう approval でも絞る
 function settle(row: WaitingRow, outcome: Assembled & { status: ExecutionStatus }, now: number): Statement {
@@ -354,6 +375,16 @@ function settle(row: WaitingRow, outcome: Assembled & { status: ExecutionStatus 
 const AWAIT_APPROVAL = `UPDATE executions SET approval = 'pending', due_at = ?2, expires_at = ?2, request = ?3, updated_at = ?1
 WHERE id = ?4 AND status = 'waiting' AND approval IS NULL`
 
+// 待った後に判定を待つ。prepareWaiting が拾わないよう、due_at を expires_at にそろえる
+const AWAIT_JUDGMENT = `UPDATE executions SET due_at = expires_at, request = NULL, updated_at = ?1
+WHERE id = ?2 AND status = 'waiting' AND approval IS NULL`
+
+function awaitJudgment(row: WaitingRow, judging: Judging, now: number): Statement[] {
+  const waiting = { executionId: row.execution_id, hookId: row.hook_id, hookVersion: row.hook_version, eventId: row.id }
+  if (judging.kind === "withheld") return [settle(row, { ...NOTHING, status: "skipped", errorCode: "judge_withheld", error: judging.error }, now), judgmentStatement(waiting, judging, now)]
+  return [{ sql: AWAIT_JUDGMENT, params: [now, row.execution_id] }, judgmentStatement(waiting, judging, now)]
+}
+
 /** 待った後に組み立てた要求を、承認待ちにする。due_at も進めないと、次の tick が同じ行をまた拾う（docs/design/phase-3-executions.md の6.3） */
 function awaitApproval(row: WaitingRow, request: string, now: number): Statement[] {
   return [{ sql: AWAIT_APPROVAL, params: [now, now + ANSWER_WITHIN_MS, request, row.execution_id] }, ...openApproval(row.execution_id, now)]
@@ -366,7 +397,7 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
     {
       // CROSS JOIN は、動いている行を先に引く順番を固定する（https://sqlite.org/optoverview.html#manual_control_of_query_plans_using_cross_join）
       sql:
-        `SELECT e.id AS execution_id, e.hook_id, h.enabled, h.paused_until, v.definition, json_extract(cv.definition, '$.policy.approval') AS current_approval, ${EVENT_COLUMNS.map((c) => `o.${c}`).join(", ")} ` +
+        `SELECT e.id AS execution_id, e.hook_id, e.hook_version, h.enabled, h.paused_until, v.definition, json_extract(cv.definition, '$.policy.approval') AS current_approval, ${EVENT_COLUMNS.map((c) => `o.${c}`).join(", ")} ` +
         "FROM executions e CROSS JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version " +
         "CROSS JOIN observation_events o ON o.id = e.event_id LEFT JOIN hooks h ON h.id = e.hook_id " +
         "LEFT JOIN hook_versions cv ON cv.hook_id = h.id AND cv.version = h.version " +
@@ -381,23 +412,30 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
     .filter((row) => row.enabled === 1)
     .map((row) => {
       const definition = JSON.parse(row.definition) as HookDefinition
-      const filter = definition.conditions.filter((g) => groupNeeds(g).resource)
+      const { fixed, judge } = splitJudge(definition.conditions)
+      const filter = fixed.filter((g) => groupNeeds(g).resource)
       return {
         event: row,
         hook: { id: row.hook_id, name: definition.name },
         executionId: row.execution_id,
         filter,
-        needs: needsOf([...conditionPaths(filter), ...actionPaths(definition.action)]),
+        needs: needsOf([...conditionPaths(filter), ...actionPaths(definition.action), ...(judge?.fields ?? [])]),
         definition,
+        judge,
         // 作った版といまの版のどちらかが承認を求めれば、承認を待つ
         asksApproval: needsApproval(definition, deps.targets) || row.current_approval === 1,
       }
     })
-  const assembled = new Map<string, Assembled & { asksApproval: boolean }>()
-  for await (const { subject, scope } of matchedScopes(exec, deps, live)) assembled.set(subject.executionId, { ...assemble(deps, subject.definition, scope), asksApproval: subject.asksApproval })
+  const assembled = new Map<string, Assembled & { asksApproval: boolean; judging?: Judging }>()
+  for await (const { subject, scope } of matchedScopes(exec, deps, live)) {
+    const result = assemble(deps, subject.definition, scope)
+    const judging = subject.judge && result.request !== null ? judgingOf(deps, subject.judge, scope, result.request) : undefined
+    assembled.set(subject.executionId, { ...result, asksApproval: subject.asksApproval, judging })
+  }
   await exec.batch(
     rows.flatMap((row) => {
       const result = assembled.get(row.execution_id)
+      if (result?.judging) return awaitJudgment(row, result.judging, now)
       if (result?.request && result.asksApproval) return awaitApproval(row, result.request, now)
       if (result) return [settle(row, { ...result, status: "pending" }, now)]
       if (row.enabled !== 1) return [settle(row, { ...NOTHING, status: "cancelled", errorCode: "hook_stopped" }, now)]
