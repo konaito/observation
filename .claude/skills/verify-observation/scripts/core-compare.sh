@@ -11,10 +11,10 @@ esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-core-compare"
-mkdir -p "$OUT"
-trap 'echo "証拠: $OUT"' EXIT
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
+. "$HERE/lib.sh"
+OUT="$(evidence_dir core-compare)"
+trap 'echo "証拠: $OUT"' EXIT
 
 SRC="${1:-}"
 if [ -z "$SRC" ]; then

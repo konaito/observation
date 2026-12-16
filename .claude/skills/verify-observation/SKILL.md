@@ -5,7 +5,7 @@ description: observation（GitHub App の webhook を D1 に積み、一覧、�
 
 # verify-observation
 
-observation を手元で動かして、証拠を `artifacts/verify-observation/<UTC時刻>-<台本の名前>/` に残す。`artifacts/` は本体の checkout にあり、gitignore してある。worktree から走らせても証拠は本体に残る。
+observation を手元で動かして、証拠を `artifacts/verify-observation/<UTC時刻>-<台本の名前>-<6文字>/` に残す。6文字は dir を作るときに乱数で決めるので、同じ秒に始めた台本とも重ならない。`artifacts/` は本体の checkout にあり、gitignore してある。worktree から走らせても証拠は本体に残る。
 
 要るものは `bun`、`python3`、`agent-browser`（画面を開くのは local.sh だけ）。Cloudflare と GitHub にはつながない。
 
@@ -15,10 +15,19 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける | yonabe ラベルの条件、やり直し、記録、画面 |
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
 | `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
+| `scripts/core-compare.sh` | replay-compare.sh と同じ | replay-compare.sh が残した新しい版の D1 で、Core の表が既存の表と合い、写す台本を流し直しても changes が0になること |
+| `scripts/core-failure.sh` | replay-compare.sh と同じ | Core の書き込みが毎回失敗しても、応答、画面、API、既存の6表、Yonabe への要求が元の版と同じこと |
 
 どの台本も環境変数 `OBSERVATION_CONFIG` で設定ファイルを渡すので、自分の `observation.config.json` があっても結果は変わらない。
 
-local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1 を使うので、1本ずつ順に流す。replay-compare.sh は作業ツリーの `.env` と `.void` に触らないので、ほかの台本と同時に流せる。
+## 同時に流すとき
+
+- local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1（`.void`）を使うので、同じ作業ツリーでは1本ずつ順に流す。走っている間は git の作業ツリーの dir（`git rev-parse --absolute-git-dir`）に `verify-observation.lock` を置き、同じ作業ツリーで2本目を流すと「別の台本が走っている」で止まる
+- 別の作業ツリーで流している台本とは同時に流せる。`.env` と `.void` は作業ツリーごとにあり、証拠の dir は乱数の6文字で分かれる
+- replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
+- サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、毎回乱数で決めた所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて0〜2秒待ち、別のポートで8回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
+- 立て直しは、同じポートの取り合い（`Port <N> is already in use`）と、開発サーバーの inspector のポート（9229 から上で空いているもの）の取り合い（`EADDRINUSE`）で起きる。2026-12-17 に replay-compare.sh を同じ作業ツリーから4本同時に1回流した。探し始めを pid でずらしていた版では、取り合いに負けた2本がそろって次の番号へ進み、1つのサーバーで4回まで立て直した。乱数にした版では、どのサーバーも2回目までに立った
+- webhook の delivery と repo の名前に入れる RUN は `<頭の文字><UNIX 秒>-<pid>` なので、同じ秒に始めた2本でも重ならない
 
 ## local.sh
 
@@ -26,7 +35,7 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 .claude/skills/verify-observation/scripts/local.sh
 ```
 
-- Launch: `bun install`、`bunx void db migrate`、`bunx vite --port <5320〜5340 の空き> --strictPort`。一覧が 200 を返したら使える
+- Launch: `bun install`、`bunx void db migrate`、`bunx vite --port <5320〜5340 の空き> --strictPort`。立てた pid だけがそのポートで LISTEN し、一覧が 200 を返したら使える
 - `.env` の `DEV_NO_AUTH=1` で Access を飛ばす（hostname が localhost か 127.0.0.1 のときだけ効く）。`.env` が無ければ検証用に作り、終わりに消す。あれば `DEV_NO_AUTH=1` と `GITHUB_WEBHOOK_SECRET` が要る
 - Drive: `scripts/send-webhook.ts` で署名なし、違う署名、正しい署名、同じ delivery の再送を送る。画面は `agent-browser` で開く
 - 判定: 401、401、`"stored":true`、`duplicate delivery`。D1 の `events` に delivery の行がある。一覧に `tr[data-key="example/obs-local#<N>"]` があり、題の `<b>` が `&lt;b&gt;` にエスケープされている。履歴の `[data-testid=history]` に `issues.opened` がある
@@ -42,7 +51,7 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 .claude/skills/verify-observation/scripts/yonabe-local.sh
 ```
 
-- 偽の Yonabe（`scripts/fake-yonabe.ts`）を 5341〜5360 の空きに立て、開発サーバーの `.env` の `YONABE_URL` をそこへ向ける。`.env` があれば止まる
+- 偽の Yonabe（`scripts/fake-yonabe.ts`）を 5341〜5360 の空きに立て、立てた pid だけがそのポートで LISTEN するのを待ってから、開発サーバーの `.env` の `YONABE_URL` をそこへ向ける。`.env` があれば止まる
 - 他人のラベル、別のラベル、閉じた issue、許可していないアカウント、再送、401・409・422・429・500・503・時間切れ・1回目だけ 502・付け直し・done の run を、署名つきの `issues.labeled` で送る
 - 判定（`scripts/yonabe-check.ts`）: webhook の応答が全部2秒未満、偽の Yonabe が受けた POST の回数、Idempotency-Key と本文と `accept-language: ja`、やり直しの間隔、D1 の `yonabe_requests` の outcome・http_status・attempts・reason（日本語の文と code）、`/item` の `data-outcome` と `data-run-state` と PR のリンク
 - 結果は `check.txt`、送った webhook は `webhook.txt`、偽の Yonabe が受けたものは `fake-yonabe.jsonl`
@@ -64,7 +73,7 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 
 - 版には、コミット（ref）か git の作業ツリーのディレクトリを渡す。コミットは `git archive` で出す。ディレクトリは `git ls-files --cached --others --exclude-standard` にあるファイルを写すので、まだコミットしていない変更と新しいファイルが入り、`.env`、`.void`、`observation.config.json` は入らない
 - 既定は、元の版が f89be27（Phase 1 の前の main）、新しい版がこの台本のある作業ツリー
-- Launch: 2つの版を別々の一時ディレクトリに出し、それぞれで `bun install`、`bunx void db migrate`、偽の Yonabe、`bunx vite --strictPort` を立てる。ポートは 5400〜5459 の空きを使い、立てた pid がそのポートで LISTEN していることを確かめる。手元の D1 は一時ディレクトリの `.void` にでき、毎回空から始まる
+- Launch: 2つの版を別々の一時ディレクトリに出し、それぞれで `bun install`、`bunx void db migrate`、偽の Yonabe、`bunx vite --strictPort` を立てる。ポートは 5400〜5459 の空きを使い、立てた pid だけがそのポートで LISTEN していることを確かめる。手元の D1 は一時ディレクトリの `.void` にでき、毎回空から始まる
 - Drive: `scripts/replay-seq.ts` の webhook の列（64件）を、同じ delivery の id と同じバイト列で両方に同時に送る。yonabe ラベルを送った後は、両方の `yonabe_requests` の pending が消えるまで待つ。その後、同じ一覧の GET（70件）を両方に同時に送る
 - 列に入れたもの: ping、許可していないアカウント（installation、installation_repositories、それ以外、アカウントの無い ping 以外）、ラベルと assignee の変更、遅れて届いた古い labeled、issue と PR へのコメント、close と reopen、transferred と同じ時刻の closed、遅れて届いた移し先の opened、deleted、改名した repo（repoAliases）の PR の opened と edited、本文の参照の追加と削除、遅れて届いた古い opened、番号だけの参照（bareRefRepos、ignoredPrefixes、PR の後の番号）、review、review comment、merged、参照が20件と17件の PR、本文の無い PR、bot の issue、重複（同じ本文と違う本文）、違う署名、署名なし、`sha256=` の無い署名、delivery の header なし、event の header なし、JSON でない本文、5MB を超える本文（署名ありと署名なし）、900KB ちょうどと900KB を超える本文、yonabe ラベル（受け付け、再送、他人、閉じた issue、PR、別のラベル、422、done の run、run のブランチの PR）
 - 列の時刻は、走らせた時刻の70分前から5分おきに作る。2つの版には同じ値を送る
@@ -149,7 +158,8 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 
 ## 後片付け
 
-- 台本は自分で立てた開発サーバー（pid）と、自分の agent-browser のセッションだけを閉じる。プロセス名では止めない
+- 台本は自分で立てた開発サーバーと偽の Yonabe（pid）と、その子のうち作業ツリーから動いているものと、自分の agent-browser のセッション（`verify-observation-<RUN>`）だけを閉じる。プロセス名では止めない
+- 自分が作った `.env` と `verify-observation.lock` だけを消す。元からあった `.env` は残す
 - replay-compare.sh は、自分で立てた開発サーバーと偽の Yonabe（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
 - 証拠のディレクトリは消さない
 

@@ -7,7 +7,7 @@ import { signBody } from "../../../../src/server/github"
 const [base, secret, out] = process.argv.slice(2)
 if (!base || !secret || !out) throw new Error("usage: bun items-check.ts <BASE> <SECRET> <OUT_DIR>")
 const log = join(out, "items.txt")
-const RUN = Date.now().toString(36)
+const RUN = `${Date.now().toString(36)}-${process.pid.toString(36)}`
 const REPO = `example/obs-items-${RUN}`
 const MOVED = `example/obs-moved-${RUN}`
 let failed = 0
