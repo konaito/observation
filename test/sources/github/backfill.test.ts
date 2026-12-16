@@ -259,7 +259,7 @@ const scenario: Omit<Delivery, "receivedAt">[] = [
     event: "pull_request",
     payload: { action: "closed", ...base(), pull_request: pull({ body: "Fixes #2\nCloses #1", state: "closed", merged: true, merged_at: T(6), closed_at: T(6), updated_at: T(6) }) },
   },
-  // 遅れて届いた古い opened。関連を入れ直さない
+  // 遅れて届いた古い reopened。関連を入れ直さない
   { id: "d-19", event: "pull_request", payload: { action: "reopened", ...base(), pull_request: pull({ body: "Closes #99", updated_at: T(2, 30) }) } },
   { id: "d-20", event: "pull_request", payload: { action: "opened", ...base(), pull_request: pull({ number: 4, body: null }) } },
   { id: "d-21", event: "pull_request", payload: { action: "closed", ...base(), pull_request: pull({ number: 4, body: null, state: "closed", closed_at: T(2), updated_at: T(2) }) } },

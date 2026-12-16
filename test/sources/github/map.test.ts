@@ -317,6 +317,7 @@ describe("githubTimeMs", () => {
     expect(githubTimeMs("2026-12-01T01:00:00Z")).toBe(Date.UTC(2026, 11, 1, 1))
     expect(githubTimeMs("2026-12-01T01:00:00.999Z")).toBe(Date.UTC(2026, 11, 1, 1))
     expect(githubTimeMs("2026-12-01T10:00:00+09:00")).toBe(Date.UTC(2026, 11, 1, 1))
+    expect(githubTimeMs("2026-12-01T01:00:00")).toBe(Date.UTC(2026, 11, 1, 1))
     expect(githubTimeMs(null)).toBeNull()
     expect(githubTimeMs("not a time")).toBeNull()
   })
