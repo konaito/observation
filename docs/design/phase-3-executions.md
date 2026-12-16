@@ -20,7 +20,7 @@ Phase 3で作るもの。
 | --- | --- | --- |
 | 実行の状態 | 送信の結果は`status`、相手の仕事は`run_state`。読み方はHookの`action.track`に書く | 3 |
 | 結果の受け取り | Pollingだけで全部できる。相手の知らせは、次の読み取りを早めるだけにする | 4 |
-| 結果のEvent | 状態を書く`batch`で1つだけ書く。鍵は宛先、仕事のid、状態 | 5 |
+| 結果のEvent | 状態を書く`batch`で1つだけ書く。鍵は宛先、読むpath、状態 | 5 |
 | 介入 | `interventions`の表。答えられるのは人だけ。必須の承認は設定の`targets`に書く | 6 |
 | `yonabe`の移し方 | 設定の`yonabe.hook`にHookのidを書いたときだけ移る | 7 |
 | クールダウン | `policy.cooldownMinutes`。同じHookと同じResourceで比べる | 8 |
@@ -111,7 +111,7 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 | キー | 中身 |
 | --- | --- |
 | `id` | 必須。送った要求の応答の中で、仕事のidがある場所 |
-| `path` | 必須。状態を読むGETのpath。差し込めるのは`{{run.id}}`だけで、必ず1つ以上書く |
+| `path` | 必須。状態を読むGETのpath。差し込めるのは`{{run.id}}`だけで、必ず1つ以上書く。idは相手から来る値なので、Phase 2の6.3の`path`と同じ符号化と検査を通す |
 | `state` | 必須。GETの応答の中で、状態がある場所。5つまでの配列にでき、前から順に見る |
 | `states` | 必須。3.1の値ごとに、相手の値を並べる。`succeeded`と`failed`は必ず書く。`unknown`は書けない |
 | `url` | 人が開くURLの場所 |
@@ -156,7 +156,7 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 
 ### 4.1 Pollingだけで全部できる形
 
-新しい段`track`をtickに足す。順番は、Pollingの後、判定の前にする。結果のEventを、同じtickの判定が読めるためである。
+新しい段`track`をtickに足す。順番は、Pollingの後、判定の前にする。結果のEventを、同じtickの判定が読めるためである。`src/server/tick.ts`の`needsHooks`は`false`にする。`true`だと、ほかに有効なHookの無い導入先でHookが自動で止まったときに、動いている仕事を読まなくなり、介入の期限も切れない。
 
 1. 読む時刻の来た実行を、`UPDATE ... RETURNING`で10件まで取る。取った行の`check_at`は2分後に進める（付録Aの`CLAIM_CHECKS`）。同じ`batch`で、期限の切れた介入を閉じる（6.5）
 2. 取った行ごとに、GETを5件まで並べて送る。時間切れは10秒で、Phase 2の`deliver()`を使う
@@ -203,14 +203,14 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 
 | 段 | D1の問い合わせ | 外への要求 |
 | --- | --- | --- |
-| Phase 2の送信とPollingのほか | 22 | 0 |
+| Phase 2の、送信とPollingを除いた段 | 22 | 0 |
 | Phase 4のPolling | 8 | 30 |
 | 送信（8件） | 16 | 8 |
 | 結果の読み取り（10件） | 2 | 10 |
 | 合計 | 48 | 48 |
 
-- 22の内訳は、動いた印1、埋める2、時刻のEvent 2、判定9、`waiting` 5、送る前の片づけ2、失敗の理由1である。#33の2本目（PR #56）が直したPhase 2の8.2の数による
-- 送信は、Phase 4の担当（#48）が`SENDS_PER_TICK`を10から8に減らす。全体の上限が1時間300件（1分に5件）なので、8件でも送れる数の上限は変わらない
+- 22の内訳は、動いた印1、埋める2、時刻のEvent 2、判定9、`waiting` 5、送る前の片づけ2、失敗の理由1である。#56が直したPhase 2の8.2の表（合計47）から、Pollingの5と送信の20を引いた
+- 送信は、Phase 4の担当（#48）が`SENDS_PER_TICK`を10から8に減らす（Phase 4の12.1）。全体の上限が1時間300件（1分に5件）なので、8件でも送れる数の上限は変わらない
 - 10件を超えて期限が来たら、残りは次のtickに回る。期限の早いものから取る
 - 読み取り1回で、D1の読む行は約8、書く行は約4である（付録Bの1回の値）。30分の仕事が1日50件なら、書く行は約3,800で、無料プランの1日の量（10万）の約4%になる
 
@@ -284,9 +284,10 @@ flowchart LR
 | 取った後にtickが落ちる | 2分後に別のtickが取り直す。GETなので、相手の側は変わらない |
 | 遅れて戻ったtickが、古い結果を書く | 取ったときの`check_at`と違えば0行になる |
 | 状態を書いた後、Eventを書く前に落ちる | 1つの`batch`（1つのtransaction）なので起きない |
-| 2つの実行が同じ仕事を指す | Eventの鍵が`<宛先>:<仕事のid>:<状態>`なので、2つ目は入らない |
+| 2つの実行が同じ仕事を指す | Eventの鍵が`<宛先>:<組み立てたGETのpath>:<状態>`なので、2つ目は入らない |
 
 - 最後の行は、動いているrunがある間にラベルを付け直し、Yonabeが409で同じrunを返したときに起きる。どちらの実行も`succeeded`になるが、Eventと介入は、先に書いた実行の1つだけになる
+- 鍵にidでなくpathを使うのは、同じ宛先の別の口（`/jobs/7`と`/builds/7`）でidが重なったときに、片方のEventが捨てられるのを避けるためである
 - 仕事のidが無いときの鍵は`<実行のid>:<finished_at>`にする。`retry`した後の2回目の失敗は、別のEventになる
 - 相手の知らせのEventと結果のEventは別の`type`である。結果で動かすHookの`trigger`には、`execution.`で始まるものだけを書く。READMEに書く
 
@@ -354,7 +355,8 @@ stateDiagram-v2
 ```
 
 - 承認するのは、組み立て終わった要求（`executions.request`）そのものである。作った後に要求を変える道は無いので、承認した中身と送る中身は同じになる
-- `delayMinutes`のあるHookでは、待った後の判定で要求を組み立ててから、承認待ちにする。行を読むのは`prepareWaiting`の`settle`である
+- `delayMinutes`のあるHookでは、待った後の判定で要求を組み立ててから、承認待ちにする。書くのは`prepareWaiting`の`settle`で、`due_at`と`expires_at`の両方を承認の期限に進める。`due_at`を進めないと、次のtickが同じ行をまた拾う
+- 要求を組み立てられないときは、承認を頼まない。Phase 2と同じく`pending`にし、`template`の失敗で終える
 - `approve`で、送る期限を今から24時間後に延ばす。延ばさないと、期限の直前の承認が次のtickで切れる
 
 承認の前後に変わったもの。
@@ -430,7 +432,7 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 | `yonabe.hook` | 受け口（`routes/webhook/github.ts`）の動き |
 | --- | --- |
 | 無い（既定） | いまのまま |
-| ある | `yonabe_requests`の行は今までどおり書く。頼まない理由（他人が付けた、閉じたissue）も残す。Yonabeは呼ばず、`pending`のまま終える |
+| ある | `yonabe_requests`の行は今までどおり書く。頼まない理由（他人が付けた、閉じたissue）も残す。`YONABE_*`のsecretの有無は見ない。Yonabeは呼ばず、`pending`のまま終える |
 
 比べた案。
 
@@ -453,13 +455,14 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 | `waiting`、`pending`、`sending` | 写さない | 画面にだけ「承認待ち」「429で15:00に送り直す」のように出す |
 | 無い | 写さない | 画面にだけ「Hookが止まっている（3件続けて失敗）」か「Hookの条件に合わなかった」と出す |
 
+- 写す処理は、`yonabeRowsFor`が`YONABE_*`のsecretの有無を見る所より前に置く。secretが無くても、`outcome`と`run_id`は出る
 - 写した行には`run_id`と`http_status`が入る。この後は、いまの`yonabeRowsFor`の読み直しが、`run_state`、PR、スレッドのURLを埋める。読み直しの`set`に`branch`を足す
 - PRのwebhookが、`/item`を開くより先に届くと、`linkYonabePr`は`branch`の無い行を見つけられない。画面のPRは、読み直しの`prUrl`で埋まる。PRのリンクが出るのは、runが終わった後になる
 - `senders`は設定とHookの条件の2か所に書く。ずれると、上の表の最後の行として見える
 
 ### 7.4 移す手順
 
-1. `targets.yonabe`と`HOOK_SECRETS`を入れて出す。いまの経路はそのまま動く
+1. `targets.yonabe`と`HOOK_SECRETS`を入れて出す。いまの経路はそのまま動く。`YONABE_*`のsecretは、移した後も消さない。`/item`を開いたときのrunとPRの読み直しと、戻すときに使う
 2. Hookを止めたまま作る。`test`で、過去のラベルのEventに当て、`yonabe_requests`の行と比べる
 3. 知らせるHook（10章）を、`hook.stopped`と`execution.failed`に向けて作り、有効にする。いまは`/item`に出る失敗に、画面を開かずに気づけるようにするためである
 4. `yonabe`のHookを有効にする。ここから、1つのラベルに2つの要求が届く。同じ`Idempotency-Key`なので、runは1つになる。本物のラベルで1回試す
@@ -665,19 +668,19 @@ READMEに書く注意。
 | `interventions_pending_idx` | `expires_at` | `status = 'pending'` |
 
 - 終わった実行と答えの出た介入は索引から外れるので、積み上がっても読む行は増えない。`WHERE`の式は、Phase 2の`ACTIVE`と同じく定数にし、書く所で式を変えない
-- 前の版に戻しても、前の版はこの列と表を読まずに動く。承認待ちの行は`waiting`のまま、7日後に`expired`になる。前の版が承認なしで送ることは無い
-- 前の版は承認そのものを知らないので、戻している間に届いたEventは承認なしで送る。承認の要るHookは、戻す前に止める。READMEの「前の版に戻す」に書く
+- 前の版に戻しても、前の版はこの列と表を読まずに動く。承認待ちの行は`waiting`のまま、7日後に`expired`になる。前の版のtickが承認待ちを送ることは無い
+- 前の版は承認そのものを知らない。戻している間に届いたEventは承認なしで送り、`retry`は、人が断った実行も期限の切れた実行も`pending`に戻す。どちらも有効なHookでだけ起きるので、承認の要るHookは戻す前に止める。READMEの「前の版に戻す」に書く
 - 保持期間は決めない。`executions`と同じく、自動では消さない
 
 ## 13. Phase 4との合わせ方
 
 | 所 | ぶつかること | 合わせ方 |
 | --- | --- | --- |
-| `db/migrations/` | #47も1本足す | 後に入るほうが、自分のマイグレーションのファイルを消し、mainを取り込み、`bunx void db generate`を流し直す。触る表は`observation_events`、`resources`、`jobs`と、`executions`で、重ならない |
-| `src/core/hooks/types.ts` | #47が`boundaries`と`untrusted`を足す | 足すだけなので、両方を残す |
+| `db/migrations/` | Phase 4の骨組み（#47）の1本は、もうmainにある | その後に、Phase 3の1本を足す。先にほかのマイグレーションがmainに入ったら、自分のファイルを消し、mainを取り込み、`bunx void db generate`を流し直す。触る表は`executions`と新しい表だけで、重ならない |
+| `src/core/hooks/types.ts` | #48が`boundaries`を必須に変える | 触る行が違うので、両方を残す |
 | `src/core/hooks/send.ts`、`dispatch.ts` | #48が、`prepare`の前の境界、`x-observation-untrusted`、`SENDS_PER_TICK`を変える | 触る関数が違う。#48は`assemble`と`deliver`、Phase 3は`fate`、`settle`、`attempt`、`WRITE_RESULT`である |
 | `src/server/tick.ts`、`src/server/access.ts` | #53が、段の条件と`/webhook/`の道を変える | どちらも1行足すだけ。後に入るほうが直す |
-| データ境界（Phase 4の8.3） | `execution`と`intervention`の決まりが無いと、`{{event.after.runId}}`が「値が無い」になり、次のHookが失敗する | 次の表の行を足す |
+| データ境界（Phase 4の8.3） | `execution`と`intervention`の決まりが無いと、`{{event.after.runId}}`が「値が無い」になり、次のHookが失敗する | 次の表の行を、`src/sources/boundaries.ts`の`sourceBoundaries`に足す |
 
 8.3に足す行。
 
@@ -696,7 +699,7 @@ Aの後に、B、C、Dを同時に始める。Eは台本を先に書き始める
 
 | | 仕事 | 触るファイル | 依存 |
 | --- | --- | --- | --- |
-| A | 骨組み | `db/schema.ts`、`db/migrations/`、`src/core/hooks/types.ts`、`src/core/hooks/definition.ts`、`src/core/hooks/track.ts`と`src/core/interventions.ts`（介入を作る文は中身まで。ほかは形だけ）、`src/core/hooks/dispatch.ts`と`store.ts`（作る行と`retry`の`check_at`、`run_*`だけ）、`src/server/hook-env.ts`、`src/sources/push/adapter.ts`（予約）、`lib/settings.ts`、`observation.config.example.json`、`README.md`と`README.ja.md`（設定のキーの行だけ）、`test/settings.test.ts`、`test/core/schema.test.ts`、`test/core/hooks/definition.test.ts` | #56、#47 |
+| A | 骨組み | `db/schema.ts`、`db/migrations/`、`src/core/hooks/types.ts`、`src/core/hooks/definition.ts`、`src/core/hooks/track.ts`と`src/core/interventions.ts`（介入を作る文は中身まで。ほかは形だけ）、`src/core/hooks/dispatch.ts`と`store.ts`（作る行と`retry`の`check_at`、`run_*`だけ）、`src/server/hook-env.ts`、`src/sources/push/adapter.ts`（予約）、`src/sources/boundaries.ts`（13章の2行）、`lib/settings.ts`、`observation.config.example.json`、`README.md`と`README.ja.md`（設定のキーの行だけ）、`test/settings.test.ts`、`test/core/schema.test.ts`、`test/core/hooks/definition.test.ts`、`test/sources/boundaries.test.ts` | なし（#47と#56はmainにある） |
 | B | 結果の読み取り | `src/core/hooks/track.ts`、`src/core/hooks/send.ts`、`src/core/store.ts`、`src/server/tick.ts`と、そのテスト | A |
 | C | 介入とクールダウン | `src/core/interventions.ts`、`src/core/hooks/dispatch.ts`、`src/core/hooks/store.ts`、`src/core/hooks/try.ts`、`src/server/hook-api.ts`、`src/server/intervention-api.ts`、`routes/api/interventions/`、`src/server/access.ts`と、そのテスト | A |
 | D | yonabeの移し方 | `src/server/yonabe-db.ts`、`src/server/yonabe.ts`、`routes/item.tsx`、`.claude/skills/verify-observation/`の`features/yonabe.md`と、そのテスト | A |
@@ -738,7 +741,7 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 | | 完了条件 |
 | --- | --- |
 | A | マイグレーションが12章のとおりで、`void db generate`を流し直しても差分が出ない。`track`の検査（必須、`states`の重なり、`{{run.id}}`の無い`path`、`review`だけの定義）をテストで見る。`yonabe.hook`と`targets.<名前>.approval`を書かない設定から、いまと同じvarsができる（足した`YONABE_HOOK`は空）。`execution.`と`intervention.`で始まるEventを外から送ると断られる。`replay-compare.sh`と`core-compare.sh`がPASS |
-| B | 3.3と4.1の表の全部の行、4.2の間隔をテストで見る。5.3の表の全部の行を、`batch`の間で止めて流し直す形で見る。承認必須の宛先へ、`approval`がnullの`pending`を直接入れても送らない。`track`の無いHookでは、書く文と送る要求が、変える前と同じである。Hookを消した後も読める。付録Aの文が、10万行で`executions`を`SCAN`しない。上限いっぱいのtickで`batch`が50回以内、外への要求が50回以内である |
+| B | 3.3と4.1の表の全部の行、4.2の間隔をテストで見る。5.3の表の全部の行を、`batch`の間で止めて流し直す形で見る。承認必須の宛先へ、`approval`がnullの`pending`を直接入れても送らない。`track`の無いHookでは、書く文と送る要求が、変える前と同じである。有効なHookが1つも無くなった後も、`tick()`を通して結果を読み、介入の期限が切れる。付録Aの文が、10万行で`executions`を`SCAN`しない。上限いっぱいのtickで`batch`が50回以内、外への要求が50回以内である |
 | C | 6.2の表の全部の行を、トークンと人の両方でテストで見る。DELETEして作り直す、2つ目のHookを作る、を含む。宛先の設定が承認必須なら、どの道でも承認待ちになる。6.3の「変わったもの」の表、2人が同時に答える2つの順番、期限の1ミリ秒前、`delayMinutes`のあるHook、8章の数え方を見る。11章の応答の形と、トークンの`respond`が403になることを見る |
 | D | `yonabe.hook`が無ければ、応答、`yonabe_requests`、`/item`、Yonabeへの要求がいまと同じである（`replay-compare.sh`と`yonabe-local.sh`がPASS）。あれば、受け口がYonabeを1回も呼ばず、7.3の表の全部の行が`/item`に出る。PRのwebhookが`/item`を開くより先に届いても、PRが出る |
 | E | 下の4つの受け入れ条件を判定する。判定を1か所変えた版でFAILになる。READMEの英日に、`track`、承認と必須の承認の違い、端末から答える方法、質問の往復、通知の例、クールダウン、`yonabe`を移す手順（7.4）、前の版に戻すときの注意を書く |
@@ -809,7 +812,7 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 - 無料プランのCPU時間（1回10ミリ秒）に、10件のJSONの読み取りが収まるか。Phase 2とPhase 4でも未確認である
 - 本番のD1での、付録Aの文。bun:sqliteと手元のD1で流した
 - `cloudflared`のトークンで、このWorkerの`respond`を人として呼べるか。Cの担当が、手元でなく親の導入先で1回見る
-- 4.3の48は、表の足し算である。Bのテストで数える
+- 4.3の48は、表の足し算である。Phase 4の12.1にあるとおり、Pollerが結果を書けなかったときの1回をPollingの8に含めるかは、#48が決める。含めなければ、その分だけ増える。Bのテストで数える
 - 3.3の応答の分け方と、6.2の送る直前の確認は、試作にも入れていない。Bのテストで見る
 - 10章の例で、実際の通知のサービスへ送ること
 
@@ -853,7 +856,7 @@ WHERE e.id = ?5 AND e.check_at IS NULL AND e.run_state IS ?6 AND e.updated_at = 
 ON CONFLICT(source, dedup_key) DO NOTHING
 ```
 
-質問と確認を作る。`?1`はkind、`?2`は質問、`?3`はnow、`?4`は期限、`?5`は実行のid、`?6`は結果のEventの鍵。この実行が結果のEventを書いたときだけ作る。
+質問と確認を作る。`?1`はkind、`?2`は質問、`?3`はnow、`?4`は期限、`?5`は実行のid、`?6`は結果のEventの鍵。この実行が結果のEventを書いたときだけ作る。`sent`の実行は`retry`できないので、同じ実行に2つ目の質問は起きない。
 
 ```sql
 INSERT INTO interventions (id, execution_id, kind, status, question, created_at, expires_at)
@@ -871,6 +874,13 @@ WHERE id = ?1 AND status = 'waiting' AND approval = 'pending'
 ON CONFLICT(id) DO UPDATE SET status = 'pending', created_at = excluded.created_at, expires_at = excluded.expires_at,
   decision = NULL, text = NULL, responded_by = NULL, responded_at = NULL
 WHERE interventions.expires_at <> excluded.expires_at
+```
+
+`delayMinutes`の後に、承認待ちへ進める。`settle`が書く。`?1`はnow、`?2`は承認の期限、`?3`は要求、`?4`は実行のid。この後に、上の承認を作る文を続ける。
+
+```sql
+UPDATE executions SET approval = 'pending', due_at = ?2, expires_at = ?2, request = ?3, updated_at = ?1
+WHERE id = ?4 AND status = 'waiting' AND approval IS NULL
 ```
 
 介入のEvent。3つとも、介入、実行、きっかけのEvent、版を主キーでつなぎ、5.1と同じ形で書く。鍵には種類を入れる。入れないと、頼んだ時刻と答えた時刻が同じミリ秒のときに、答えのEventが捨てられる。試作で1回起きた。
@@ -962,7 +972,7 @@ WHERE id = ?2 AND check_at IS NOT NULL AND status IN ('sent', 'failed', 'expired
 
 ## 付録B.手元で確かめた結果
 
-2026-12-17に、main（90cd4ca）のマイグレーションに12章の変更を足し、mainの`dispatch`、`prepareWaiting`、`sendDue`、`updateHook`、`deleteHook`と、付録Aの文を組み合わせて流した。新しい文を呼ぶコードは、試作のものである。
+2026-12-17に、main（609fa4f）のマイグレーションに12章の変更を足し、mainの`dispatch`、`prepareWaiting`、`sendDue`、`updateHook`、`deleteHook`と、付録Aの文を組み合わせて流した。新しい文を呼ぶコードは、試作のものである。承認待ちの行と、送った後の`run_id`と`check_at`は、試作が直接UPDATEで作った。`fate`、`settle`、`attempt`、`WRITE_RESULT`を直した形では流していない。
 
 | 確かめたこと | 方法 | 結果 |
 | --- | --- | --- |
@@ -970,8 +980,10 @@ WHERE id = ?2 AND check_at IS NOT NULL AND status IN ('sent', 'failed', 'expired
 | 2人が同時に答える | 同じ。`approve`が先と、`reject`が先 | 先の1人だけが通り、送る数は1と0 |
 | 承認と、停止、定義の変更、期限 | 同じ。期限ちょうど、1ミリ秒前、送信の段との前後も見た | 6.3と6.5のとおり |
 | `retry` | 同じ。期限切れ、断った、承認の後の失敗、承認なしで作った実行 | 承認を飛ばせない |
+| `delayMinutes`の後の承認 | 同じ。待った後に承認待ちへ進め、1時間後のtickを流してから承認した | 拾い直さず、承認の後に1回だけ送る |
+| 同じidで、読むpathが違う | 同じ | Eventは2つ |
 | クールダウン | 同じ。窓の中、外、別のResource、Resourceなし | 8章のとおり |
-| 守りの条件を1つずつ外す | 9通り | 全部で、どれかの判定が落ちた。2つは最初は落ちず、場面を足した |
+| 守りの条件を1つずつ外す | 10通り | 全部で、どれかの判定が落ちた。2つは最初は落ちず、場面を足した |
 | 読む行 | `executions`と`observation_events`が10万行、承認待ちが2万5千行で、`EXPLAIN QUERY PLAN`を見た | `SCAN`は無い。14の文すべて |
 | D1で動くか | 手元のD1（miniflare）で、取る、書く、2人が同時に答える、を1回流した | 同じ結果。取る文は1件で、読む行7、書く行2 |
 
