@@ -6,13 +6,13 @@ import {
   EXCERPT_CHARS,
   HOURLY_TOTAL,
   LEASE_MS,
-  masker,
   RESPONSE_READ_BYTES,
   RETRY_DELAYS_MS,
   SENDS_PER_TICK,
   sendDue,
   START_WITHIN_MS,
 } from "../../../src/core/hooks/send"
+import { masker } from "../../../src/core/hooks/template"
 import type { HookDefinition, HookDeps, PreparedRequest } from "../../../src/core/hooks/types"
 import type { Executor, Json, Statement } from "../../../src/core/types"
 import { migratedDatabase, migratedExecutor, sqliteExecutor } from "../../helpers/sqlite"

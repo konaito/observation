@@ -1,6 +1,6 @@
 # observation
 
-observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げる予定です。いま観測できるのはGitHubだけで、このREADMEもいま動く機能だけを書いています。GitHub以外を観測するための要件は[docs/requirements.md](docs/requirements.md)にあります。そこに書いた機能は、まだ使えません。
+observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げている途中です。このREADMEには、いま動く機能だけを書いています。画面に出るのはGitHubのissueとPRだけです。この先の要件は[docs/requirements.md](docs/requirements.md)にあり、まだ使えない機能を含みます。
 
 自分のGitHubのアカウントにある全部のリポジトリのissueとPRを、1か所で見るための道具です。自分で作ったGitHub Appが、自分のCloudflareアカウントのWorkerにwebhookを送ります。Workerはそれをデータベース（D1）に積みます。
 
@@ -21,6 +21,7 @@ English: [README.md](README.md)
 - 同じデータを[`/api/items`](#apiitems)からJSONで返します。リポジトリ、状態、ラベル、担当者で絞れます
 - どのPRがissueを指しているか、PRがどのissueを指しているかを[`/api/links`](#apilinks)で返します
 - issueに`yonabe`ラベルを付けると、[Yonabe](https://github.com/konaito/yonabe)にPRを頼めます。使わなくてもかまいません。[設定](#yonabeにprを頼む)
+- イベントが届いたとき、決めたURLの中身が変わったとき、決めた時刻に、自分の選んだ相手へHTTPの要求を送れます。使わなくてもかまいません。[Hook](#hook)
 
 GitHubからは読むだけです。Appに書き込みの権限は付けません。
 
@@ -359,6 +360,247 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 
 結果はissueの画面に出ます。受け付けたか、断られた理由、run、PRが並びます。Yonabeにつながらないときと5xxが返ったときは、3回まで試します。ほかのエラーでは試し直しません。
 
+## Hook
+
+Hookは、選んだイベントが届いたときに、決めた相手へHTTPの要求を送る仕組みです。たとえば、`bug`ラベルが付いたらチャットに知らせる、外のサービスの状態が変わったら自分の道具を呼ぶ、といったことに使います。決まった時刻に送ることもできます。
+
+- 送るのは、毎分動く処理です。イベントが届いてから送るまで、1分ほどかかります
+- 送れる相手は、`observation.config.json`の`targets`に書いたホストだけです
+- 作ったHookは止まっています。過去のイベントで試してから、有効にします
+- 画面はまだ無く、APIで使います
+
+### 最初のHookを動かす
+
+issueに`hook-test`ラベルを付けると、そのissueにコメントするHookを作ります。送る相手はGitHubのAPIです。これで動くことを確かめてから、相手を自分のものに変えてください。
+
+始める前に、Appを入れたリポジトリを1つ選び、`hook-test`というラベルと、試すためのissueを作ります。
+
+1. **GitHubのトークンを作ります。** GitHubの**Settings** > **Developer settings** > **Personal access tokens** > **Fine-grained tokens** > **Generate new token**を開きます。**Repository access**は**Only select repositories**にして、選んだリポジトリだけを入れます。**Permissions**では、リポジトリの**Issues**を**Read and write**にします
+2. **Hookを変えるためのサービストークンを作ります。** [手順2](#2-cloudflare-accessを前に置く)と同じように、Accessのサービストークンをもう1つ作り、ホスト名全体のアプリの**Service Auth**の方針に足します
+3. **設定に足します。** `observation.config.json`の`access`に`hookClientIds`を、一番外側に`targets`を足します
+
+   ```json
+   "access": {
+     "teamDomain": "https://example.cloudflareaccess.com",
+     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hookClientIds": ["手順2で作ったトークンのClient ID"]
+   },
+   "targets": { "github": { "origin": "https://api.github.com" } }
+   ```
+
+4. **GitHubのトークンをWorkerに入れます。** 次のコマンドが値を尋ねるので、`{"github":{"token":"手順1のトークン"}}`と入れます。外側の`github`は、`targets`に付けた名前です
+
+   ```sh
+   bunx void secret put HOOK_SECRETS
+   ```
+
+5. [デプロイし直します](#更新)
+6. **Hookを書きます。** 次の中身で`hook.json`を作ります
+
+   ```json
+   {
+     "definition": {
+       "name": "hook-testラベルが付いたらコメントする",
+       "trigger": { "event": "github.issue.labeled" },
+       "conditions": [
+         { "path": "event.payload.label.name", "op": "eq", "value": "hook-test" }
+       ],
+       "action": {
+         "type": "http",
+         "target": "github",
+         "method": "POST",
+         "path": "/repos/{{event.payload.repository.owner.login}}/{{event.payload.repository.name}}/issues/{{event.payload.issue.number}}/comments",
+         "headers": {
+           "authorization": "Bearer {{secret.token}}",
+           "accept": "application/vnd.github+json"
+         },
+         "body": { "body": "observationのHookから送りました。" }
+       }
+     }
+   }
+   ```
+
+7. **Hookを作ります。** 最初の5行は、この後のコマンドを短くするためのものです
+
+   ```sh
+   export OBSERVATION=https://observation.example.com
+   export HOOK_CLIENT_ID='手順2のClient ID'
+   export HOOK_CLIENT_SECRET='手順2のClient Secret'
+   api() { curl -sS "$OBSERVATION/api/$1" -H "CF-Access-Client-Id: $HOOK_CLIENT_ID" \
+     -H "CF-Access-Client-Secret: $HOOK_CLIENT_SECRET" -H 'content-type: application/json' "${@:2}"; echo; }
+
+   api hooks --data @hook.json
+   ```
+
+   `{"hook":{"id":"h_0123456789ab","version":1,"enabled":false, ...}}`が返ります。誤りがあれば、`details`に場所と理由が並びます。返った`id`を控えます
+
+   ```sh
+   HOOK=h_0123456789ab
+   ```
+
+8. **試します。** GitHubで、試すためのissueに`hook-test`ラベルを付けてから、次を打ちます。まだ何も送りません
+
+   ```sh
+   api "hooks/$HOOK/test" --data '{}'
+   ```
+
+   `results`に、このHookの`trigger`に当たる最近のイベントが、新しい順に並びます。`"matched":true`なら、条件に合っています。`request`は送ることになる要求です。秘密の値は`{{secret.token}}`のまま出ます。`results`が空なら、`trigger.event`の綴りが違うか、イベントがまだ届いていません
+9. **有効にします。** 動くのは、この後に届いたイベントだけです
+
+   ```sh
+   api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":true}'
+   ```
+
+10. **もう一度ラベルを付けます。** issueの`hook-test`ラベルを外して付け直し、1、2分待ちます。issueにコメントが付けば動いています。送った記録は次で読めます
+
+    ```sh
+    api "executions?hook=$HOOK"
+    ```
+
+コメントが付かないときは、次を見ます。
+
+| 見るもの | 意味 |
+| --- | --- |
+| `api hooks`の`tick`が`null` | 毎分の処理がまだ動いていません。Cloudflareの文書では、デプロイしてから動き始めるまで最大15分かかります。2026-12-17に試すと、9分から11分半でした |
+| `api hooks`の`tick.lastError` | 毎分の処理の、直前の失敗の理由。`null`なら失敗していません |
+| `api "executions?hook=$HOOK"`が空 | 有効にした後のイベントが届いていないか、条件に合っていません。`test`で見ます |
+| 実行の`status`が`failed` | `api executions/<実行のid>`の`responseStatus`と`responseExcerpt`に、相手の応答があります |
+
+試し終わったら、止めるか消します。
+
+```sh
+api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
+api "hooks/$HOOK" -X DELETE
+```
+
+### Hookの定義
+
+| キー | 既定 | 意味 |
+| --- | --- | --- |
+| `name` | 必須 | 自分で決める名前 |
+| `trigger` | 必須 | 動かすきっかけ。`{ "event": "github.issue.labeled" }`か、`{ "schedule": { "cron": "0 9 * * 1-5", "timezone": "Asia/Tokyo" } }`。`event`は10個までの配列にもできます。`schedule`の間隔は5分以上です |
+| `trigger.delayMinutes` | 待たない | `event`と一緒に書くと、その分（30日まで）だけ待ってから送ります。`resource.`の条件は、待った後の値で確かめます。「3日たってもissueが開いていたら知らせる」といったことに使います |
+| `conditions` | 必須 | 条件の配列。全部が成り立つと送ります。無条件なら`[]`。`{ "any": [ ... ] }`と書くと、その中の1つが成り立てばよい形になります |
+| `action` | 必須 | 送る要求。`type`はいつも`http`です。`target`、`method`、`path`は必須で、`headers`、`body`、`acceptStatus`は省けます。`acceptStatus`は、2xxのほかに成功とみなす応答の一覧です |
+| `policy.maxPerHour` | `20` | 1時間に始められる実行の数。最大は300です |
+| `policy.maxAttempts` | `3` | 1回の実行で送る回数の上限 |
+
+イベントの名前は、次の形です。
+
+| `event` | いつ |
+| --- | --- |
+| `github.issue.created`、`github.pr.created` | 作られたとき |
+| `github.issue.labeled`、`github.pr.closed`、`github.pr.synchronize`など | GitHubの`issues`と`pull_request`の[action](https://docs.github.com/en/webhooks/webhook-events-and-payloads)の名前が、最後に付きます |
+| `github.pr.merged` | マージされたとき。マージせずに閉じたときは`github.pr.closed`です |
+| `github.issue.comment_created`、`github.pr.comment_created`、`github.pr.review_submitted`など | コメントとレビュー |
+| `watch.changed` | [`watches`](#hookのためのキー)のURLの中身が変わったとき |
+| `hook.stopped` | Hookが[自動で止まった](#止まるときと止まったことの知らせ)とき |
+| 自分で決めた名前 | [`/api/events`](#自分の道具からイベントを送る)に送ったとき |
+
+1つの条件は`{ "path": ..., "op": ..., "value": ... }`です。
+
+- `op`は、`eq`、`in`、`contains`、`gt`、`gte`、`lt`、`lte`、`exists`、`empty`のどれかです。`"not": true`で逆にし、`"ignoreCase": true`で大文字と小文字を区別しません
+- `event.payload`は、GitHubが送った本文です。配列は番号で引きます。例は`event.payload.issue.labels.0.name`です
+- `event.after.title`と`event.after.state`は、届いた時点の題と状態です。`event.actor`は操作した人です
+- `resource.state`、`resource.title`、`resource.url`は、判定するときのいまの状態です。`resource.detail.labels`と`resource.detail.assignees`は、いまのラベルと担当者です
+
+`path`、`headers`、`body`には、条件の`path`と同じ名前を`{{event.after.title}}`の形で差し込めます。`{{hook.id}}`、`{{hook.name}}`、`{{execution.id}}`も使えます。`{{secret.<名前>}}`を書けるのは`headers`だけです。
+
+- 差し込む値が無ければ、送らずに失敗にします
+- `path`に差し込む値は、URLの1つの区切りに収まる形に直します。`example/app`の`/`も`%2F`になるので、持ち主と名前を分けて差し込みます
+
+### HookのAPI
+
+| 要求 | すること |
+| --- | --- |
+| `GET /api/hooks` | 全部のHook。`tick`は毎分の処理、`polls`は`watches`の状態です |
+| `POST /api/hooks` | 作ります。本文は`{"definition": {...}}`。`"enabled": true`を足すと、すぐに動き始めます |
+| `GET /api/hooks/<id>` | 1つのHookと、定義の全部の版 |
+| `PATCH /api/hooks/<id>` | 変えます。本文は`{"version": 1, "definition": {...}, "enabled": true}`で、`definition`と`enabled`は片方を省けます |
+| `DELETE /api/hooks/<id>` | 消します。待っている実行は取り消し、済んだ記録は残します |
+| `POST /api/hooks/<id>/test` | 送らずに試します。`{"eventId": 12}`で1つのイベントを選べます |
+| `POST /api/hooks/<id>/run` | `{"eventId": 12}`のイベントで、条件を見ずに1回送ります |
+| `GET /api/executions` | 実行の一覧。新しい順です。`hook`、`status`、`limit`（既定は50、最大は200）で絞れます |
+| `GET /api/executions/<id>` | 1つの実行と、送った要求、応答の先頭 |
+| `POST /api/executions/<id>/retry` | `failed`、`cancelled`、`expired`の実行を、同じ要求でもう一度送ります |
+
+- `version`には、読んだときの版の番号を書きます。ほかの人や台本が先に変えていると409が返るので、読み直してから変えてください。版が上がるのは、`definition`を変えたときだけです
+- `status`で絞るときは、直近の1,000件の中から探します
+- `run`と`retry`も、送るのは次の毎分の処理です。止まっているHookでは409が返ります
+- `apiClientIds`のトークンは読むだけです。変えられるのは、ログインした自分と`hookClientIds`のトークンです
+
+### 止まるときと、止まったことの知らせ
+
+| 相手の応答 | すること |
+| --- | --- |
+| 2xx | 成功です |
+| 429、`Retry-After`の付いた403 | `Retry-After`の時刻まで、そのHookは何も送りません。`Retry-After`が無ければ1時間待ちます。失敗に数えません |
+| つながらない、10秒で終わらない、408、5xx | 1分後と、その5分後にもう一度送ります |
+| 3xx、ほかの4xx | 送り直さずに失敗にします |
+
+次の2つのとき、Hookは自動で止まり、待っている実行を取り消します。
+
+- 実行が3件続けて失敗したとき。`stoppedReason`は`consecutive_failures`です
+- 1時間の上限を超えて送ろうとしたとき。`stoppedReason`は`hourly_limit`です
+
+原因を直したら、`{"version": ..., "enabled": true}`で有効に戻します。止まっていた間のイベントでは動きません。要る分は`retry`か`run`で送ります。
+
+止まると、`hook.stopped`のイベントができます。次のような別のHookを有効にしておくと、止まったことを知らせます。`notify`は、`targets`に足した自分の相手です。
+
+```json
+{
+  "definition": {
+    "name": "Hookが止まったら知らせる",
+    "trigger": { "event": "hook.stopped" },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "text": "Hookが止まった: {{event.after.name}}（{{event.after.reason}}）", "hookId": "{{event.after.hookId}}" }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+`HOOK_SECRETS`の形が違うときは、毎分の処理の全体が止まり、このHookも動きません。`GET /api/hooks`の`tick.lastError`で分かります。
+
+自分で止めるときは、次のどちらかにします。
+
+- 1つだけ止めるには、`PATCH`で`enabled`を`false`にします。待っている実行は取り消します。送っている途中の1件は止まりません
+- 全部を止めるには、設定の`targets`を`{}`に、`watches`があれば`[]`にして[デプロイし直します](#更新)。毎分の処理は何もせずに終わります。戻すと、24時間より前のイベントを除いて続きから送ります
+
+### 自分の道具からイベントを送る
+
+`POST /api/events`に送ると、CIや自分の台本の出来事もイベントになります。`access.eventClients`に書いたサービストークンか、ログインした自分が送れます。
+
+```sh
+curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
+  -H "CF-Access-Client-Id: $EVENT_CLIENT_ID" -H "CF-Access-Client-Secret: $EVENT_CLIENT_SECRET" \
+  --data '{"type":"ci.run.failed","deduplicationKey":"run-1234","after":{"state":"failed"}}'
+```
+
+| キー | 意味 |
+| --- | --- |
+| `type` | 必須。イベントの名前。`github`、`schedule`、`watch`、`hook`では始められません |
+| `deduplicationKey` | 必須。同じトークンが同じ値をもう一度送っても、1つのイベントになります。失敗したら同じ値で送り直してください |
+| `occurredAt`、`actor`、`resource`、`after`、`payload` | 省けます。Hookの条件と差し込みで使えます |
+| `causedBy` | Hookに呼ばれた道具が、その結果を送るときに付けます。値は、受けた要求の`x-observation-execution`のheaderです |
+
+本文は256KBまでです。
+
+### 有効にする前に
+
+- **ループに気をつけてください。** Hookが呼んだ相手がissueを書き換えると、その変化がまた同じHookを動かすことがあります。相手が書き換えるものに当たらない`trigger`と`conditions`にします。上の例でコメントを書いても続かないのは、コメントが`labeled`ではないためです。ループになっても、1時間の上限に達したところで止まります。`/api/events`に`causedBy`を付けていれば、5段目でも止まります
+- **差し込む値は、ほかの人が書いた文章です。** 公開のリポジトリでは、誰でもissueの題と本文を書けます。相手がAIなら、指示として読まれないよう、`body`の中で自分の指示とは別のキーに入れます。例は`{"instruction": "要約する", "untrusted_title": "{{event.after.title}}"}`です。条件で、`event.payload.sender.login`を自分に絞ることもできます
+- **同じ要求が2回届くことがあります。** 相手が受け取った後、応答に10秒より長くかかったときや、こちらが結果を書けなかったときです。送り直しでも変わらない`idempotency-key`のheaderを付けるので、相手はこれで見分けられます。2回届くと困るなら、`policy.maxAttempts`を1にします
+- **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです
+- **`scripts/backfill-core.ts`を流すと、Hookが動くことがあります。** 24時間以内に届き、まだ共通の形の表に無かったイベントがあれば、有効なHookが送ります。困るときは、先にHookを止めてください。`scripts/backfill-items.ts`が足すissueでは動きません
+
 ## 設定
 
 `observation.config.json`を直したら、[デプロイし直してください](#更新)。知らないキーや形の違う値があると、エラーで止まります。
@@ -373,7 +615,7 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 | `database` | `name`と同じ | D1のデータベースの名前 |
 | `access.teamDomain`、`access.aud` | なし | Accessのチームとアプリ。`access`が無い間は、Workerに外から届く住所を付けません |
 | `access.apiClientIds` | なし | `/api/`を読めるサービストークンのClient ID |
-| `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | まだ作っている途中のHookのためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
+| `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
@@ -394,7 +636,7 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 
 ### Hookのためのキー
 
-Hookは、選んだイベントが届いたときにHTTPの要求を送る仕組みです。まだ作っている途中です（[#18](../../issues/18)）。次のキーは今から書けますが、使う処理はまだありません。書かなければ、何も変わりません。
+[Hook](#hook)が送ってよい相手と、Hookを変えられるトークンを決めます。どれも書かなければ、Hookは何も送りません。
 
 ```json
 "access": {
@@ -453,11 +695,14 @@ bunx void secret put HOOK_SECRETS
 | `links` | どのPRがどのissueを指すか |
 | `yonabe_requests` | Yonabeに頼んだことと、その結果 |
 | `foreign_installations` | Appを入れたほかのアカウントの名前と、インストールのID |
-| `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。いまはissueとPRです |
+| `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。issueとPR、`watches`のURL、`/api/events`に送った対象が入ります |
 | `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |
 | `resource_relations` | 観測した対象の間のつながり。共通の形の表です。いまは、どのPRがどのissueを指すかです |
+| `hooks`、`hook_versions` | Hookのいまの状態と、定義の全部の版 |
+| `executions` | Hookが送った要求、その結果、応答の先頭の2,000文字。1回の実行が1行です |
+| `jobs` | 毎分の処理がどこまで進んだか。手で消すと、`watches`の変化を見落とすことがあります |
 
-- privateのリポジトリの題、本文、コメントも入ります
+- privateのリポジトリの題、本文、コメントも入ります。Hookに差し込んだ値は、`executions`にも残ります
 - 自動では何も消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
 - `events`は増え続けます。D1の1つのデータベースに入るのは、無料プランで500MB、Workers Paidで10GBです
 
@@ -476,6 +721,9 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 | Zero Trust | 50人まで0ドル | 同じ |
 
 - 配送1件が、Workerの要求1件です。D1は索引への書き込みも数えるので、1件で数行を書きます
+- Hookを使わなくても、Workerは毎分起動します。月に約43,200回で、Workerの要求に数えます。`targets`が空なら、D1を読まずに終わります
+- 毎分の起動は、Cron Triggerを1つ使います。無料プランで作れるのは、アカウント全体で5つまでです
+- `targets`を書いたときの見積もりは、イベントが1日5,000件、有効なHookが3つ、実行が1日50件で、1日に読む行が約5万3千、書く行が約3,700です。手元のデータベースで測った行数からの計算で、Cloudflareの請求で確かめた値ではありません。Hookが呼んだ相手の料金は別です
 - 無料プランで1日の上限に届くと、D1は00:00 UTCまで問い合わせを断ります。その間に失敗した配送は、自動では送り直されません
 - 無料プランで足りるかは測っていません。特に、大きい配送がCPU時間の10ミリ秒に収まるかは分かりません
 - ドメインの料金とYonabeの費用は別です
@@ -485,8 +733,9 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - **何も設定しなければ、外からは届きません。** 設定に`access`が無い間は、Workerに外から届く住所を付けません。ログインの印が無い、期限切れ、別のアプリのもののどれかなら、Accessを通った要求でもWorkerが断ります
 - **webhookの道は、インターネットの誰からでも届きます。** 記録するのは、`X-Hub-Signature-256`が正しい要求だけです。webhookのsecretを知っている人は偽のイベントを書けるので、パスワードと同じに扱ってください
 - **Appにできるのは、** issue、PR、metadataを読むことだけです。秘密鍵があれば、Appを入れた全部のアカウントのそれらを読めます。サーバやリポジトリには置かないでください
+- **Hookが要求を送れるのは、`targets`に書いたホストだけです。** Hookを書ける人やトークンでも、ほかのホストへは送れません。`hookClientIds`のトークンを持つ人は、イベントの中身と`HOOK_SECRETS`の値を、`targets`の相手へ送れます
 - **誰がログインできるかは、** Accessの方針で決まります。このアプリでは決めません。通った人は、privateのリポジトリも含めて全部を見られます
-- `apiClientIds`に無いサービストークンで届くのは、`/__void/`にあるVoidの状態の確認だけです
+- `apiClientIds`、`hookClientIds`、`eventClients`のどれにも無いサービストークンで届くのは、`/__void/`にあるVoidの状態の確認だけです
 
 ## 更新
 
@@ -575,6 +824,15 @@ bun run dev    # http://127.0.0.1:5317
 WEBHOOK_SECRET=local-test-secret bun scripts/send-webhook.ts \
   http://127.0.0.1:5317/webhook/github issues test/fixtures/issues-opened.json
 ```
+
+毎分の処理は、手元では自分で呼びます。開発サーバーを立てたまま、別の端末で打ちます。
+
+```sh
+curl -X POST http://127.0.0.1:5317/__void/scheduled -H 'content-type: application/json' \
+  -H "x-void-dev-trigger: $(cat .void/dev-trigger-token)" --data '{"cron":"* * * * *"}'
+```
+
+[Hook](#hook)を手元で試すときは、宛先と秘密の値を`.env`に1行ずつ足します。手元では、`http://`の宛先も使えます。例は`HOOK_TARGETS='{"notify":{"origin":"http://127.0.0.1:5400"}}'`と`HOOK_SECRETS='{"notify":{"token":"test"}}'`です。
 
 見本は、アカウント`example`から届いた形です。`observation.config.json`がすでにあり、そこに`example`が無いと、202が返って記録されません。
 

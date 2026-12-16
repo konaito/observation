@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
+import { CANCEL, claimSql, EXPIRED, LOST } from "../../src/core/hooks/send"
 import { ACTIVE } from "../../src/core/hooks/types"
 import { migratedDatabase, migratedExecutor, migrationStatements, migrationTags, MIGRATIONS_DIR } from "../helpers/sqlite"
 
@@ -226,25 +227,6 @@ describe("Hook の表", () => {
   })
 })
 
-// docs/design/phase-2-hooks.md の付録Aの文。動かすコードの文は、それぞれの試験で見る
-const TAKE_ONE = (overHourlyLimit: string) => `UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
-WHERE id = (
-  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id
-  WHERE e.${ACTIVE} AND e.due_at <= ? AND e.expires_at > ?
-    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))
-    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?
-    AND NOT EXISTS (SELECT 1 FROM executions b
-      WHERE b.${ACTIVE} AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)
-    ${overHourlyLimit}
-  ORDER BY e.due_at, e.event_id LIMIT 1)
-RETURNING id, hook_id, hook_version, attempts, max_attempts, request`
-const LOST = `UPDATE executions SET status = 'failed', error_code = 'lost', finished_at = ?, updated_at = ?
-WHERE ${ACTIVE} AND due_at <= ? AND status = 'sending' AND lease_until < ? AND attempts >= max_attempts RETURNING id, hook_id`
-const EXPIRED = `UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
-WHERE ${ACTIVE} AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?)`
-const CANCEL = `UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', finished_at = ?4, updated_at = ?4
-WHERE ${ACTIVE} AND hook_id = ?5 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?5) = 0`
-
 const WAITING = 100_000
 
 function databaseWithWaiting(analyze: boolean): Database {
@@ -267,7 +249,7 @@ function databaseWithWaiting(analyze: boolean): Database {
 describe.each([
   ["ANALYZE なし", false],
   ["ANALYZE あり", true],
-])("waiting が10万行あるときの、付録Aの文の計画（%s）", (_, analyze) => {
+])("waiting が10万行あるときの、取る文と片づける文の計画（%s）", (_, analyze) => {
   const db = databaseWithWaiting(analyze)
   const planOf = (sql: string) => {
     const statement = db.prepare(`EXPLAIN QUERY PLAN ${sql}`)
@@ -276,8 +258,8 @@ describe.each([
   const onExecutions = (plan: string[]) => plan.filter((d) => /^(SCAN|SEARCH) (executions|e|b)\b/.test(d))
 
   test.each([
-    ["1件を取る", TAKE_ONE("")],
-    ["1件を取る（1時間の上限に達した Hook を除く）", TAKE_ONE("AND e.hook_id NOT IN (?)")],
+    ["1件を取る", claimSql(0)],
+    ["1件を取る（1時間の上限に達した Hook を除く）", claimSql(1)],
     ["取り消し", CANCEL],
     ["lost", LOST],
     ["expired", EXPIRED],
@@ -288,7 +270,7 @@ describe.each([
   })
 
   test.each([
-    ["1件を取る文は、同じ Hook の送信中の行を status で直接引く", TAKE_ONE(""), "b", "(hook_id=? AND status=?"],
+    ["1件を取る文は、同じ Hook の送信中の行を status で直接引く", claimSql(0), "b", "(hook_id=? AND status=?"],
     ["取り消しの文は、その Hook の動いている行だけを引く", CANCEL, "executions", "(hook_id=?"],
   ])("%s", (_, sql, table, columns) => {
     const steps = planOf(sql).filter((d) => d.startsWith(`SEARCH ${table} `))

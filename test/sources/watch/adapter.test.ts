@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { LIMITED_MIN_MS, runPollers } from "../../../src/core/poll"
+import { LIMITED_MIN_MS } from "../../../src/core/hooks/classify"
+import { runPollers } from "../../../src/core/poll"
 import type { Executor } from "../../../src/core/types"
 import { WATCH_MAX_BODY_BYTES, WATCH_MAX_PAYLOAD_BYTES, type WatchDeps, type WatchSpec, watchPoller, watchPollers } from "../../../src/sources/watch/adapter"
 import { migratedExecutor } from "../../helpers/sqlite"
