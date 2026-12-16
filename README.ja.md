@@ -809,6 +809,12 @@ bunx void deploy --platform cloudflare
 
 別のコンピューターから更新するときは、先に`observation.config.json`と`void.lock.json`をそこへ写してください。
 
+画面の索引を2つ足す版へ上げる前に、次のコマンドで行を数えてください。この版のマイグレーション（`20261216221149_curly_thunderbolt.sql`）は、いまある行の数だけD1に書きます。書く行は、実行の行と、実行が書いたEventの行の合計です。無料プランのD1が1日に書ける行は10万です。数が9万を超えるときは、Workersの有料プランに切り替えてから上げるか、前の版のままにしてください。9万は、10万からその日のwebhookとHookの書き込みの分を残した目安です。
+
+```sh
+bunx void db execute --remote "SELECT (SELECT count(*) FROM executions) + (SELECT count(*) FROM observation_events WHERE cause_execution_id IS NOT NULL) AS n"
+```
+
 ### 共通の形の表へ写す
 
 `resources`、`observation_events`、`resource_relations`の3つは、GitHub以外の観測対象にも使う共通の形の表です。新しい版のWorkerは、webhookを受けるたびに、既存の表とこの3つの表の両方に書きます。この3つの表が無い版から更新したときは、前から積んである行を`scripts/backfill-core.ts`で写します。

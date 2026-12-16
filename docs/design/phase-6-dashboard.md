@@ -204,7 +204,7 @@ Phase 6で作るもの。
 ### 5.2 操作の形
 
 - 操作は、開いている住所と同じ住所へ`<form method="post">`で送る。1つの画面に操作が2つ以上あるときは、`name="do"`のボタンの値で分ける。知らない値は400にする
-- Accessのログインが切れた後のPOSTは、ログインの後に同じ住所のGETになる見込みである（15.4）。送り先を画面の住所と同じにしておけば、404にならず、元の画面が開く
+- Accessのログインが切れた後のPOSTは、Workerに届かず、ログインの後に同じ住所のGETになった（付録BのB-8）。送り先を画面の住所と同じにしておけば、404にならず、元の画面が開く。押した操作は記録されない
 - 成功したら303で移る。読み直しても、同じ操作を2回送らない
 - GETでは、D1にも外にも何も書かない。AIの判定を含む試しは費用がかかるので、POSTだけにする
 - 「消す」は、`<details>`を開いてから押す形にする。JSの確認の窓が使えないためである。「1回送る」と「やり直す」は、宛先の名前をボタンの横に書く
@@ -279,12 +279,12 @@ Phase 6で作るもの。
 
 | header | 値 | 理由 |
 | --- | --- | --- |
-| `Content-Security-Policy` | `default-src 'none'; style-src 'nonce-<要求ごとの値>'; form-action 'self' <Accessのチームのドメイン>; base-uri 'none'; frame-ancestors 'none'` | scriptと外の画像を全部止める。HTMLの差し込みが起きても動かない |
+| `Content-Security-Policy` | `default-src 'none'; style-src 'nonce-<要求ごとの値>'; base-uri 'none'; frame-ancestors 'none'` | scriptと外の画像を全部止める。HTMLの差し込みが起きても動かない |
 | `X-Frame-Options` | `DENY` | `frame-ancestors`を読まない古いブラウザのため |
 | `Referrer-Policy` | `same-origin` | 外のURLを開いたときに、介入のidを相手に渡さない。`no-referrer`は使わない。フォームの`Origin`が`null`になり、`Sec-Fetch-Site`を送らない古いブラウザでは6.2の4で断られる（付録BのB-6） |
 | `Cache-Control` | `private, no-cache` | 共有のキャッシュに残さない。`no-store`と比べて、戻ったときの入力の残り方に差は無かった |
 
-- `form-action`にAccessのチームのドメイン（varsの`CF_ACCESS_TEAM_DOMAIN`）を入れる。`'self'`だけにすると、ログインが切れた後のPOSTがログインの画面へ移れず、押しても何も起きない画面になった（付録BのB-3）
+- `form-action`は付けない。ログインが切れた後のPOSTは、Accessのチームのドメインへ302し、設定によってはそこからログインの提供元のドメインへ302する。Chromeは302の先を1段ごとに`form-action`と比べるので、`form-action`に無いドメインへ移る段で止まり、押しても何も起きない画面になる（付録BのB-3とB-8）。提供元のドメインは導入ごとに違い、設定に無い。外すと失うのは、HTMLの差し込みが起きたときに外へ送るフォームを止める守りである。差し込みは7.5のエスケープで止め、scriptは`default-src 'none'`で止め、別のoriginからのPOSTは6.2で止める
 - いまの3画面には付けない。見た目と応答を変えないためである。3画面には書き込みの操作が無い
 - 枠の中で開けないことを、`frame-ancestors`のある画面と無い画面を並べて確かめた（付録BのB-3）
 
@@ -297,7 +297,7 @@ Phase 6で作るもの。
 ### 7.1 境界
 
 - 画面は、残した値を全部見せる（Phase 4の8.1）。Accessでログインした人が、自分の導入を見るためである
-- `src/sources/boundaries.ts`に`personBoundaries(env)`を足す。`sourceBoundaries(env)`の決まりの`exposed`を全部trueにし、`untrusted`は残す。画面は、APIの関数にこの境界を渡す
+- `src/sources/boundaries.ts`に`personBoundaries(env)`を足す。`sourceBoundaries(env)`の決まりの`exposed`を全部trueにし、`untrusted`は残す。決まりの無いpathも出し、印は付けない。`sourceBoundaries`でも決まりの無いpathに印は無いので、両方が出す値の印は同じになる。画面は、APIの関数にこの境界を渡す
 - 設定から外したSourceのEventとResourceも、保持期間の間はD1に残る。`personBoundaries`は、決まりの無いsourceのために`*`の行を持つ。全部を見せ、全部を未信頼にする。`src/core/boundary.ts`の`boundaryOf`が、当たるsourceが無いときに`*`を見る。`sourceBoundaries`は`*`を持たないので、HookとAPIの動きは変わらない
 - `testHook`と`checkDefinition`には、`sourceBoundaries`を渡す。試しの結果は、本当に送る要求と同じでなければならない
 - `/events/:id`と`/resources/:id`では、Hookにもトークンにも渡らない値に「外には出さない」と印を付ける。`withheldPaths(scope, sourceBoundaries(env))`（#77）の一覧に入る値である。出すには設定の`expose`に書く、と添える
@@ -513,7 +513,7 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 | `observation_events_cause_idx`（`observation_events(cause_execution_id)`、`WHERE cause_execution_id IS NOT NULL`） | `/executions/:id`の「書いたEvent」 | 同上 |
 
 - 実行を1つ作るたびに書く行が1つ、因果のあるEventを1つ書くたびに1つ増える。どちらの列も後から変わらないので、更新では増えない
-- 索引を作るマイグレーションは、いまある行の数だけ書く。`executions`が9万行を超える導入で流すと、無料プランの1日の書く行を1回で使い切る。READMEに、流す前に`SELECT count(*) FROM executions`で数えることと、超えるときは日を分けるか有料プランにすることを書く
+- 索引を作るマイグレーションは、いまある行の数だけ書く。書く行は、`executions`の行と、`cause_execution_id`のある`observation_events`の行の合計である。合計が9万行を超える導入で流すと、無料プランの1日の書く行を1回で使い切る。READMEの「更新」に、流す前に2つの数の合計を数えることと、超えるときは有料プランに切り替えてから上げるか、前の版のままにすることを書いた。2つの索引は1本のマイグレーションにあるので、日を分けて当てることはできない
 
 ### 11.3 問い合わせの書き方
 
@@ -635,6 +635,14 @@ Aが本物のAccessで確かめること。手元では確かめられない2つ
 | idが元の文字で届かない | `/resources/:id`を`/resources/one?id=<id>`に替える。`pathTo.resource`と3.1を直す。Eはその形で作る |
 | `Sec-Fetch-Site`が届かない | `Origin`の一致だけで動くかを見る。それも届かなければ、6.2を作り直すので、Bを始める前に止めて相談する |
 
+Aが確かめた結果（付録BのB-8）と、決めたこと。
+
+| 問い | 結果 | 決めたこと |
+| --- | --- | --- |
+| ログインが切れた後のPOST | ワンタイムPINだけのAccessで、提供元を選ぶ画面の設定と直接移る設定、アプリのcookieだけが切れたときとチームのログインも切れたときの4通りを見た。`form-action`に`'self'`とチームのドメインを入れた形では、4通りとも止まらずに移った。`'self'`だけでは止まった。外の提供元へ直接移る列は、本物では見ていない。許した住所から許していない住所へ2段で302する列をまねると、2段目で止まった | `form-action`を外す。外の提供元へ直接移る設定は、公開する道具では多い。そこで承認のボタンを押しても何も起きずに止まると、人は答えたつもりで、答えが残らない |
+| idの住所 | 12種のidで、GETとPOSTの24回とも、Workerが受けた生のURLも`c.req.param("id")`も元のままだった | `/resources/:id`のままにする |
+| `Sec-Fetch-Site`と`Origin` | 両方とも、ブラウザが送った値のままWorkerに届いた。別のoriginのページのフォームのPOSTも、Accessを通ってWorkerまで届いた | 6.2のまま。Accessだけでは、ほかのサイトのフォームを止められない |
+
 ### 13.3 マージの順
 
 1. #74と#53
@@ -753,9 +761,8 @@ Aが本物のAccessで確かめること。手元では確かめられない2つ
 
 ### 15.4 確かめていないこと
 
-- Aで確かめる（13.2）。ログインが切れた後のPOSTに、Accessが302を返すか。返す先が、チームのドメインを通らずに、ログインの提供元へ直接移る設定のとき、6.4の`form-action`で止まらないか。手元では、別のoriginへの302を自分で作って試した。止まるときは、`form-action`を外す。HTMLの差し込みは、エスケープと`default-src 'none'`で止まっている
-- Aで確かめる（13.2）。本番のAccessの裏で、`Sec-Fetch-Site`が変わらずにWorkerへ届くか。手元の開発サーバーで見た
-- Aで確かめる（13.2）。`%2F`、`%23`、`%25`の入ったpathが、本番のCloudflareとAccessの裏で変わらずに届くか。手元でしか見ていない。GitHubのResourceのidは必ず`/`を含む。届かないときは、`/resources/one?id=<id>`のように、idを問い合わせの値に移す。替えるかは、結果を見てAが決める。住所を作る関数を1つ（`nav.ts`の`pathTo.resource`）にまとめておけば、直すのは1か所で済む
+- 外のIdP（Googleなど）へ直接移るAccessの設定で、ログインが切れた後のPOSTがどう動くか。IdPを足すと導入先のほかのアプリのログインの画面も変わるので、ワンタイムPINだけで見た（付録BのB-8）。`form-action`を外したので、CSPでは止まらない
+- `Sec-Fetch-Site`と`Origin`が届くこと、idの住所が元のまま届くことは、導入先と同じゾーンの捨てのホスト名で見た（付録BのB-8）。ほかのゾーンの設定（URLの正規化を変えたゾーンなど）では見ていない
 - ChromeのほかのブラウザでのPOSTのheader、戻ったときの入力の残り方、読み直したときの値
 - iOSのSafariで、キーボードを出したときに、貼り付いたボタンがどこに出るか。390の幅のChromeだけで見た
 - 画面を作るCPU時間が、無料プランの1回10ミリ秒に収まるか。64KBの要求や大きい`payload`を出す画面でとくに分からない。Aの後に、導入先のWorkersの記録で見る
@@ -866,3 +873,4 @@ WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 AND status IN ('failed'
 | B-5 | 偽のAccessで、人とトークンの権限を通しで見られるか | 捨ての写しで、`.env`の`CF_ACCESS_TEAM_DOMAIN`を手元の小さいサーバーに向け、`DEV_NO_AUTH`を外して開発サーバーを立てた。自分の鍵で署名したJWTを`cf-access-jwt-assertion`に付けて`curl`で送った | JWTの無い要求は403だった。人は`GET /api/hooks`と捨ての画面が200だった。読むトークンは`GET /api/hooks`が200、`POST /api/hooks`が403だった。Hookのトークンは`POST /api/hooks`が400（中身の検査まで届いた）、`POST /api/interventions/:id/respond`と画面のGETが403だった |
 | B-6 | 6.2の決まりと、`/__void/`、`no-referrer` | 捨ての写しの`authorizePerson`に6.2の5つの決まりを入れ、`curl`とChromeで送った | `same-origin`と、`Sec-Fetch-Site`の無い自分の`Origin`は200。`same-site`、`cross-site`、`none`、ポートの違う`Origin`、`null`、どちらも無い、JSONは403だった。`/__void/`を外さないと`POST /__void/scheduled`が403になり、外すと200になった。`no-referrer`の画面のフォームは、`Origin: null`と`Sec-Fetch-Site: same-origin`を送った |
 | B-7 | `/`の入口を外すと、足す前の版と同じになるか | いまの`/`のナビと同じ形のHTMLを`hono/jsx`で作り、`replay-mask.ts`の`maskHtml`を通した後に、決めた全文の要素を外して比べた。`/`の画像に入口を足し、1280と390の幅で見た | 決めた形の1つを外すと、足す前と1バイトも違わなかった。文言が違う、属性が1つ多い、2つある、ほかの所も1か所変わった、の4つは、どれも違いとして残った。ナビは390の幅でも1段に収まった。本物の`/`の応答と`replay-compare.sh`では、まだ試していない |
+| B-8 | 本物のCloudflareとAccessの裏で、ログインが切れた後のPOST、idの住所、送り主のheader（13.2） | 導入先と同じゾーンの捨てのホスト名に小さいWorkerを置き、捨てのAccessのアプリ（ワンタイムPINだけ）の裏で、Chrome 159から操作した。Workerは、6.4のheaderを付けた画面と、同じ住所へPOSTするフォームと、受けた値を返すrouteだけを持つ。observationのWorkerは上げていない。ログインが切れた状態は、cookieを消して作った。終わった後に、Worker、DNSの行、Accessのアプリとポリシーを消し、一覧で残りが無いことを見た | idは12種を`encodeURIComponent`で書き、GETとPOSTで開いた。`github:example/app#12`、`a%b`、`a/b`、`a?b`、日本語、`a%2Fb`という文字、URL、`a//b`、`a/../b`、`\`、空白と`+&=`を含むものである。24回とも、Workerが受けた生のURLは送った住所と同じで、`c.req.param("id")`は元の文字と同じだった。ログインの往復の後に開く住所も、10種で元のままだった。同じ画面のフォームのPOSTは、`Sec-Fetch-Site: same-origin`と自分の`Origin`のまま届いた。別のoriginのページのフォームのPOSTも、Accessのcookieが付いたままAccessを通り、`cross-site`と相手の`Origin`のままWorkerに届いた。ログインが切れた後のPOSTには、Workerより前でAccessが302を返し、チームのドメインへ移った。アプリのcookieだけが切れたときは、302が3回続いて元の住所がGETで開き、チームのログインも切れたときはPINの画面が開いた。どちらも、ログインの提供元を選ぶ画面を出す設定と、提供元へ直接移る設定で同じだった。`form-action`が`'self'`だけのときは2つとも止まり、元の画面に残った。`'self'`とチームのドメインのときは止まらなかった。外の提供元へ直接移る列は、IdPを足すと導入先のほかのアプリのログインの画面も変わるので、本物では見ていない。許した住所から許していない住所へ2段で302する列をまねて作ると、Chromeは2段目で止めた。ログインから戻ったGETの`Sec-Fetch-Site`は`cross-site`だった。各場面は1回ずつ行った |
