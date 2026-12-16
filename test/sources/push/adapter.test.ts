@@ -269,13 +269,13 @@ describe("POST /api/events が書く行", () => {
 
 describe("checkPushEvent", () => {
   test("Worker が自分で書く type の頭は、大文字と小文字を問わず断る", () => {
-    expect(RESERVED_TYPE_HEADS).toEqual(["github", "schedule", "watch", "hook"])
-    for (const type of ["github.issue.opened", "github", "GitHub.issue.opened", "hook.stopped", "HOOK.stopped", "hook", "schedule.triggered", "watch.changed", "watch."])
+    expect(RESERVED_TYPE_HEADS).toEqual(["github", "schedule", "watch", "hook", "execution", "intervention"])
+    for (const type of ["github.issue.opened", "github", "GitHub.issue.opened", "hook.stopped", "HOOK.stopped", "hook", "schedule.triggered", "watch.changed", "watch.", "execution.succeeded", "Execution.failed", "execution", "intervention.resolved", "INTERVENTION.requested", "intervention"])
       expect({ type, paths: paths({ ...minimal, type }) }).toEqual({ type, paths: ["type"] })
   })
 
   test("予約の名前で始まるだけの別の頭は通す", () => {
-    for (const type of ["ci.run.failed", "githubx.issue.opened", "github-ci.run", "hooks.stopped", "manual.note", "watcher.changed", "ci.github.opened", "deploy"]) expect({ type, paths: paths({ ...minimal, type }) }).toEqual({ type, paths: [] })
+    for (const type of ["ci.run.failed", "githubx.issue.opened", "github-ci.run", "hooks.stopped", "executions.done", "ci.execution.succeeded", "interventions.resolved", "manual.note", "watcher.changed", "ci.github.opened", "deploy"]) expect({ type, paths: paths({ ...minimal, type }) }).toEqual({ type, paths: [] })
   })
 
   test("必ず要るのは type と deduplicationKey で、空の文字列と文字列でない値は断る", () => {

@@ -5,6 +5,24 @@ export type Op = "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "exist
 export type Condition = { path: string; op: Op; value?: Json; not?: boolean; ignoreCase?: boolean }
 export type ConditionGroup = Condition | { any: Condition[] }
 export type Trigger = { event: string | string[]; delayMinutes?: number } | { schedule: { cron: string; timezone: string } }
+
+/** 相手に頼んだ仕事の状態。要求を相手が受け付けたかは ExecutionStatus に持つ */
+export type RunState = "queued" | "running" | "needs_input" | "succeeded" | "failed" | "cancelled" | "unknown"
+/** 頼んだ仕事の状態の読み方。path と states のほかには、応答の JSON の中の場所を run.state の形で書く */
+export type Track = {
+  id: string
+  path: string
+  state: string | string[]
+  /** 鍵は RunState、値は相手の値を文字列にしたもの */
+  states: Partial<Record<Exclude<RunState, "unknown">, string[]>> & { succeeded: string[]; failed: string[] }
+  url?: string
+  artifactUrls?: string[]
+  question?: string
+  error?: string
+}
+/** executions.result の JSON */
+export type RunResult = { url: string | null; artifactUrls: string[]; error: string | null; checkError: string | null }
+
 export type HttpAction = {
   type: "http"
   target: string
@@ -13,8 +31,10 @@ export type HttpAction = {
   headers?: Record<string, string>
   body?: Json
   acceptStatus?: number[]
+  track?: Track
 }
-export type HookDefinition = { name: string; trigger: Trigger; conditions: ConditionGroup[]; action: HttpAction; policy?: { maxPerHour?: number; maxAttempts?: number } }
+export type Policy = { maxPerHour?: number; maxAttempts?: number; approval?: boolean; review?: boolean; cooldownMinutes?: number }
+export type HookDefinition = { name: string; trigger: Trigger; conditions: ConditionGroup[]; action: HttpAction; policy?: Policy }
 
 export type Hook = {
   id: string
@@ -31,7 +51,20 @@ export type Hook = {
 }
 
 export type ExecutionStatus = "waiting" | "pending" | "sending" | "sent" | "failed" | "skipped" | "cancelled" | "expired"
-export type ErrorCode = "limited" | "transient" | "rejected" | "template" | "config" | "lost" | "condition" | "depth_limit" | "hourly_limit" | "hook_stopped"
+export type ErrorCode =
+  | "limited"
+  | "transient"
+  | "rejected"
+  | "template"
+  | "config"
+  | "lost"
+  | "condition"
+  | "depth_limit"
+  | "hourly_limit"
+  | "hook_stopped"
+  | "rejected_by_person"
+  | "approval_required"
+  | "cooldown"
 export type PreparedRequest = {
   target: string
   method: string
@@ -51,7 +84,8 @@ export type SourceReader = {
   details(exec: Executor, externalIds: string[]): Promise<Map<string, { [key: string]: Json }>>
 }
 
-export type Targets = Record<string, { origin: string }>
+/** approval が true の宛先へは、人の承認なしに送らない */
+export type Targets = Record<string, { origin: string; approval?: boolean }>
 
 export type HookDeps = {
   targets: Targets
@@ -66,3 +100,5 @@ export type HookDeps = {
 // executions の2つの部分索引の WHERE と同じ式。SQLite は、問い合わせの WHERE から索引の WHERE を導けるときだけ部分索引を使う（https://sqlite.org/partialindex.html）。
 // 書く所ごとに式を変えると導けなくなるので、この定数をつなぐ
 export const ACTIVE = "status IN ('waiting', 'pending', 'sending')"
+// executions_check_idx の WHERE と同じ式
+export const CHECKABLE = "check_at IS NOT NULL AND status IN ('sent', 'failed', 'expired')"

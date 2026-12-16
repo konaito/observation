@@ -248,6 +248,7 @@ Phase 2の9.3の動きに、次を足す。
 | `PollError`の`auth`か`config` | `stopped_reason`、`stopped_at`、`stopped_fingerprint`、`last_error`。`failures`は増やさない。同じ`batch`で`source.stopped`のEventを書く（4.3） | 止める。`next_at`をnullにする |
 | ほかの例外 | `failures`に1を足し、`last_error` | Phase 2の9.3のとおり、間隔を2倍ずつ1日まで伸ばす |
 
+- `PollError`の`auth`と`config`は、直すと設定か認証の値が変わるものだけに使う。外部サービスの画面で直すもの（APIを有効にしていないなど）は、直しても指紋が変わらず、止めると戻らない。それは「ほかの例外」にして、間隔を伸ばしながら続ける
 - 止まったPollerは、`fingerprint`が`stopped_fingerprint`と違えば、次のtickで戻す。`stopped_*`を消し、`next_at`を今にする。認証の値を入れ直すか、設定を直して出し直せば、それだけで戻る。戻すAPIは作らない
 - `fingerprint`は、Sourceの設定と認証の値を並べた配列のJSONの、SHA-256の先頭16文字である。作る関数は`src/sources/credentials.ts`の`fingerprint`で、`registry.ts`がPollerに付ける。指紋から元の値は戻せない。`fingerprint`の無いPollerは、止まると自分では戻らない
 - `last_error`は200文字で切る。Adapterは、応答の本文とトークンを`last_error`に入れない。`GET /api/sources`が返すためである
@@ -385,6 +386,8 @@ freeeの更新トークンは1回しか使えない。使うたびに新しい�
 | Gmail、Calendar、議事録 | アクセスの取り消し、パスワードの変更、6か月の未使用 | トークンのエンドポイントの`invalid_grant` | `source.stopped`（`auth`）、`GET /api/sources`の`stopped` |
 | freee | 更新トークンの保存の失敗、アプリの削除 | 401の`invalid_grant` | 同じ |
 | Slack | Signing Secretの作り直し | 届いた要求の署名が合わない | Workerは401を返す。最後に受けた時刻が古くなる |
+| Gmail、Calendar、議事録 | 認可のときに許したスコープが足りない | 403の`insufficientPermissions` | `source.stopped`（`auth`） |
+| Gmail、Calendar、議事録 | Googleの側でAPIを有効にしていない | 403のほかの理由 | 止めない。間隔を伸ばして続け、理由が`last_error`に残る（4.2） |
 | どれも | 設定のラベルやカレンダーが無い | 404など、Adapterが`config`と決めたもの | `source.stopped`（`config`） |
 
 ## 6. Eventのtypeと重複の鍵の決まり
@@ -415,11 +418,11 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 1回のpollの手順。
 
 1. アクセストークンを取る
-2. `labels`のそれぞれと`SENT`について、`history.list`を`startHistoryId`、`labelId`、`historyTypes=messageAdded`、`maxResults=100`で1ページずつ呼ぶ
-3. `SENT`で見つけたメッセージは、スレッドのidで`ctx.previous`を引き、観測済みのスレッドの分だけを残す。自分が送ったメールの全部は読まない
-4. 見つけたメッセージのidを`position`の`pending`に足す。`pending`は500件までにし、超えそうなら`history`を読み進めない
-5. `pending`の先頭から10件を、`messages.get`の`format=metadata`で読む。headerは`From`、`To`、`Cc`、`Subject`、`Date`、`Message-ID`、`In-Reply-To`、`List-Id`だけを求める。404なら捨てる
-6. `pending`か次のページが残れば`more`をtrueにする。どの流れも最後まで読めたら、応答の`historyId`を次の位置にする
+2. `labels`のそれぞれについて、`history.list`を`startHistoryId`、`labelId`、`historyTypes=messageAdded`、`maxResults=100`で1ページずつ呼ぶ。`labels`を最後のページまで読んでから、`SENT`を同じように読む。返信の元のメールを、返信より先に見つけるためである
+3. 見つけたメッセージのidを、`SENT`だけで見つけたかの印を付けて`position`の`pending`に足す。`pending`は500件までにし、超えそうなら`history`を読み進めない
+4. `pending`の先頭から順に見る。`SENT`だけで見つけたものは、スレッドのidで`ctx.previous`を引く。観測済みのスレッドでも、同じpollで残すスレッドでもなければ、`messages.get`を呼ばずに捨てる。自分が送ったメールの全部は読まない
+5. 残ったものを10件まで、`messages.get`の`format=metadata`で読む。headerは`From`、`To`、`Cc`、`Subject`、`Date`、`Message-ID`、`In-Reply-To`、`List-Id`だけを求める。404と下書きは捨てる
+6. `pending`か次のページが残れば`more`をtrueにする。どの流れも最後まで読めたら、その間に受けた`historyId`のうち最小の値を次の位置にする。後の応答の値を使うと、先に読んだラベルへその間に届いたメールが落ちる
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
@@ -431,9 +434,13 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 | `resource.data`の`lastMessageId`、`labelIds` | 残す | 出す | いいえ |
 | 本文、snippet、添付 | 残さない | | |
 
-- 取りこぼし: `history.list`が404を返したら、残りの`history.list`と`messages.get`を呼ばない。`labels`のそれぞれを`messages.list`の`q=newer_than:<最後に成功してからの日数+1>d`で100件まで読み、`pending`に足して`more`をtrueにする。新しい位置は`getProfile`で取る。このpollの外への要求は、トークン1、`history.list`4まで、`messages.list`3まで、`getProfile`1で、9までになる。`gmail.sync.reset`のEventの`after`に、古い位置、新しい位置、足した件数、100件で切ったかを書く。重複の鍵がメッセージのidなので、重なった分は二重にならない
+- 取りこぼし: `history.list`が404か400を返したら、残りの`history.list`と`messages.get`を呼ばない。新しい位置を`getProfile`で取ってから、`labels`のそれぞれと`SENT`を、`messages.list`の`q=newer_than:<最後に成功してからの日数+1>d`で100件まで読み、`pending`に足す。足したものがあれば`more`をtrueにする。位置を先に取るのは、検索との間に届いたメールを落とさないためである
+- 取り直しのpollの外への要求は、トークン1、`history.list`4まで、`getProfile`1、`messages.list`4までで、10までになる
+- 取り直しで足したメールは、最後に成功した時刻の1時間前か、観測を始めた時刻の、新しいほうより後に届いたものだけをEventにする。重複の鍵がメッセージのidなので、重なった分は二重にならない。足した分を読み終えるまで、`history.list`には戻らない
+- `gmail.sync.reset`のEventの`after`に、古い位置、新しい位置、足した件数、100件で切ったかを書く
+- `labels`のラベルが検索でも使えなければ`config`で止める。`history.list`の400だけでは、ラベルと位置のどちらが使えないかが分からない
 - 遅れ: 届いてから最大で間隔とtickの分（約6分）
-- 429: 429と、403の`rateLimitExceeded`、`userRateLimitExceeded`は`limited`にする。`Retry-After`が無ければ5分後にする
+- 429: 429と、403の`rateLimitExceeded`、`userRateLimitExceeded`と、1日の上限（`dailyLimitExceeded`、`quotaExceeded`）は`limited`にする。`Retry-After`が無ければ、前の3つは5分後、1日の上限は1時間後にする
 - 1日の回数: 5分おきの288回に、トークン1回と`history.list`2回（`INBOX`と`SENT`）。1日100通なら`messages.get`が100回。合わせて約960回で、unitsは約3,200である。上限は1分6,000 unitsなので、1回のpollの最大（約216 units）でも届かない
 
 ### 7.2 Google Calendar
@@ -445,18 +452,34 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 | 種類ごとのキー | `minutesSource`（省ける）。議事録の実体のid。10章の関連に使う |
 | Resource | type `event`。external_idは`<カレンダーのid>/<予定のid>`。titleは`summary`、urlは`htmlLink`、stateは`status`（`confirmed`、`tentative`、`cancelled`）。createdAtは`created`、updatedAtは`updated` |
 | Event | `gcal.event.created`、`gcal.event.updated`、`gcal.event.cancelled`、`gcal.event.started`、`gcal.event.ended`、`gcal.sync.reset` |
-| 重複の鍵 | created、updated、cancelledは`<カレンダーのid>/<予定のid>:<updated>`。startedは`<カレンダーのid>/<回のid>:started:<開始のミリ秒>`、endedは同じ形で`ended`。resetは`<カレンダーのid>:reset:<時刻>` |
-| before、after | `ctx.previous`に前の行があれば、`summary`、`start`、`end`、`status`、`attendeeCount`のうち変わったものを、beforeとafterに入れる。前の行が無ければbeforeはnull |
-| 初めて | 全体を取り、Eventを作らない |
+| 重複の鍵 | created、updated、cancelledは`<カレンダーのid>/<予定のid>:<updated>`。`<updated>`は、UTCのISO 8601のミリ秒まで（`2026-12-17T01:02:03.456Z`）にそろえる。`updated`が無い予定では`<カレンダーのid>/<予定のid>:after:<前の行のupdatedAt>`にし、前の行も無ければ最後を`none`にする。startedは`<カレンダーのid>/<回のid>:started:<開始のミリ秒>`、endedは同じ形で`ended`。resetは`<カレンダーのid>:reset:<前に読み終えた同期の時刻のミリ秒>`。今の時刻にすると、tickが重なったときに2つできるためである |
+| before、after | `ctx.previous`に前の行があれば、`summary`、`start`、`end`、`status`、`attendeeCount`のうち変わったものを、beforeとafterに入れる。前の行が無ければ、beforeはnull、afterは5つの全部。同じ時刻を別の時刻の帯で書いただけなら、変わったものに数えない |
+| 初めて | 全体を取り、観測を始める前からある予定と変更からEventを作らない。取り終えるまでに何回ものtickがかかるので、その間に変わった予定は、観測を始めた後の変更としてEventにする |
 
-createdとupdatedの分け方。前の行が無く、`created`がこのSourceを始めた時刻（`position.since`）より後ならcreated、それ以外はupdatedにする。前の行の有無だけで分けると、始める前からある予定の初めての変更がcreatedになるためである。
+createdとupdatedの分け方。次の全部に当たればcreated、それ以外はupdatedにする。
+
+- 前の行が無い
+- `created`が、このカレンダーの観測を始めた時刻（`position`の`since`）より後である。前の行の有無だけで分けると、始める前からある予定の初めての変更がcreatedになるためである
+- `created`が、保持期間の始まりより後である。それより古い予定は、行が保持期間で消えただけかもしれない
+- `recurringEventId`が無い。繰り返しの予定の1回だけを変えたときは、その回が初めて届くためである
+
+`since`と、前に読み終えた時刻は、カレンダーごとに持つ。後から設定に足したカレンダーでも、前からある予定からEventを作らないためである。
+
+取り消した予定は、`id`しか入っていないことがある。
+
+- 足りない題、時刻、人数は、前の行から引き継ぐ
+- `updatedAt`が無ければ、変化を見つけたpollの時刻にする
+- 前の行が取り消し済みなら、Eventを作らない
 
 1回のpollの手順。
 
 1. アクセストークンを取る
-2. カレンダーを順に、`events.list`を`syncToken`（全体を取っている間は`pageToken`）、`showDeleted=true`、`singleEvents=false`、`maxResults=100`で1ページ呼ぶ。変わった予定が合わせて100件に届いたら、残りのカレンダーは次のpollに回す。次のページか残りのカレンダーがあれば`more`をtrueにする
+2. カレンダーを順に、`events.list`を`syncToken`（全体を取っている間は`pageToken`）、`showDeleted=true`、`singleEvents=false`、`maxResults=100`で1ページ呼ぶ。変わった予定が合わせて100件に届いたら、残りのカレンダーは次のpollに回す。合わせて100件を超えるページは捨て、次のpollの先頭で読み直す。`maxResults`を残りの数に減らさないのは、同期のガイドが、最初の取得と差分で同じ引数を使うよう求めているためである。読み始めて35秒を過ぎたときも、残りを次のpollに回す。次のページか残りのカレンダーがあれば`more`をtrueにする
 3. 変わった予定のidで`ctx.previous`を1回引く。2の決まりで100件を超えない
 4. カレンダーごとに、`events.list`を`singleEvents=true`、`timeMin=<前に見た時刻>`、`timeMax=<今>`、`maxResults=100`で1ページ呼ぶ。開始か終わりがこの間に入る回から、startedとendedを作る。終日の予定と、自分が断った予定は除く。前に見た時刻は、24時間より前なら24時間前にする。Phase 2の5.5で24時間を過ぎたEventは送らないので、それより古い分は作らない
+   - この手順は、そのpollで差分を最後のページまで読み終えたカレンダーだけで行う。回のResourceを差分より先に書くと、次の差分で、変わる前の値が失われるためである。同じ理由で、要求は2より先に送り、差分が残ったときは結果を捨てる
+   - 次のページがあれば、同じ`timeMin`と`timeMax`で次のtickに続け、最後のページまで「前に見た時刻」を進めない
+   - `timeMin`と`timeMax`は、その時刻ちょうどを含まず、ミリ秒を無視する。`timeMin`を1秒前にして呼び、開始と終わりが間に入るかはAdapterが見る
 5. 3と4で見た予定のResourceを書く
 
 startedとendedは、その回のResourceに付ける。`singleEvents=true`が返す1回ごとのidを、回のidと呼ぶ。
@@ -470,7 +493,16 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 
 - 初めてのときと、410（`fullSyncRequired`）のときに、`syncToken`無しで全体を取る。1回のpollで1ページずつ進め、最後のページの`nextSyncToken`を覚える
 - Resourceは、終わりが30日前より後の予定と、繰り返しの元の予定だけを書く。何年分もの古い予定で、書く行を増やさないためである
-- 410のときだけ、`updated`が前に成功した時刻より後の予定のEventを作る。全体を取り直す間に起きた変化を落とさないためである。重複の鍵が`updated`を含むので、取り直す前に積んだ分とは重ならない。`gcal.sync.reset`のEventも書く
+- 410のときは、`updated`が前に読み終えた時刻の1時間前より後で、前の行より新しい予定のEventを作る。全体を取り直す間に起きた変化を落とさないためである。重複の鍵が`updated`を含むので、取り直す前に積んだ分とは重ならない。`gcal.sync.reset`のEventも書く。前の行と同じ版のResourceは書き直さない
+- 410を受けたpollでは取り直しを始めず、`more`で次のtickに回す。外への要求の数を超えないためである
+- 続きのページが400か410で断られたら、1ページ目から読み直す。断られ続けたときに毎分読み直さないよう、次の間隔まで待つ
+
+繰り返しの予定で、1つの変更からEventが増えないようにする決まり。
+
+- 同期は`singleEvents=false`で読むので、元の予定の変更は1件で届く
+- 1回だけを変えたか取り消した予定が届き、前の行が無く、`updated`が前に読み終えた時刻の1時間前より前なら、Eventを作らない。`updated`が無ければ、その回が30日より前のときに作らない。元の予定の変更と一緒に、前からある分が届いたときのためである
+- 元の予定の取り消しと、その回の取り消しが同じページで届いたら、Eventは元の予定の1つだけにする
+- 空き時間だけを読める権限（応答の`accessRole`が`freeBusyReader`）では、`singleEvents`がtrueのように動き、期限の無い繰り返しが全部の回に広がって届く（[繰り返しの予定のガイド](https://developers.google.com/workspace/calendar/api/guides/recurringevents)）。この権限のカレンダーは、ふつうの失敗にする
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
@@ -484,10 +516,13 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 | `event.payload.attachments`（`fileId`、`title`、`mimeType`） | 残す | 出さない | `title`だけはい |
 | `description` | 残さない | | |
 
+- `fields`で上の項目だけを頼む。`description`はWorkerにも届かない
+- `resource.data`には、`event.payload`の既定で出す項目だけを残す
 - 予定の題、場所、参加者は、招待を送った人が書けるので未信頼にする。会議のリンクは、知っている人が入れるので既定では出さない
 - 取りこぼし: 410のときは上のとおり埋める。startedとendedは、Pollerが24時間を超えて止まると、その分を作らない
 - 遅れ: 最大で約6分。startedとendedも同じだけ遅れる
 - 429: 403と429の`usageLimits`（`rateLimitExceeded`）は5分後の`limited`、403の`quotaExceeded`は1時間後の`limited`にする
+- 止める失敗: 404は`config`、スコープの不足の403は`auth`にする。401と、APIを有効にしていない403は、ふつうの失敗にして間隔を伸ばす。止めると、Googleの側で直しても指紋が変わらず、戻らないためである。失効は、次のアクセストークンの取得の`invalid_grant`で分かる
 - 1日の回数: カレンダー2つなら、288回に、トークン1回と`events.list`4回。約1,440回である。上限は1ユーザー1分600回である
 
 ### 7.3 議事録
@@ -500,18 +535,20 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 | Event | `meeting.transcript.ready` |
 | 重複の鍵 | `<メッセージのid>` |
 | before、after | beforeはnull。afterは`{"title"}` |
-| 初めて | 2日分を検索し、見たidを覚えるだけで、Eventを作らない |
+| 初めて | 2日分を検索し、見たidを覚えるだけで、Eventを作らない。観測を始めた時刻より前に届いたメールからは、後で見つけてもEventを作らない |
 
 `senders`を必ず書かせるのは、どのサービスの公式文書も送り主のアドレスを書いていないためである（2章）。導入する人は、届いた1通のheaderから写す。READMEにその手順を書く。
 
 1回のpollの手順。
 
 1. アクセストークンを取る
-2. `messages.list`を`q=from:(<senders>をORでつないだもの) newer_than:<n>d`と`maxResults=50`で呼ぶ。`n`はふだん2で、最後に成功してから2日を超えていれば、その日数（30まで）にする
-3. `position`の`seen`に無いidを、`messages.get`の`format=full`で5件まで読む。残りは`more`で次のtickに回す
-4. 本文は`text/plain`の部分を使い、無ければ`text/html`からタグを除く。base64urlを戻し、UTF-8で64KBまでにする。超えたら切って`truncated`をtrueにする
-5. 本文の最初の`https://docs.google.com/document/d/<id>`を文書のidにする
-6. `seen`には、`internalDate`が`n`日より新しいidだけを残す。500件までにする
+2. `messages.list`を`q=from:(<senders>をORでつないだもの) newer_than:<n>d`と`maxResults=50`で呼ぶ。`n`はふだん2で、最後に成功してから1日を超えていれば、日数を切り上げて1を足した値（30まで）にする。続きのページがあれば`more`で読む
+3. `position`の`seen`に無いidを、`messages.get`の`format=metadata`で`From`と`Subject`だけ読む。検索の`from:`は表示名にも当たるので、`From`のアドレスが`senders`のどれかと同じで、件名が`subjectIncludes`に合うものだけを残す
+4. 残ったものだけを`format=full`で読む。`messages.get`は合わせて5件までにし、残りは`more`で次のtickに回す。1通に2回使うので、1回のpollで2通までになる
+5. 本文は`text/plain`の部分を使い、無ければ`text/html`からタグを除く。base64urlを戻し、UTF-8で64KBまでにする。超えたら切って`truncated`をtrueにする。応答が2MBを超えるか読めないメールは、`text`を空、`truncated`をtrueにして残す。1通のために後の議事録を止めないためである
+6. 本文かリンク先にある最初の`https://docs.google.com/document/d/<id>`を文書のidにする。`documentUrl`は本文から写さず、idから作る。既定でHookに出す値に、送り手の書いた文字を入れないためである
+7. 本文のURLが観測しているissueかPRを指せば、関連（10.2）を50件まで書く
+8. `seen`には、届いてから`n+1`日までのidだけを、新しいほうから500件まで残す
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
@@ -852,7 +889,7 @@ Pollerごとの量。
 
 | Poller | D1（`cost.queries`） | 結果と理由の書き込みを足した数 | 外への要求（`cost.requests`） |
 | --- | --- | --- | --- |
-| Gmail | 1（`ctx.previous`） | 3 | 15（トークン1、`history.list`4まで、`messages.get`10まで） |
+| Gmail | 1（`ctx.previous`） | 3 | 15（トークン1、`history.list`4まで、`messages.get`10まで。取り直しのpollは10まで） |
 | Calendar | 1（`ctx.previous`） | 3 | 11（トークン1、カレンダー5つまでの2回ずつ） |
 | 議事録 | 0 | 2 | 7（トークン1、`messages.list`1、`messages.get`5まで） |
 | freee | 4（認証の値の読む、書く、読み直す、`ctx.previous`） | 6 | 12（トークン1、取引の一覧5まで、詳細5まで、明細1） |
@@ -1040,11 +1077,14 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 ## 17. 確かめていないこと
 
 - 個人のgmail.comでPersonalのクライアントを作れるか。文書は「作った1つのアカウント」としか書いていない
-- Googleのトークンのエンドポイントが、失効のときに返すHTTPのstatusとJSONの形
+- Googleのトークンのエンドポイントが、失効のときに返すHTTPのstatus。JSONの`error`はRFC 6749の5.2で決まっているので、statusでは分けずに`error`で見る
+- Gmailの`messages.get`のheaderの値が、RFC 2047の符号を戻した文字で返るか。`data`の文字コードが元のままか、UTF-8に直した値か
 - Gmailの検索の`newer_than:`と`from:(a OR b)`を、APIの`q`で使ったときの動き。Gmailの検索窓と同じ書式とだけ書かれている
 - Gmailの`history.list`を`labelId`で絞ったとき、ラベルが後から付いたメッセージが`messageAdded`に出るか
 - Calendarの`events.list`の応答に、Meetのメモが`attachments[]`のどの`title`と`mimeType`で入るか。本物の予定を読む必要がある
-- Calendarの`syncToken`で、`singleEvents=false`のまま繰り返しの予定の1回だけを変えたときに、どの形で届くか。その予定のidが、`singleEvents=true`で返る回のidと同じか
+- Calendarの`syncToken`で、`singleEvents=false`のまま繰り返しの予定の1回だけを変えたときに、どの形で届くか。その予定のidが、`singleEvents=true`で返る回のidと同じか。違えば、同じ回のResourceが2つになる
+- Calendarで繰り返しの元の予定を変えるか消したときに、前からある例外の回が一緒に届くか。届く形と数
+- Calendarのスコープの不足の403の`reason`。Calendarのエラーのページに無いので、Googleのほかの文書にある名前で書いた
 - Slackの送り直しで`event_id`が同じか。1時間30,000件を超えた間のeventが捨てられるか
 - Slackの`message_changed`で、人が本文を直したときに必ず`message.edited`が付くか。リンクの展開だけのときに付かないか
 - Slackのmanifestに受け口のURLを書いたとき、`url_verification`がいつ走るか。Delayed Eventsをmanifestで有効にできるか

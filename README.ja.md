@@ -586,7 +586,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 | キー | 意味 |
 | --- | --- |
-| `type` | 必須。イベントの名前。`github`、`schedule`、`watch`、`hook`では始められません |
+| `type` | 必須。イベントの名前。`github`、`schedule`、`watch`、`hook`、`execution`、`intervention`では始められません |
 | `deduplicationKey` | 必須。同じトークンが同じ値をもう一度送っても、1つのイベントになります。失敗したら同じ値で送り直してください |
 | `occurredAt`、`actor`、`resource`、`after`、`payload` | 省けます。Hookの条件と差し込みで使えます |
 | `causedBy` | Hookに呼ばれた道具が、その結果を送るときに付けます。値は、受けた要求の`x-observation-execution`のheaderです |
@@ -619,6 +619,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 | `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
+| `yonabe.hook` | なし | `yonabe`ラベルを受け持たせるHookのid。まだ作っている途中で、今は書くとエラーで止まります |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
@@ -655,8 +656,8 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | キー | 意味 |
 | --- | --- |
 | `access.hookClientIds` | Hookを読み書きできるサービストークンのClient ID |
-| `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`は使えません |
-| `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります |
+| `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`、`execution`、`intervention`は使えません |
+| `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります。送る前に人の承認を待つ`approval`は、まだ作っている途中で、今は書くとエラーで止まります |
 | `watches` | 定期に読むURL。中身が変わると、イベントになります |
 
 - `hookClientIds`と`eventClients`を書かなければ、Hookを変えられるのも、イベントを送れるのも、ブラウザでログインした自分だけです

@@ -27,6 +27,12 @@ test("vars と secret から、宛先と秘密の値を読む", () => {
   expect(d.readers).toBe(readers)
   expect(Math.abs(d.now() - Date.now())).toBeLessThan(1000)
 })
+test("宛先の approval を読み、true か false でなければ止める。黙って無くすと、承認の要る宛先へ承認なしで送る", () => {
+  const read = (approval: unknown) => deps({ HOOK_TARGETS: JSON.stringify({ notify: { origin: "https://notify.example.com", approval } }) }).targets.notify
+  for (const approval of [true, false]) expect(read(approval)).toEqual({ origin: "https://notify.example.com", approval })
+  expect(Object.keys(read(undefined))).toEqual(["origin"])
+  for (const approval of ["true", 1, null, {}]) expect(() => read(approval)).toThrow("HOOK_TARGETS の notify の approval")
+})
 test("継承した名前は、宛先にも秘密の値にもならない", () => {
   const d = deps({ HOOK_TARGETS: TARGETS, HOOK_SECRETS: '{"notify":{"token":"x"}}' })
   for (const name of ["constructor", "toString", "__proto__"]) expect([d.targets[name], d.secrets[name], d.secrets.notify[name]]).toEqual([undefined, undefined, undefined] as never)

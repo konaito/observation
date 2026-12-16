@@ -35,7 +35,10 @@ function readTargets(text: string | undefined, allowHttp: boolean): Targets {
       const origin = isObject(target) && typeof target.origin === "string" ? target.origin : ""
       const url = URL.parse(origin)
       if (url?.origin !== origin || !(url.protocol === "https:" || (allowHttp && url.protocol === "http:"))) throw new Error(`HOOK_TARGETS の ${name} の origin は https:// とホスト名だけにする`)
-      return [name, { origin }]
+      const approval = isObject(target) ? target.approval : undefined
+      if (approval === undefined) return [name, { origin }]
+      if (typeof approval !== "boolean") throw new Error(`HOOK_TARGETS の ${name} の approval は true か false にする`)
+      return [name, { origin, approval }]
     }),
   )
 }

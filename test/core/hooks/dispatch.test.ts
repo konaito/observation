@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { dispatch, EVENTS_PER_TICK, PAYLOADS_PER_READ, prepareWaiting, WAITING_PER_TICK, WRITE_BYTES_PER_TICK } from "../../../src/core/hooks/dispatch"
-import type { HookDefinition, HookDeps, SourceReader } from "../../../src/core/hooks/types"
+import { CHECKABLE, type HookDefinition, type HookDeps, type SourceReader } from "../../../src/core/hooks/types"
 import type { Executor, Json, Statement } from "../../../src/core/types"
 import { showAll } from "../../helpers/boundaries"
 import { migratedDatabase, migratedExecutor, sqliteExecutor } from "../../helpers/sqlite"
@@ -111,9 +111,30 @@ describe("dispatch", () => {
       updated_at: NOW,
       started_at: null,
       finished_at: null,
+      approval: null,
+      check_at: null,
+      run_id: null,
+      run_state: null,
+      run_finished_at: null,
+      result: null,
     })
     expect(rows[1].max_attempts).toBe(3)
     expect(positionOf(db)).toBe("2")
+  })
+
+  test("track のある Hook の実行だけに、作る時から check_at を入れる。送り終わるまでは読む行に入らない", async () => {
+    const { db, exec } = migratedExecutor()
+    const track = { id: "run.id", path: "/runs/{{run.id}}", state: "run.state", states: { succeeded: ["done"], failed: ["failed"] } }
+    addHook(db, { id: "h_1", definition: definitionOf({}, { track }) })
+    addHook(db, { id: "h_2", definition: definitionOf({ trigger: { event: "test.thing.updated", delayMinutes: 5 } }, { track }) })
+    addHook(db, { id: "h_3" })
+    addEvent(db)
+    await dispatch(exec, depsOf())
+    expect(executionsOf(db).map((e) => [e.hook_id, e.status, e.check_at])).toEqual([["h_1", "pending", NOW], ["h_2", "waiting", NOW], ["h_3", "pending", null]])
+    const due = () => db.query(`SELECT hook_id FROM executions WHERE ${CHECKABLE} ORDER BY hook_id`).all()
+    expect(due()).toEqual([])
+    db.exec("UPDATE executions SET status = 'sent'")
+    expect(due()).toEqual([{ hook_id: "h_1" }, { hook_id: "h_2" }])
   })
 
   test("Event が1件も無いとき、有効な Hook が無いときは何も書かない", async () => {

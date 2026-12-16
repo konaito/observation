@@ -1,6 +1,6 @@
 import type { Executor, Statement } from "../types"
 import { needs } from "./conditions"
-import { DEFAULT_MAX_ATTEMPTS, DEPTH_MAX, EVENT_COLUMNS, EXPIRES_AFTER_MS, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
+import { DEFAULT_MAX_ATTEMPTS, DEPTH_MAX, EVENT_COLUMNS, EXPIRES_AFTER_MS, firstCheckAt, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
 import { nextRun } from "./schedule"
 import { prepareWithin } from "./template"
 import { ACTIVE, type ErrorCode, type ExecutionStatus, type Hook, type HookDefinition, type HookDeps } from "./types"
@@ -230,9 +230,9 @@ export async function runHook(exec: Executor, deps: HookDeps, id: string, eventI
   const [, inserted] = await exec.batch([
     {
       sql:
-        "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at) " +
-        "SELECT ?, id, version, ?, ?, 'pending', 0, ?, max(?, coalesce(paused_until, 0)), ?, ?, ?, ? FROM hooks WHERE id = ? AND version = ? AND enabled = 1",
-      params: [executionId, event.id, depth, definition.policy?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, now, now + EXPIRES_AFTER_MS, JSON.stringify(prepared.request), now, now, id, hook.version],
+        "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at, check_at) " +
+        "SELECT ?, id, version, ?, ?, 'pending', 0, ?, max(?, coalesce(paused_until, 0)), ?, ?, ?, ?, ? FROM hooks WHERE id = ? AND version = ? AND enabled = 1",
+      params: [executionId, event.id, depth, definition.policy?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, now, now + EXPIRES_AFTER_MS, JSON.stringify(prepared.request), now, now, firstCheckAt(definition, now), id, hook.version],
     },
     { sql: SELECT_EXECUTION, params: [executionId] },
   ])
@@ -248,9 +248,12 @@ export async function retryExecution(exec: Executor, id: string, now: number): P
     {
       sql:
         "UPDATE executions SET status = 'pending', attempts = 0, due_at = max(?, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)), expires_at = ?, lease_until = NULL, " +
-        "response_status = NULL, response_excerpt = NULL, error_code = NULL, error = NULL, started_at = NULL, finished_at = NULL, updated_at = ? " +
+        "response_status = NULL, response_excerpt = NULL, error_code = NULL, error = NULL, started_at = NULL, finished_at = NULL, " +
+        "run_id = NULL, run_state = NULL, run_finished_at = NULL, result = NULL, " +
+        "check_at = (SELECT CASE WHEN json_extract(v.definition, '$.action.track') IS NULL THEN NULL ELSE ? END FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version), " +
+        "updated_at = ? " +
         `WHERE id = ? AND status IN (${RETRYABLE.map((s) => `'${s}'`).join(", ")}) AND request IS NOT NULL AND (SELECT enabled FROM hooks WHERE id = executions.hook_id) = 1`,
-      params: [now, now + EXPIRES_AFTER_MS, now, id],
+      params: [now, now + EXPIRES_AFTER_MS, now, now, id],
     },
     { sql: SELECT_EXECUTION, params: [id] },
     { sql: "SELECT enabled FROM hooks WHERE id = (SELECT hook_id FROM executions WHERE id = ?)", params: [id] },

@@ -678,7 +678,7 @@ READMEに書く注意。
 | --- | --- | --- |
 | `db/migrations/` | Phase 4の骨組み（#47）の1本は、もうmainにある | その後に、Phase 3の1本を足す。先にほかのマイグレーションがmainに入ったら、自分のファイルを消し、mainを取り込み、`bunx void db generate`を流し直す。触る表は`executions`と新しい表だけで、重ならない |
 | `src/core/hooks/types.ts` | #48が`boundaries`を必須に変える | 触る行が違うので、両方を残す |
-| `src/core/hooks/send.ts`、`dispatch.ts` | #48が、`prepare`の前の境界、`x-observation-untrusted`、`SENDS_PER_TICK`を変える | 触る関数が違う。#48は`assemble`と`deliver`、Phase 3は`fate`、`settle`、`attempt`、`WRITE_RESULT`である |
+| `src/core/hooks/send.ts`、`dispatch.ts` | #48が、`prepare`の前の境界、`x-observation-untrusted`、`SENDS_PER_TICK`を変える | 触る関数が違う。#48は`assemble`と`deliver`を変え、`fate`と`insertExecution`には引数の`deps`だけを足した。Phase 3は`fate`、`settle`、`attempt`、`WRITE_RESULT`である |
 | `src/server/tick.ts`、`src/server/access.ts` | #53が、段の条件と`/webhook/`の道を変える | どちらも1行足すだけ。後に入るほうが直す |
 | データ境界（Phase 4の8.3） | `execution`と`intervention`の決まりが無いと、`{{event.after.runId}}`が「値が無い」になり、次のHookが失敗する | 次の表の行を、`src/sources/boundaries.ts`の`sourceBoundaries`に足す |
 
@@ -686,12 +686,12 @@ READMEに書く注意。
 
 | source | 出す | 未信頼 |
 | --- | --- | --- |
-| `execution` | `**` | `event.payload.**`、`event.after.error`、`event.after.url`、`event.after.artifactUrls.**` |
+| `execution` | `**` | `event.payload`、`event.after.error`、`event.after.url`、`event.after.artifactUrls.**` |
 | `intervention` | `**` | `event.after.question`、`event.after.url`、`event.after.artifactUrls.**` |
 
-人の答え（`event.after.text`）は未信頼にしない。答えられるのは人だけである。
+人の答え（`event.after.text`）は未信頼にしない。答えられるのは人だけである。`event.payload`は、最後に`.**`を付けずに書く。`.**`はその値の下にだけ当たるので、応答がJSONの文字列1つのときに印が付かない。
 
-**`resource.`の値は、Resource自身のsourceの決まりで判定する。** 結果のEventの`resource_id`は、GitHubやGmailのResourceを指す。Phase 4の`exposeScope`はEventのsourceの決まりを1つだけ受け取るので、そのままでは、`execution`の`**`がGmailのResourceの出さない項目まで出してしまう。`exposeScope`が、`event.`にはEventのsource、`resource.`にはResourceのsourceの決まりを使うように直す。いまのEventでは2つのsourceが同じなので、Phase 2とPhase 4の動きは変わらない。
+**`resource.`の値は、Resource自身のsourceの決まりで判定する。** 結果のEventの`resource_id`は、GitHubやGmailのResourceを指す。`event.`と同じ決まりを使うと、`execution`の`**`がGmailのResourceの出さない項目まで出してしまう。`exposeScope`（#48）は、`event.`にはEventのsource、`resource.`にはResourceのsourceの決まりを使う。いまのEventでは2つのsourceが同じなので、Phase 2とPhase 4の動きは変わらない。
 
 ## 14. 実装の分け方
 
@@ -699,7 +699,7 @@ Aの後に、B、C、Dを同時に始める。Eは台本を先に書き始める
 
 | | 仕事 | 触るファイル | 依存 |
 | --- | --- | --- | --- |
-| A | 骨組み | `db/schema.ts`、`db/migrations/`、`src/core/hooks/types.ts`、`src/core/hooks/definition.ts`、`src/core/hooks/track.ts`と`src/core/interventions.ts`（介入を作る文は中身まで。ほかは形だけ）、`src/core/hooks/dispatch.ts`と`store.ts`（作る行と`retry`の`check_at`、`run_*`だけ）、`src/server/hook-env.ts`、`src/sources/push/adapter.ts`（予約）、`src/sources/boundaries.ts`（13章の2行）、`lib/settings.ts`、`observation.config.example.json`、`README.md`と`README.ja.md`（設定のキーの行だけ）、`test/settings.test.ts`、`test/core/schema.test.ts`、`test/core/hooks/definition.test.ts`、`test/sources/boundaries.test.ts` | なし（#47と#56はmainにある） |
+| A | 骨組み | `db/schema.ts`、`db/migrations/`、`src/core/hooks/types.ts`、`src/core/hooks/definition.ts`、`src/core/hooks/track.ts`と`src/core/interventions.ts`（介入を作る文と、期限で閉じる文の`closeDue`は中身まで。ほかは形だけ）、`src/core/hooks/dispatch.ts`と`store.ts`（作る行と`retry`の`check_at`、`run_*`だけ）、`src/server/hook-env.ts`、`src/sources/push/adapter.ts`（予約）、`src/sources/boundaries.ts`（13章の2行）、`lib/settings.ts`、`observation.config.example.json`、`README.md`と`README.ja.md`（設定のキーの行だけ）、`test/settings.test.ts`、`test/core/schema.test.ts`、`test/core/hooks/definition.test.ts`、`test/sources/boundaries.test.ts` | なし（#47と#56はmainにある） |
 | B | 結果の読み取り | `src/core/hooks/track.ts`、`src/core/hooks/send.ts`、`src/core/store.ts`、`src/server/tick.ts`と、そのテスト | A |
 | C | 介入とクールダウン | `src/core/interventions.ts`、`src/core/hooks/dispatch.ts`、`src/core/hooks/store.ts`、`src/core/hooks/try.ts`、`src/server/hook-api.ts`、`src/server/intervention-api.ts`、`routes/api/interventions/`、`src/server/access.ts`と、そのテスト | A |
 | D | yonabeの移し方 | `src/server/yonabe-db.ts`、`src/server/yonabe.ts`、`routes/item.tsx`、`.claude/skills/verify-observation/`の`features/yonabe.md`と、そのテスト | A |
@@ -734,13 +734,13 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 | `needsApproval(definition, targets)` | `interventions.ts` | `fate`、`settle`、`runHook`、`retryExecution`、`tryHook`が呼ぶ |
 | `openApproval(executionId, now)`、`openAfterResult(...)` | `interventions.ts` | 付録Aの文を返す |
 | `respond(exec, id, answer, now)`、`readInterventions(exec, filter, now)`、`readIntervention(exec, id, now)` | `interventions.ts` | 6.4、11.2 |
-| `closeDue(now)` | `interventions.ts` | 6.5の文を返す。`trackRuns`が使う |
+| `closeDue(now)` | `interventions.ts` | 6.5の文を返す。`trackRuns`が使う。BがCを待たずに済むよう、Aが中身まで書く |
 
 完了条件。
 
 | | 完了条件 |
 | --- | --- |
-| A | マイグレーションが12章のとおりで、`void db generate`を流し直しても差分が出ない。`track`の検査（必須、`states`の重なり、`{{run.id}}`の無い`path`、`review`だけの定義）をテストで見る。`yonabe.hook`と`targets.<名前>.approval`を書かない設定から、いまと同じvarsができる（足した`YONABE_HOOK`は空）。`execution.`と`intervention.`で始まるEventを外から送ると断られる。`replay-compare.sh`と`core-compare.sh`がPASS |
+| A | マイグレーションが12章のとおりで、`void db generate`を流し直しても差分が出ない。`track`の検査（必須、`states`の重なり、`{{run.id}}`の無い`path`、`review`だけの定義）をテストで見る。`yonabe.hook`と`targets.<名前>.approval`を書かない設定から、いまと同じvarsができる（足した`YONABE_HOOK`は空）。`execution.`と`intervention.`で始まるEventを外から送ると断られる。介入を作る文と`closeDue`を、重ねて流す、期限の1ミリ秒前、取り消された実行で見る。`replay-compare.sh`と`core-compare.sh`がPASS |
 | B | 3.3と4.1の表の全部の行、4.2の間隔をテストで見る。5.3の表の全部の行を、`batch`の間で止めて流し直す形で見る。承認必須の宛先へ、`approval`がnullの`pending`を直接入れても送らない。`track`の無いHookでは、書く文と送る要求が、変える前と同じである。有効なHookが1つも無くなった後も、`tick()`を通して結果を読み、介入の期限が切れる。付録Aの文が、10万行で`executions`を`SCAN`しない。上限いっぱいのtickで`batch`が50回以内、外への要求が50回以内である |
 | C | 6.2の表の全部の行を、トークンと人の両方でテストで見る。DELETEして作り直す、2つ目のHookを作る、を含む。宛先の設定が承認必須なら、どの道でも承認待ちになる。6.3の「変わったもの」の表、2人が同時に答える2つの順番、期限の1ミリ秒前、`delayMinutes`のあるHook、8章の数え方を見る。11章の応答の形と、トークンの`respond`が403になることを見る |
 | D | `yonabe.hook`が無ければ、応答、`yonabe_requests`、`/item`、Yonabeへの要求がいまと同じである（`replay-compare.sh`と`yonabe-local.sh`がPASS）。あれば、受け口がYonabeを1回も呼ばず、7.3の表の全部の行が`/item`に出る。PRのwebhookが`/item`を開くより先に届いても、PRが出る |
