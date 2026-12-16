@@ -923,7 +923,7 @@ UPDATE executions SET approval = 'pending', due_at = ?2, expires_at = ?2, reques
 WHERE id = ?4 AND status = 'waiting' AND approval IS NULL
 ```
 
-介入のEvent。3つとも、介入、実行、きっかけのEvent、版を主キーでつなぎ、5.1と同じ形で書く。鍵には種類を入れる。入れないと、頼んだ時刻と答えた時刻が同じミリ秒のときに、答えのEventが捨てられる。試作で1回起きた。
+介入のEvent。3つとも、介入、実行、きっかけのEvent、版を主キーでつなぎ、5.1と同じ形で書く。きっかけのEventが保持期間を過ぎて先に消えていても、`resource_id`をnullにして書く。介入を読む文も同じつなぎ方なので、`GET /api/interventions`には`resource`がnullで出る。鍵には種類を入れる。入れないと、頼んだ時刻と答えた時刻が同じミリ秒のときに、答えのEventが捨てられる。試作で1回起きた。
 
 | `type` | 鍵 | `depth` | `after`に入れるもの |
 | --- | --- | --- | --- |
