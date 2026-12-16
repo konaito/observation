@@ -1,42 +1,33 @@
 // 実行と介入を MCP に返す前に、AI に渡さない source の値を落とす（docs/design/phase-5-ai.md の7.4の表と9.3）
 import { exposeScope, isUnknownSource, type AiBoundaries } from "../../core/boundary"
-import { DEPTH_MAX } from "../../core/hooks/dispatch"
+import { knownCause, type ReadDeps } from "../../core/read"
 import type { Executor, Json } from "../../core/types"
 
 type View = Record<string, unknown>
 export type Shielded = View & { withheld: string[]; untrusted: string[] }
 
-type Link = { id: string; step: number; eventId: number | null; eventSource: string | null; cause: string | null; resourceId: string | null; resourceSource: string | null }
-
-// 実行の Event が別の実行から生まれた Event なら、その実行の Event へさかのぼる。連鎖は DEPTH_MAX 段で止まる
-const CHAIN_STEPS_MAX = DEPTH_MAX + 1
-
-const CHAIN = `WITH RECURSIVE chain(start, execution, step) AS (
-  SELECT value, value, 0 FROM json_each(?1)
-  UNION ALL
-  SELECT chain.start, o.cause_execution_id, chain.step + 1 FROM chain
-  JOIN executions e ON e.id = chain.execution JOIN observation_events o ON o.id = e.event_id
-  WHERE o.cause_execution_id IS NOT NULL AND chain.step < ?2
-)
-SELECT chain.start AS id, chain.step AS step, o.id AS eventId, o.source AS eventSource, o.cause_execution_id AS cause, o.resource_id AS resourceId, r.source AS resourceSource
-FROM chain LEFT JOIN executions e ON e.id = chain.execution LEFT JOIN observation_events o ON o.id = e.event_id LEFT JOIN resources r ON r.id = o.resource_id`
-
-const unknownLink = (boundaries: AiBoundaries, link: Link) =>
-  link.eventId === null ||
-  isUnknownSource(boundaries, link.eventSource ?? undefined) ||
-  (link.resourceId !== null && isUnknownSource(boundaries, link.resourceSource ?? undefined)) ||
-  (link.cause !== null && link.step >= CHAIN_STEPS_MAX)
+type Origin = { id: string; causeKnown: number | null; resourceId: string | null; resourceSource: string | null }
 
 /**
- * AI に値を返さない実行の id。きっかけの Event を、実行から生まれた Event なら元の Event までさかのぼって、
- * どれかの Event か Resource の source に AI の決まりが無ければ隠す。保持期間で消えて分からない実行も隠す
+ * AI に値を返さない実行の id。きっかけの Event を元までさかのぼった source に決まりが無いか、消えて分からなければ隠す（read.ts の knownCause）。
+ * きっかけの Event が指す Resource の source に決まりが無いときも隠す。宛先への要求は、その Resource の値を差し込んで組んでいることがある
  */
-export async function hiddenExecutions(exec: Executor, boundaries: AiBoundaries, executionIds: string[]): Promise<Set<string>> {
+export async function hiddenExecutions(exec: Executor, read: ReadDeps, executionIds: string[]): Promise<Set<string>> {
   const ids = [...new Set(executionIds)]
   if (ids.length === 0) return new Set()
+  const [known] = knownCause(read, "e.id")
   // D1 は1つの文に100個までしか値を束ねられない。一覧の limit は200まである
-  const [result] = await exec.batch([{ sql: CHAIN, params: [JSON.stringify(ids), CHAIN_STEPS_MAX] }])
-  return new Set((result.rows as Link[]).filter((link) => unknownLink(boundaries, link)).map((link) => link.id))
+  const [result] = await exec.batch([
+    {
+      sql:
+        `SELECT e.id AS id, (${known.sql}) AS causeKnown, o.resource_id AS resourceId, r.source AS resourceSource FROM executions e ` +
+        "LEFT JOIN observation_events o ON o.id = e.event_id LEFT JOIN resources r ON r.id = o.resource_id WHERE e.id IN (SELECT value FROM json_each(?))",
+      params: [...known.params, JSON.stringify(ids)],
+    },
+  ])
+  const rows = new Map((result.rows as Origin[]).map((row) => [row.id, row]))
+  const hidden = (row: Origin | undefined) => !row || !row.causeKnown || (row.resourceId !== null && isUnknownSource(read.boundaries, row.resourceSource ?? undefined))
+  return new Set(ids.filter((id) => hidden(rows.get(id))))
 }
 
 const present = (value: unknown) => value !== null && value !== undefined

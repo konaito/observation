@@ -450,6 +450,14 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
     expect((await ask(now, "POST", "/mcp", JSON_BODY, { DEV_NO_AUTH: "1", CF_ACCESS_MCP_AUD: MCP_AUD })).status).toBe(403)
   })
 
+  test("/mcp への JSON の POST は、人の書き込みの決まり（phase-6 の6.2）より先に、/mcp の決まりで判定する", async () => {
+    const sent = (who: McpWho | Who, aud: "mcp" | "root") => ({ ...(aud === "mcp" ? mcpHeaders[who as McpWho] : headers[who as Who]), ...JSON_BODY, "sec-fetch-site": "cross-site", origin: "https://evil.example.com" })
+    expect(await ask(now, "POST", "/mcp", sent("oauth", "mcp"), withMcp())).toMatchObject({ passed: true, caller: { kind: "agent", id: "person@example.com", role: "read" } })
+    expect(await ask(now, "POST", "/mcp", sent("person", "root"), withMcp())).toMatchObject({ passed: false, status: 403, text: "forbidden: invalid access token" })
+    const local = await ask(now, "POST", "/mcp", { ...JSON_BODY, "sec-fetch-site": "cross-site" }, { DEV_NO_AUTH: "1", CF_ACCESS_MCP_AUD: MCP_AUD }, "http://127.0.0.1:5317")
+    expect(local).toMatchObject({ passed: true, caller: { kind: "agent", id: null, role: "propose" } })
+  })
+
   test("authorizeAgent は、届いた path と router の path の両方が /mcp のときだけ通す", () => {
     const request = (pathname: string, path: string) => ({ method: "POST", pathname, path, contentType: "application/json", fetchSite: undefined })
     expect(authorizeAgent(request("/mcp", "/mcp"), { email: "a@example.com" }, {}).ok).toBe(true)

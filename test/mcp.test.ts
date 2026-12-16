@@ -358,8 +358,9 @@ describe("実行から生まれた Event は、元のきっかけまでさかの
     const fromGone = chained(w, hook, `${hook}:gone`, "from-gone")
     const fromNothing = chained(w, hook, `${hook}:nothing`, "from-nothing")
     const fromChat = chained(w, hook, `${hook}:chat`, "from-chat", "execution", "shown")
+    // read.ts の knownCause は、元の Event まで DEPTH_MAX 個の実行をたどる。deep-2 は5個目で元に着き、deep-3 は着かない
     let last = fromChat
-    for (let step = 0; step < 6; step++) last = chained(w, hook, last.id, `deep-${step}`, "execution", step < 5 ? "shown" : SECRET_SUBJECT)
+    for (let step = 0; step < 4; step++) last = chained(w, hook, last.id, `deep-${step}`, "execution", step < 3 ? "shown" : SECRET_SUBJECT)
     addIntervention(w.db, twice.id, SECRET_QUESTION, SECRET_ANSWER)
 
     const executions = value(await w.use("list_executions", { hook, limit: 50 })).executions as Record<string, any>[]
@@ -369,7 +370,7 @@ describe("実行から生まれた Event は、元のきっかけまでさかの
       expect({ id, shown: value(await w.use("get_execution", { id })).execution.withheld.length === 0 }).toEqual({ id, shown: false })
     }
     expect(shown(fromChat.id)).toBe(true)
-    expect(shown(`${hook}:deep-4`)).toBe(true)
+    expect(shown(`${hook}:deep-2`)).toBe(true)
     const intervention = value(await w.use("list_interventions", { status: "all" })).interventions.find((i: { executionId: string }) => i.executionId === twice.id)
     expect(intervention.withheld).toEqual(expect.arrayContaining(["intervention.question", "intervention.text"]))
 

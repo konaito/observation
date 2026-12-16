@@ -58,7 +58,7 @@ const isTool = (name: string): name is ToolName => Object.hasOwn(TOOLS, name)
 const creatorOf = (caller: Agent): Agent => ({ ...caller, id: `mcp:${caller.id ?? ""}` })
 
 async function shieldedExecutions(call: ToolCall, views: Record<string, unknown>[]) {
-  const hidden = await hiddenExecutions(call.exec, call.hooks.boundaries, views.map((view) => String(view.id)))
+  const hidden = await hiddenExecutions(call.exec, call.read, views.map((view) => String(view.id)))
   return views.map((view) => shieldExecution(view, hidden.has(String(view.id))))
 }
 
@@ -94,7 +94,7 @@ async function run(call: ToolCall, name: ToolName, args: Args): Promise<ToolResu
       const reply = await listInterventions(exec, call.hooks.boundaries, strings(args), call.hooks.now())
       if (reply.status >= 400) return asResult(reply)
       const views = reply.body.interventions as Record<string, unknown>[]
-      const hidden = await hiddenExecutions(exec, call.hooks.boundaries, views.map((view) => String(view.executionId)))
+      const hidden = await hiddenExecutions(exec, call.read, views.map((view) => String(view.executionId)))
       return success({ interventions: views.map((view) => shieldIntervention(view, hidden.has(String(view.executionId)), call.hooks.boundaries)) })
     }
     case "list_hooks":
