@@ -16,6 +16,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
 | `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、承認とクールダウン、`/api/hooks` と `/api/interventions` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
 | `scripts/executions-local.sh` | 台本が作る設定。`HOOK_TARGETS`、`YONABE_URL`、`CF_ACCESS_TEAM_DOMAIN` は偽の相手に向ける | 実行の状態と結果の Event、Hook の連鎖、人とトークンの答え、yonabe ラベルを Hook に移す手順と戻す手順、README の JSON の例 |
+| `scripts/sources-local.sh` | 台本が作る設定。`.env` の `DEV_SOURCE_ORIGIN` で Poller の要求を偽の Google と freee に向ける | Gmail、Calendar、議事録、freee、Slack の初めて、変化、変化なし、429、認証の失効と入れ直し、取りこぼしを埋める道。場面と手順は [features/sources.md](features/sources.md)。作業ツリーの `.env` と `.void` に触らない |
 | `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
 | `scripts/core-compare.sh` | replay-compare.sh と同じ | replay-compare.sh が残した新しい版の D1 で、Core の表が既存の表と合い、写す台本を流し直しても changes が0になること |
 | `scripts/core-failure.sh` | replay-compare.sh と同じ | Core の書き込みが毎回失敗しても、応答、画面、API、既存の6表、Yonabe への要求が元の版と同じこと |
