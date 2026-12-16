@@ -1,0 +1,22 @@
+# docs/sources/slack.md の手順で貼る。項目は https://docs.slack.dev/reference/app-manifest のとおり
+display_information:
+  name: observation
+  description: Records messages in the channels you choose. It never posts.
+features:
+  bot_user:
+    display_name: observation
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - groups:history
+settings:
+  event_subscriptions:
+    request_url: https://observation.example.com/webhook/slack
+    bot_events:
+      - message.channels
+      - message.groups
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

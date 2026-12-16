@@ -106,9 +106,6 @@ test("yonabe.hook は Hook の id だけを受け、vars の YONABE_HOOK に渡�
   for (const hook of ["", "h_", "h_0123456789a", "h_0123456789abc", "h_0123456789AB", "0123456789abcd", "h_0123456789ab\n", "h_0123456789ab:1", 1, null, true]) expect(() => parseSettings({ ...base, yonabe: { ...yonabe, hook } })).toThrow("yonabe.hook must be the id of a hook")
   expect(voidConfig({ ...base, yonabe: { ...yonabe, hook: "h_0123456789ab" } }).worker?.vars).toMatchObject({ YONABE_URL: yonabe.url, YONABE_SENDERS: "example", YONABE_HOOK: "h_0123456789ab" })
 })
-test("yonabe.hook は、まだ使えないので断る（#63 が外す）", () => {
-  expect(() => parseSettings({ ...base, yonabe: { url: "https://yonabe.example.com", senders: ["example"], hook: "h_0123456789ab" } })).toThrow("yonabe.hook cannot be used yet: #63")
-})
 test("知らないキーと形の違う値は、既定に戻さずに止め、どこが違うかを言う", () => {
   const cases: [unknown, string][] = [
     [null, "JSON object"],

@@ -163,10 +163,7 @@ export function parseSettings(input: unknown): Settings {
     const y = object(s.yonabe, "yonabe", ["url", "senders", "hook"])
     text(y.url, "yonabe.url", /^https:\/\/[^\s/?#]+\/?$/, "like https://yonabe.example.com")
     list(y.senders, "yonabe.senders", SENDER, "a GitHub user name", 1)
-    if (y.hook !== undefined) {
-      text(y.hook, "yonabe.hook", HOOK_ID, "the id of a hook, like h_0123456789ab")
-      fail("yonabe.hook cannot be used yet: #63")
-    }
+    if (y.hook !== undefined) text(y.hook, "yonabe.hook", HOOK_ID, "the id of a hook, like h_0123456789ab")
   }
   if (s.repoAliases !== undefined) {
     if (!Array.isArray(s.repoAliases)) fail("repoAliases must be an array")

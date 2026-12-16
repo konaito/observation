@@ -8,6 +8,7 @@
 // - やり直すのは一時的な失敗（5xx、つながらない、時間切れ）だけで、3回まで。4xx と 429 と Access の門（3xx）はやり直さない
 // - webhook の応答の後に waitUntil で呼ぶ。waitUntil は応答から約30秒で切れるので、3回の時間切れと待ちの合計を30秒より短くする
 
+import { masker } from "../core/hooks/template"
 import { splitList } from "./repos"
 
 export const YONABE_LABEL = "yonabe"
@@ -87,26 +88,35 @@ function withCode(text: string, code: unknown): string {
   return typeof code === "string" && code ? `${text}（${code}）` : text
 }
 
-function clip(text: string): string {
+export function clip(text: string): string {
   const t = text.replace(/\s+/g, " ").trim()
   return t.length > REASON_MAX ? `${t.slice(0, REASON_MAX)}…` : t
 }
 
-// 応答1回の分け方。retry が true のものだけやり直す
-export function classify(status: number, bodyText: string, location: string | null): { outcome: CallResult["outcome"]; retry: boolean; run: RunInfo | null; reason: string | null } {
+// 相手は要求の header を本文で返すことがある。理由は D1 と画面に残るので、送った秘密の値を伏せる
+export function maskerOf(cfg: YonabeConfig): (text: string) => string {
+  return masker({ yonabe: { clientId: cfg.clientId, clientSecret: cfg.clientSecret, token: cfg.token } })
+}
+
+const asIs = (text: string) => text
+
+// 応答1回の分け方。retry が true のものだけやり直す。
+// run は元の本文から読む。伏せた本文から読むと、秘密の値に当たる文字が鍵の名前にあるとき、受け付けを失敗と読む
+export function classify(status: number, bodyText: string, location: string | null, mask: (text: string) => string = asIs): { outcome: CallResult["outcome"]; retry: boolean; run: RunInfo | null; reason: string | null } {
   let body: Obj | null = null
   try {
     const parsed = JSON.parse(bodyText)
     if (parsed && typeof parsed === "object") body = parsed
   } catch {}
   const run = runInfoOf(body?.run)
-  const error = typeof body?.error === "string" ? withCode(clip(body.error), body.code) : bodyText ? clip(bodyText) : null
+  // 切った後に伏せると、境目にかかった値の前半が残る
+  const error = typeof body?.error === "string" ? withCode(clip(mask(body.error)), typeof body.code === "string" ? mask(body.code) : body.code) : bodyText ? clip(mask(bodyText)) : null
   if (status === 202 || status === 200) {
     if (run) return { outcome: "accepted", retry: false, run, reason: null }
     return { outcome: "failed", retry: false, run: null, reason: `HTTP ${status} の本文に run が無い: ${error ?? ""}` }
   }
   // Access の門を通れないとログインへの 302 になる。サービストークンの誤りなので、やり直さない
-  if (status >= 300 && status < 400) return { outcome: "failed", retry: false, run: null, reason: `Access を通れない（HTTP ${status}${location ? ` → ${location}` : ""}）。サービストークンと、Yonabe の /api/runs を守る Access アプリの方針を見る` }
+  if (status >= 300 && status < 400) return { outcome: "failed", retry: false, run: null, reason: `Access を通れない（HTTP ${status}${location ? ` → ${mask(location)}` : ""}）。サービストークンと、Yonabe の /api/runs を守る Access アプリの方針を見る` }
   if (status === 409 && run) return { outcome: "active", retry: false, run, reason: error }
   if (status === 429) return { outcome: "limited", retry: false, run: null, reason: error ?? "HTTP 429" }
   if (status >= 400 && status < 500) return { outcome: "rejected", retry: false, run, reason: error ?? `HTTP ${status}` }
@@ -142,6 +152,7 @@ export function headersFor(cfg: YonabeConfig, idempotencyKey?: string): Record<s
 export async function callYonabe(cfg: YonabeConfig, target: YonabeTarget, deliveryId: string, deps: Deps): Promise<CallResult> {
   const url = `${cfg.baseUrl.replace(/\/+$/, "")}/api/runs`
   const body = JSON.stringify({ repo: target.repo, issue: target.issue, source: YONABE_SOURCE, ...(cfg.model ? { model: cfg.model } : {}) })
+  const mask = maskerOf(cfg)
   let last: CallResult = { outcome: "failed", httpStatus: null, attempts: 0, run: null, reason: null }
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     if (attempt > 1) await deps.sleep(RETRY_DELAYS_MS[attempt - 2] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1])
@@ -150,10 +161,10 @@ export async function callYonabe(cfg: YonabeConfig, target: YonabeTarget, delive
     try {
       const res = await deps.fetch(url, { method: "POST", headers: headersFor(cfg, deliveryId), body, redirect: "manual", signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS) })
       status = res.status
-      c = classify(res.status, await res.text(), res.headers.get("location"))
+      c = classify(res.status, await res.text(), res.headers.get("location"), mask)
     } catch (e) {
       // つながらない、DNS、時間切れ。同じ Idempotency-Key で送り直せば、届いていた分は同じ run が返る
-      c = { outcome: "failed", retry: true, run: null, reason: `つながらない: ${e instanceof Error ? `${e.name} ${e.message}` : String(e)}` }
+      c = { outcome: "failed", retry: true, run: null, reason: `つながらない: ${mask(e instanceof Error ? `${e.name} ${e.message}` : String(e))}` }
     }
     last = { outcome: c.outcome, httpStatus: status, attempts: attempt, run: c.run, reason: c.reason }
     if (deps.onAttempt) await deps.onAttempt(attempt, c.outcome, c.reason)
@@ -168,7 +179,8 @@ export async function readRun(cfg: YonabeConfig, runId: string, f: FetchLike): P
   try {
     const res = await f(`${cfg.baseUrl.replace(/\/+$/, "")}/api/runs/${runId}`, { headers: headersFor(cfg), redirect: "manual", signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) })
     if (res.status !== 200) return null
-    return runInfoOf(((await res.json()) as Obj)?.run)
+    const run = runInfoOf(((await res.json()) as Obj)?.run)
+    return run && run.error !== null ? { ...run, error: maskerOf(cfg)(run.error) } : run
   } catch {
     return null
   }

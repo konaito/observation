@@ -5,7 +5,7 @@ import { and, db, desc, eq } from "void/db"
 import { Layout, formatTime, kindLabel } from "../src/server/layout"
 import { itemKey } from "../src/server/github"
 import { repoNames } from "../src/server/repos"
-import { yonabeRowsFor, type YonabeEnv } from "../src/server/yonabe-db"
+import { yonabeRowsFor, type YonabeEnv, type YonabeRow } from "../src/server/yonabe-db"
 
 // yonabe_requests の outcome を画面に出す言葉
 const outcomeLabel: Record<string, string> = {
@@ -22,7 +22,7 @@ const outcomeLabel: Record<string, string> = {
 const HISTORY_LIMIT = 500
 
 export const GET = defineHandler(async (c) => {
-  const env = c.env as YonabeEnv & { REPO_ALIASES?: string }
+  const env = c.env as YonabeEnv & { REPO_ALIASES?: string; DB: D1Database }
   const { displayRepo, storageRepo } = repoNames(env.REPO_ALIASES)
   const repo = storageRepo(c.req.query("repo") ?? "")
   const shown = displayRepo(repo)
@@ -45,7 +45,7 @@ export const GET = defineHandler(async (c) => {
     .limit(HISTORY_LIMIT)
   if (!item && history.length === 0) return c.text("not found", 404)
   // yonabe ラベルで Yonabe に頼んだ結果。読めなくても履歴は出す
-  const yonabe = await yonabeRowsFor(env, repo, number).catch((e) => {
+  const yonabe: YonabeRow[] = await yonabeRowsFor(env, repo, number).catch((e) => {
     console.error(`yonabe rows ${repo}#${number}: ${e}`)
     return []
   })
@@ -100,11 +100,11 @@ export const GET = defineHandler(async (c) => {
             </thead>
             <tbody>
               {yonabe.map((y) => (
-                <tr data-delivery={y.deliveryId} data-outcome={y.outcome} data-run-state={y.runState ?? ""}>
+                <tr data-delivery={y.deliveryId} data-outcome={y.outcome} data-run-state={y.runState ?? ""} data-hook={y.hook?.state}>
                   <td class="nowrap">{formatTime(y.requestedAt)}</td>
                   <td class="nowrap">{y.sender}</td>
                   <td class="nowrap">
-                    {outcomeLabel[y.outcome] ?? y.outcome}
+                    {y.hook ? "Hook に任せた" : (outcomeLabel[y.outcome] ?? y.outcome)}
                     {y.httpStatus !== null && <span class="badge">HTTP {y.httpStatus}</span>}
                     {y.attempts > 1 && <span class="badge">{y.attempts}回</span>}
                   </td>
@@ -115,7 +115,10 @@ export const GET = defineHandler(async (c) => {
                   <td class="nowrap" data-testid="yonabe-pr">
                     {y.prUrl ? <a href={y.prUrl}>#{y.prNumber ?? ""}</a> : ""}
                   </td>
-                  <td class="note-cell">{y.reason}</td>
+                  <td class="note-cell">
+                    {y.reason}
+                    {y.hook?.text}
+                  </td>
                 </tr>
               ))}
             </tbody>

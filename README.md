@@ -619,7 +619,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
-| `yonabe.hook` | none | ID of the hook that takes over the `yonabe` label, which is not finished yet. Today it stops the deployment with an error |
+| `yonabe.hook` | none | ID of the hook that takes over the `yonabe` label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. The [design](docs/design/phase-3-executions.md) (in Japanese, 7.4) has the steps to move |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |

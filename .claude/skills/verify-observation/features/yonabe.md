@@ -9,8 +9,10 @@ issue に `yonabe` ラベルを付けると、受け口（`routes/webhook/github
 - Idempotency-Key は `X-GitHub-Delivery`。同じ delivery の再送は受け口が duplicate で返すので、呼ばない。付け直しは新しい delivery なので新しい Key で呼ぶ。動いている間は Yonabe が 409 と今の run を返し、`active` として同じ run を結ぶ
 - やり直すのは 5xx、つながらない、時間切れ（7秒）だけで3回まで。待ちは1秒、3秒。401・403・404・409・422 は `rejected`、429 は `limited`、Access の 302 は `failed` で、どれも1回で止める
 - `yonabe` の設定が無ければ、行も残さず何もしない。設定があって秘密の値が無いと `unconfigured` を残して呼ばない
+- 理由に残す文（応答の本文、Access の転送先、つながらないときの文、`/item` で読み直した run の error）に、送った秘密の値（`YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN`）があれば `***` に伏せる。切る前に伏せる。値が無ければ文は変わらない
+- `yonabe.hook`（vars の `YONABE_HOOK`）があると、受け口は `pending` の行を書いて Yonabe を呼ばない。秘密の値の有無は見ない。頼まない理由（`skipped`）の行は今までどおり。`/item` を開いたとき、Hook の実行（id は `<hook>:<Event の id>`）が終わっていれば、`pending` の行に1回だけ写す。終わっていない実行と実行の無い行は、D1 に書かず、行の `data-hook` に状態の名前、理由の欄に文言を出す。対応は `docs/design/phase-3-executions.md` の7.3、コードは `src/server/yonabe-hook.ts`
 - PR: `pull_request` の `head.ref` が run の `branch`（`yonabe/issue-N-xxxxxx`）なら、その行に PR を結ぶ。`/item` を開いたとき、終わっていない run と PR の無い done を `GET /api/runs/:id` で1回読み直す（5件まで、4秒）
-- 画面: `/item` の `[data-testid=yonabe]` の行。`data-delivery`、`data-outcome`、`data-run-state`、`[data-testid=yonabe-run]`、`[data-testid=yonabe-pr]`
+- 画面: `/item` の `[data-testid=yonabe]` の行。`data-delivery`、`data-outcome`、`data-run-state`、`data-hook`（`yonabe.hook` があって写していない行だけ）、`[data-testid=yonabe-run]`、`[data-testid=yonabe-pr]`
 
 ## How to get to it (user POV)
 
@@ -20,9 +22,11 @@ GitHub（スマホでも）で、yonabe ラベルを作った repo の open な 
 
 - `scripts/yonabe-local.sh`。偽の Yonabe（`scripts/fake-yonabe.ts`）を立て、`.env` の `YONABE_URL` をそこへ向ける。repo の名前の最後（`-s429`、`-hang` など）で偽の Yonabe の応え方を選ぶ。判定は `scripts/yonabe-check.ts`
 - ラベル: `bun scripts/yonabe-label.ts --list` で候補、`bun scripts/yonabe-label.ts <owner/repo>` で作る
+- `yonabe.hook` があるときの受け口と `/item` の写し方は `test/yonabe-hook.test.ts`。`void/db` を bun:sqlite の drizzle に差し替え、7.3の表の行ごとに実行の行を直接書いて見る
 
 ## Gotchas
 
 - `.env` があると yonabe-local.sh は止まる（YONABE_URL を偽物に向けられないため）
 - Yonabe に Claude の鍵か、その owner の GitHub のトークンが無いと、POST は 422 で `rejected` になる。issue にはコメントが付かないので、理由は `/item` で見る
+- `yonabe.hook` があると、ラベルの直後の行は `pending` のままで、Hook が送るのは次の tick（最大で約1分）。写すのは `/item` を開いたとき。`run_state`、ブランチ、PR は、写した後の読み直しが埋めるので、`YONABE_*` の秘密の値が無いと出ない
 - waitUntil が切れると行が `pending` のまま残る。そのときは同じ delivery を GitHub の App の設定（Advanced）から送り直しても、受け口が duplicate で返すので呼ばない。ラベルを付け直す
