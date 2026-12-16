@@ -450,18 +450,34 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 | 種類ごとのキー | `minutesSource`（省ける）。議事録の実体のid。10章の関連に使う |
 | Resource | type `event`。external_idは`<カレンダーのid>/<予定のid>`。titleは`summary`、urlは`htmlLink`、stateは`status`（`confirmed`、`tentative`、`cancelled`）。createdAtは`created`、updatedAtは`updated` |
 | Event | `gcal.event.created`、`gcal.event.updated`、`gcal.event.cancelled`、`gcal.event.started`、`gcal.event.ended`、`gcal.sync.reset` |
-| 重複の鍵 | created、updated、cancelledは`<カレンダーのid>/<予定のid>:<updated>`。startedは`<カレンダーのid>/<回のid>:started:<開始のミリ秒>`、endedは同じ形で`ended`。resetは`<カレンダーのid>:reset:<時刻>` |
-| before、after | `ctx.previous`に前の行があれば、`summary`、`start`、`end`、`status`、`attendeeCount`のうち変わったものを、beforeとafterに入れる。前の行が無ければbeforeはnull |
-| 初めて | 全体を取り、Eventを作らない |
+| 重複の鍵 | created、updated、cancelledは`<カレンダーのid>/<予定のid>:<updated>`。`<updated>`は、UTCのISO 8601のミリ秒まで（`2026-12-17T01:02:03.456Z`）にそろえる。`updated`が無い予定では`<カレンダーのid>/<予定のid>:after:<前の行のupdatedAt>`にし、前の行も無ければ最後を`none`にする。startedは`<カレンダーのid>/<回のid>:started:<開始のミリ秒>`、endedは同じ形で`ended`。resetは`<カレンダーのid>:reset:<前に読み終えた同期の時刻のミリ秒>`。今の時刻にすると、tickが重なったときに2つできるためである |
+| before、after | `ctx.previous`に前の行があれば、`summary`、`start`、`end`、`status`、`attendeeCount`のうち変わったものを、beforeとafterに入れる。前の行が無ければ、beforeはnull、afterは5つの全部。同じ時刻を別の時刻の帯で書いただけなら、変わったものに数えない |
+| 初めて | 全体を取り、観測を始める前からある予定と変更からEventを作らない。取り終えるまでに何回ものtickがかかるので、その間に変わった予定は、観測を始めた後の変更としてEventにする |
 
-createdとupdatedの分け方。前の行が無く、`created`がこのSourceを始めた時刻（`position.since`）より後ならcreated、それ以外はupdatedにする。前の行の有無だけで分けると、始める前からある予定の初めての変更がcreatedになるためである。
+createdとupdatedの分け方。次の全部に当たればcreated、それ以外はupdatedにする。
+
+- 前の行が無い
+- `created`が、このカレンダーの観測を始めた時刻（`position`の`since`）より後である。前の行の有無だけで分けると、始める前からある予定の初めての変更がcreatedになるためである
+- `created`が、保持期間の始まりより後である。それより古い予定は、行が保持期間で消えただけかもしれない
+- `recurringEventId`が無い。繰り返しの予定の1回だけを変えたときは、その回が初めて届くためである
+
+`since`と、前に読み終えた時刻は、カレンダーごとに持つ。後から設定に足したカレンダーでも、前からある予定からEventを作らないためである。
+
+取り消した予定は、`id`しか入っていないことがある。
+
+- 足りない題、時刻、人数は、前の行から引き継ぐ
+- `updatedAt`が無ければ、変化を見つけたpollの時刻にする
+- 前の行が取り消し済みなら、Eventを作らない
 
 1回のpollの手順。
 
 1. アクセストークンを取る
-2. カレンダーを順に、`events.list`を`syncToken`（全体を取っている間は`pageToken`）、`showDeleted=true`、`singleEvents=false`、`maxResults=100`で1ページ呼ぶ。変わった予定が合わせて100件に届いたら、残りのカレンダーは次のpollに回す。次のページか残りのカレンダーがあれば`more`をtrueにする
+2. カレンダーを順に、`events.list`を`syncToken`（全体を取っている間は`pageToken`）、`showDeleted=true`、`singleEvents=false`、`maxResults=100`で1ページ呼ぶ。変わった予定が合わせて100件に届いたら、残りのカレンダーは次のpollに回す。合わせて100件を超えるページは捨て、次のpollの先頭で読み直す。`maxResults`を残りの数に減らさないのは、同期のガイドが、最初の取得と差分で同じ引数を使うよう求めているためである。読み始めて35秒を過ぎたときも、残りを次のpollに回す。次のページか残りのカレンダーがあれば`more`をtrueにする
 3. 変わった予定のidで`ctx.previous`を1回引く。2の決まりで100件を超えない
 4. カレンダーごとに、`events.list`を`singleEvents=true`、`timeMin=<前に見た時刻>`、`timeMax=<今>`、`maxResults=100`で1ページ呼ぶ。開始か終わりがこの間に入る回から、startedとendedを作る。終日の予定と、自分が断った予定は除く。前に見た時刻は、24時間より前なら24時間前にする。Phase 2の5.5で24時間を過ぎたEventは送らないので、それより古い分は作らない
+   - この手順は、そのpollで差分を最後のページまで読み終えたカレンダーだけで行う。回のResourceを差分より先に書くと、次の差分で、変わる前の値が失われるためである。同じ理由で、要求は2より先に送り、差分が残ったときは結果を捨てる
+   - 次のページがあれば、同じ`timeMin`と`timeMax`で次のtickに続け、最後のページまで「前に見た時刻」を進めない
+   - `timeMin`と`timeMax`は、その時刻ちょうどを含まず、ミリ秒を無視する。`timeMin`を1秒前にして呼び、開始と終わりが間に入るかはAdapterが見る
 5. 3と4で見た予定のResourceを書く
 
 startedとendedは、その回のResourceに付ける。`singleEvents=true`が返す1回ごとのidを、回のidと呼ぶ。
@@ -475,7 +491,16 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 
 - 初めてのときと、410（`fullSyncRequired`）のときに、`syncToken`無しで全体を取る。1回のpollで1ページずつ進め、最後のページの`nextSyncToken`を覚える
 - Resourceは、終わりが30日前より後の予定と、繰り返しの元の予定だけを書く。何年分もの古い予定で、書く行を増やさないためである
-- 410のときだけ、`updated`が前に成功した時刻より後の予定のEventを作る。全体を取り直す間に起きた変化を落とさないためである。重複の鍵が`updated`を含むので、取り直す前に積んだ分とは重ならない。`gcal.sync.reset`のEventも書く
+- 410のときは、`updated`が前に読み終えた時刻の1時間前より後で、前の行より新しい予定のEventを作る。全体を取り直す間に起きた変化を落とさないためである。重複の鍵が`updated`を含むので、取り直す前に積んだ分とは重ならない。`gcal.sync.reset`のEventも書く。前の行と同じ版のResourceは書き直さない
+- 410を受けたpollでは取り直しを始めず、`more`で次のtickに回す。外への要求の数を超えないためである
+- 続きのページが400か410で断られたら、1ページ目から読み直す。断られ続けたときに毎分読み直さないよう、次の間隔まで待つ
+
+繰り返しの予定で、1つの変更からEventが増えないようにする決まり。
+
+- 同期は`singleEvents=false`で読むので、元の予定の変更は1件で届く
+- 1回だけを変えたか取り消した予定が届き、前の行が無く、`updated`が前に読み終えた時刻の1時間前より前なら、Eventを作らない。`updated`が無ければ、その回が30日より前のときに作らない。元の予定の変更と一緒に、前からある分が届いたときのためである
+- 元の予定の取り消しと、その回の取り消しが同じページで届いたら、Eventは元の予定の1つだけにする
+- 空き時間だけを読める権限（応答の`accessRole`が`freeBusyReader`）では、`singleEvents`がtrueのように動き、期限の無い繰り返しが全部の回に広がって届く（[繰り返しの予定のガイド](https://developers.google.com/workspace/calendar/api/guides/recurringevents)）。この権限のカレンダーは、ふつうの失敗にする
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
@@ -489,10 +514,13 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 | `event.payload.attachments`（`fileId`、`title`、`mimeType`） | 残す | 出さない | `title`だけはい |
 | `description` | 残さない | | |
 
+- `fields`で上の項目だけを頼む。`description`はWorkerにも届かない
+- `resource.data`には、`event.payload`の既定で出す項目だけを残す
 - 予定の題、場所、参加者は、招待を送った人が書けるので未信頼にする。会議のリンクは、知っている人が入れるので既定では出さない
 - 取りこぼし: 410のときは上のとおり埋める。startedとendedは、Pollerが24時間を超えて止まると、その分を作らない
 - 遅れ: 最大で約6分。startedとendedも同じだけ遅れる
 - 429: 403と429の`usageLimits`（`rateLimitExceeded`）は5分後の`limited`、403の`quotaExceeded`は1時間後の`limited`にする
+- 止める失敗: 404は`config`、スコープの不足の403は`auth`にする。401と、APIを有効にしていない403は、ふつうの失敗にして間隔を伸ばす。止めると、Googleの側で直しても指紋が変わらず、戻らないためである。失効は、次のアクセストークンの取得の`invalid_grant`で分かる
 - 1日の回数: カレンダー2つなら、288回に、トークン1回と`events.list`4回。約1,440回である。上限は1ユーザー1分600回である
 
 ### 7.3 議事録
@@ -1044,7 +1072,9 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 - Gmailの検索の`newer_than:`と`from:(a OR b)`を、APIの`q`で使ったときの動き。Gmailの検索窓と同じ書式とだけ書かれている
 - Gmailの`history.list`を`labelId`で絞ったとき、ラベルが後から付いたメッセージが`messageAdded`に出るか
 - Calendarの`events.list`の応答に、Meetのメモが`attachments[]`のどの`title`と`mimeType`で入るか。本物の予定を読む必要がある
-- Calendarの`syncToken`で、`singleEvents=false`のまま繰り返しの予定の1回だけを変えたときに、どの形で届くか。その予定のidが、`singleEvents=true`で返る回のidと同じか
+- Calendarの`syncToken`で、`singleEvents=false`のまま繰り返しの予定の1回だけを変えたときに、どの形で届くか。その予定のidが、`singleEvents=true`で返る回のidと同じか。違えば、同じ回のResourceが2つになる
+- Calendarで繰り返しの元の予定を変えるか消したときに、前からある例外の回が一緒に届くか。届く形と数
+- Calendarのスコープの不足の403の`reason`。Calendarのエラーのページに無いので、Googleのほかの文書にある名前で書いた
 - Slackの送り直しで`event_id`が同じか。1時間30,000件を超えた間のeventが捨てられるか
 - Slackの`message_changed`で、人が本文を直したときに必ず`message.edited`が付くか。リンクの展開だけのときに付かないか
 - Slackのmanifestに受け口のURLを書いたとき、`url_verification`がいつ走るか。Delayed Eventsをmanifestで有効にできるか
