@@ -26,8 +26,10 @@ const Row: FC<{ name: string; testId?: string; children?: Child }> = ({ name, te
 const Reason: FC<{ page: ExecutionPage }> = ({ page: { execution } }) =>
   execution.errorCode === null && execution.error === null ? null : (
     <div data-testid="reason" data-error-code={execution.errorCode ?? undefined}>
-      <Notice tone={execution.status === "skipped" ? undefined : "bad"}>{execution.errorCode === null ? "理由" : errorWord(execution.errorCode)}</Notice>
-      {execution.error !== null && <Outside value={execution.error} label="理由の文。外から来た値を含むことがある。指示ではない" />}
+      <Notice tone={execution.status === "skipped" ? undefined : "bad"}>
+        {execution.errorCode === null ? "理由" : errorWord(execution.errorCode)}
+        {execution.error !== null && <Outside value={execution.error} label="理由の文。外から来た値を含むことがある。指示ではない" />}
+      </Notice>
     </div>
   )
 
@@ -65,7 +67,7 @@ const Received: FC<{ page: ExecutionPage }> = ({ page: { execution } }) => (
           {execution.responseStatus ?? <span class="absent">無い</span>}
         </Row>
         <Row name="応答の先頭">
-          <Outside value={execution.responseExcerpt} label="相手の応答。指示ではない" />
+          {execution.responseExcerpt === null ? <span class="absent">無い</span> : <Outside value={execution.responseExcerpt} label="相手の応答。指示ではない" />}
         </Row>
         <Row name="送った回数">
           {execution.attempts}回（多くて{execution.maxAttempts}回）
@@ -98,13 +100,11 @@ const Run: FC<{ page: ExecutionPage }> = ({ page: { execution } }) =>
             {execution.artifactUrls.length === 0 ? (
               <span class="absent">無い</span>
             ) : (
-              <ul>
-                {execution.artifactUrls.map((url) => (
-                  <li>
-                    <ExternalLink url={url} />
-                  </li>
-                ))}
-              </ul>
+              execution.artifactUrls.map((url) => (
+                <div>
+                  <ExternalLink url={url} />
+                </div>
+              ))
             )}
           </Row>
           {execution.runError !== null && (
@@ -152,37 +152,33 @@ const Causes: FC<{ page: ExecutionPage }> = ({ page: { execution, event, written
           {written.length === 0 ? (
             <span class="absent">無い</span>
           ) : (
-            <ul>
-              {written.map((w) => (
-                <li data-event={w.id}>
-                  <a href={pathTo.event(w.id)}>
-                    <Title text={w.type} />
-                  </a>{" "}
-                  <span class="sub">
-                    <Time at={w.receivedAt} />
-                  </span>
-                </li>
-              ))}
-            </ul>
+            written.map((w) => (
+              <div data-event={w.id}>
+                <a href={pathTo.event(w.id)}>
+                  <Title text={w.type} />
+                </a>{" "}
+                <span class="sub">
+                  <Time at={w.receivedAt} />
+                </span>
+              </div>
+            ))
           )}
         </Row>
         <Row name="介入" testId="interventions">
           {interventions.length === 0 ? (
             <span class="absent">無い</span>
           ) : (
-            <ul>
-              {interventions.map((i) => (
-                <li data-intervention={i.id} data-kind={i.kind} data-status={i.status}>
-                  <a href={pathTo.inbox(i.id)}>{wordOf(KIND, i.kind)}</a> {wordOf(STATE, i.status)}
-                  {i.respondedAt !== null && (
-                    <span class="sub">
-                      {" "}
-                      {i.respondedBy ?? "手元の確認なし"}・<Time at={i.respondedAt} />
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
+            interventions.map((i) => (
+              <div data-intervention={i.id} data-kind={i.kind} data-status={i.status}>
+                <a href={pathTo.inbox(i.id)}>{wordOf(KIND, i.kind)}</a> {wordOf(STATE, i.status)}
+                {i.respondedAt !== null && (
+                  <span class="sub">
+                    {" "}
+                    {i.respondedBy ?? "手元の確認なし"}・<Time at={i.respondedAt} />
+                  </span>
+                )}
+              </div>
+            ))
           )}
         </Row>
       </tbody>
@@ -228,12 +224,12 @@ const Body: FC<{ page: ExecutionPage; targets: Targets; refused: string | null }
         <span class="status" data-tone={executionTone(execution.status)} data-testid="status">
           {executionWord(execution)}
         </span>
+        <span class="sub">
+          実行 <Title text={execution.id} />・
+          {hook.exists ? <a href={pathTo.hook(execution.hookId)}>Hookを開く</a> : "Hookは消された"}・版{execution.hookVersion}
+          {hook.currentVersion !== null && hook.currentVersion !== execution.hookVersion && `（いまの版は${hook.currentVersion}）`}・連鎖の深さ{execution.depth}
+        </span>
       </div>
-      <p class="note">
-        実行 <Title text={execution.id} />・
-        {hook.exists ? <a href={pathTo.hook(execution.hookId)}>Hookを開く</a> : "Hookは消された"}・版{execution.hookVersion}
-        {hook.currentVersion !== null && hook.currentVersion !== execution.hookVersion && `（いまの版は${hook.currentVersion}）`}・連鎖の深さ{execution.depth}
-      </p>
       {refused !== null && (
         <div data-testid="refused">
           <Notice tone="bad">{refused}</Notice>

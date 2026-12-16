@@ -13,9 +13,11 @@ import { errorWord, executionTone, executionWord, runTone, runWord } from "../..
 const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }> = ({ filter, hooks, problems }) => (
   <form method="get" action="/executions" class="inline-form" data-testid="filters">
     <Problems problems={problems} />
-    <label>
-      <span class="field">Hook</span>
-      <select name="hook">
+    <div>
+      <label class="field" for="filter-hook">
+        Hook
+      </label>
+      <select name="hook" id="filter-hook">
         <option value="">すべて</option>
         {hooks.map((hook) => (
           <option value={hook.id} selected={hook.id === filter.hookId}>
@@ -29,10 +31,12 @@ const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }
           </option>
         )}
       </select>
-    </label>
-    <label>
-      <span class="field">状態</span>
-      <select name="status">
+    </div>
+    <div>
+      <label class="field" for="filter-status">
+        状態
+      </label>
+      <select name="status" id="filter-status">
         <option value="">すべて</option>
         {STATUSES.map((status) => (
           <option value={status} selected={status === filter.status}>
@@ -40,10 +44,12 @@ const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }
           </option>
         ))}
       </select>
-    </label>
-    <label>
-      <span class="field">相手の仕事</span>
-      <select name="runState">
+    </div>
+    <div>
+      <label class="field" for="filter-run-state">
+        相手の仕事
+      </label>
+      <select name="runState" id="filter-run-state">
         <option value="">すべて</option>
         {RUN_STATES.map((state) => (
           <option value={state} selected={state === filter.runState}>
@@ -51,7 +57,7 @@ const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }
           </option>
         ))}
       </select>
-    </label>
+    </div>
     <button class="button" type="submit">
       絞る
     </button>
