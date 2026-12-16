@@ -1,10 +1,13 @@
 # observation
 
+observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). The plan is to observe any external system, not only GitHub, and to start work when its state changes. Today it observes GitHub only, and this README describes only what works today. The requirements for observing other systems are in [docs/requirements.md](docs/requirements.md). They describe planned work, not features you can use now.
+
 See the issues and pull requests of all your repositories, across your GitHub accounts, in one place. A GitHub App you create sends their webhooks to a Worker in your own Cloudflare account, and the Worker keeps them in a D1 database.
 
 - **You need** a GitHub account, a Cloudflare account with a domain in it, and [Bun](https://bun.sh). [Full list](#what-you-need)
 - **It costs** what Cloudflare charges for Workers and D1. Both have a free plan, which we have not tested. Workers Paid starts at $5 a month. [Details](#cost)
 - **The pages are in Japanese only** for now. So are the output of the scripts and most API error messages
+- **One installation is for one person.** It is not a multi-user service
 
 observation is an unofficial tool. It is not affiliated with, endorsed by, or supported by GitHub, Cloudflare, or Void.
 

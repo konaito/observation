@@ -1,10 +1,13 @@
 # observation
 
+observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げる予定です。いま観測できるのはGitHubだけで、このREADMEもいま動く機能だけを書いています。GitHub以外を観測するための要件は[docs/requirements.md](docs/requirements.md)にあります。そこに書いた機能は、まだ使えません。
+
 自分のGitHubのアカウントにある全部のリポジトリのissueとPRを、1か所で見るための道具です。自分で作ったGitHub Appが、自分のCloudflareアカウントのWorkerにwebhookを送ります。Workerはそれをデータベース（D1）に積みます。
 
 - **要るもの**は、GitHubのアカウント、ドメインを入れてあるCloudflareアカウント、[Bun](https://bun.sh)です。[全部の一覧](#要るもの)
 - **費用**は、CloudflareのWorkersとD1の料金です。どちらにも無料プランがありますが、無料プランでは試していません。Workers Paidは月5ドルからです。[内訳](#費用)
 - **画面の言葉は、いまは日本語だけです。** 台本の出力と、APIのほとんどのエラーの文も日本語です
+- **1つの導入は1人用です。** 複数人で使うサービスではありません
 
 observationは非公式の道具です。GitHub、Cloudflare、Voidのどれとも関係がなく、承認や支援も受けていません。
 

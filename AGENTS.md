@@ -2,6 +2,8 @@
 
 自分の GitHub App が受けた issue と PR の webhook を、自分の Cloudflare の D1 に積んで見る、セルフホストの道具。仕組み、入れ方、設定のキーは README.md（日本語は README.ja.md）にある。
 
+いま動くのは GitHub の観測だけである。GitHub 以外も観測し、状態の変化から仕事を始める基盤にするための要件は docs/requirements.md にあり、まだ作っていない。
+
 ## 正本と、書かないもの
 
 - この repo が開発の正本である。issue、PR、コードの変更はここで行う。それぞれの導入先の設定とデプロイは、この repo に置かない
