@@ -1,4 +1,5 @@
-import type { Executor, Json, Observation, SourceAdapter, Statement } from "./types"
+import { resourceId } from "./ids"
+import type { EventDraft, Executor, Json, Observation, ResourceDraft, SourceAdapter, Statement } from "./types"
 
 export type RecordResult = {
   events: { dedupKey: string; id: number | null }[]
@@ -34,26 +35,199 @@ export type StoredEvent = {
 
 export type StoredRelation = { fromId: string; origin: string; toId: string; type: string }
 
+export type StoredRelations = { outgoing: StoredRelation[]; incoming: StoredRelation[] }
+
+// https://developers.cloudflare.com/d1/platform/limits/
+export const D1_MAX_PARAMS = 100
+export const D1_MAX_SQL_BYTES = 100_000
+
+export const READ_LIMIT_MAX = 1000
+
+const RELATION_COLUMNS = 4
+const RELATION_GUARD_PARAMS = 2
+export const RELATIONS_PER_INSERT = Math.floor((D1_MAX_PARAMS - RELATION_GUARD_PARAMS) / RELATION_COLUMNS)
+
+const toJson = (value: { [key: string]: Json } | null) => (value === null ? null : JSON.stringify(value))
+
+function insertEvent(source: string, event: EventDraft, receivedAt: number): Statement {
+  return {
+    sql: "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, dedup_key) DO NOTHING RETURNING id",
+    params: [
+      source,
+      event.type,
+      event.dedupKey,
+      event.resourceExternalId === null ? null : resourceId(source, event.resourceExternalId),
+      event.actor,
+      event.occurredAt,
+      receivedAt,
+      toJson(event.before),
+      toJson(event.after),
+      event.payload,
+    ],
+  }
+}
+
+function upsertResource(source: string, statesKeptOnTie: readonly string[], draft: ResourceDraft, receivedAt: number): Statement {
+  const state =
+    statesKeptOnTie.length === 0
+      ? "excluded.state"
+      : `CASE WHEN excluded.updated_at = resources.updated_at AND resources.state IN (${statesKeptOnTie.map(() => "?").join(", ")}) THEN resources.state ELSE excluded.state END`
+  return {
+    sql:
+      "INSERT INTO resources (id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      `ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, url = excluded.url, state = ${state}, data = excluded.data, ` +
+      "created_at = coalesce(excluded.created_at, resources.created_at), updated_at = excluded.updated_at, observed_at = excluded.observed_at " +
+      "WHERE excluded.updated_at >= resources.updated_at RETURNING id",
+    params: [
+      resourceId(source, draft.externalId),
+      source,
+      draft.type,
+      draft.externalId,
+      draft.title,
+      draft.url,
+      draft.state,
+      JSON.stringify(draft.data),
+      draft.createdAt,
+      draft.updatedAt,
+      receivedAt,
+      ...statesKeptOnTie,
+    ],
+  }
+}
+
+// 遅れて届いた古い delivery が、新しい版の関連を入れ直さないようにするため
+function replaceRelations(source: string, draft: ResourceDraft): Statement[] {
+  const fromId = resourceId(source, draft.externalId)
+  const guard = "(SELECT updated_at FROM resources WHERE id = ?) = ?"
+  const guardParams = [fromId, draft.updatedAt]
+  return (draft.relationSets ?? []).flatMap((set) => {
+    const inserts: Statement[] = []
+    for (let i = 0; i < set.relations.length; i += RELATIONS_PER_INSERT) {
+      const rows = set.relations.slice(i, i + RELATIONS_PER_INSERT)
+      inserts.push({
+        sql: `INSERT INTO resource_relations (from_id, origin, to_id, type) SELECT column1, column2, column3, column4 FROM (VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")}) WHERE ${guard} ON CONFLICT DO NOTHING`,
+        params: [...rows.flatMap((r) => [fromId, set.origin, r.toId, r.type]), ...guardParams],
+      })
+    }
+    return [{ sql: `DELETE FROM resource_relations WHERE from_id = ? AND origin = ? AND ${guard}`, params: [fromId, set.origin, ...guardParams] }, ...inserts]
+  })
+}
+
 export function planRecord<Env, Accepted>(adapter: SourceAdapter<Env, Accepted>, observation: Observation, receivedAt: number): Statement[] {
-  throw new Error("not implemented")
+  const kept = adapter.statesKeptOnTie ?? []
+  return [
+    ...observation.events.map((e) => insertEvent(adapter.id, e, receivedAt)),
+    ...observation.resources.map((r) => upsertResource(adapter.id, kept, r, receivedAt)),
+    ...observation.resources.flatMap((r) => replaceRelations(adapter.id, r)),
+  ]
 }
 
 export async function record<Env, Accepted>(exec: Executor, adapter: SourceAdapter<Env, Accepted>, observation: Observation, receivedAt: number): Promise<RecordResult> {
-  throw new Error("not implemented")
+  const statements = planRecord(adapter, observation, receivedAt)
+  for (const s of statements) assertD1Limits(s)
+  const results = await exec.batch(statements)
+  const resourceOffset = observation.events.length
+  return {
+    events: observation.events.map((e, i) => {
+      const id = results[i].rows[0]?.id
+      return { dedupKey: e.dedupKey, id: typeof id === "number" ? id : null }
+    }),
+    resources: observation.resources.map((r, i) => ({ id: resourceId(adapter.id, r.externalId), written: results[resourceOffset + i].rows.length > 0 })),
+  }
+}
+
+const iso = (ms: number) => new Date(ms).toISOString()
+const parseObject = (value: unknown) => (value === null ? null : (JSON.parse(value as string) as { [key: string]: Json }))
+
+function assertReadLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > READ_LIMIT_MAX) throw new RangeError(`limit must be an integer from 1 to ${READ_LIMIT_MAX}: ${limit}`)
+}
+
+type ResourceRow = {
+  id: string
+  source: string
+  type: string
+  external_id: string
+  title: string | null
+  url: string | null
+  state: string | null
+  data: string
+  created_at: number | null
+  updated_at: number
+  observed_at: number
 }
 
 export async function readResource(exec: Executor, id: string): Promise<StoredResource | null> {
-  throw new Error("not implemented")
+  const [result] = await exec.batch([
+    { sql: "SELECT id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at FROM resources WHERE id = ?", params: [id] },
+  ])
+  const row = result.rows[0] as ResourceRow | undefined
+  if (!row) return null
+  return {
+    id: row.id,
+    sourceId: row.source,
+    type: row.type,
+    externalId: row.external_id,
+    title: row.title,
+    url: row.url,
+    state: row.state,
+    data: JSON.parse(row.data) as { [key: string]: Json },
+    createdAt: row.created_at === null ? null : iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+    observedAt: iso(row.observed_at),
+  }
+}
+
+type EventRow = {
+  id: number
+  source: string
+  type: string
+  dedup_key: string
+  resource_id: string | null
+  actor: string | null
+  occurred_at: number
+  received_at: number
+  before: string | null
+  after: string | null
 }
 
 export async function readEvents(exec: Executor, resourceId: string, limit: number): Promise<StoredEvent[]> {
-  throw new Error("not implemented")
+  assertReadLimit(limit)
+  const [result] = await exec.batch([
+    {
+      sql: "SELECT id, source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after FROM observation_events WHERE resource_id = ? ORDER BY occurred_at DESC, id DESC LIMIT ?",
+      params: [resourceId, limit],
+    },
+  ])
+  return (result.rows as EventRow[]).map((row) => ({
+    id: row.id,
+    sourceId: row.source,
+    type: row.type,
+    resourceId: row.resource_id,
+    actor: row.actor,
+    occurredAt: iso(row.occurred_at),
+    receivedAt: iso(row.received_at),
+    deduplicationKey: row.dedup_key,
+    before: parseObject(row.before),
+    after: parseObject(row.after),
+  }))
 }
 
-export async function readRelations(exec: Executor, resourceId: string, limit: number): Promise<StoredRelation[]> {
-  throw new Error("not implemented")
+type RelationRow = { from_id: string; origin: string; to_id: string; type: string }
+
+const toRelation = (row: RelationRow): StoredRelation => ({ fromId: row.from_id, origin: row.origin, toId: row.to_id, type: row.type })
+
+export async function readRelations(exec: Executor, resourceId: string, limit: number): Promise<StoredRelations> {
+  assertReadLimit(limit)
+  const [outgoing, incoming] = await exec.batch([
+    { sql: "SELECT from_id, origin, to_id, type FROM resource_relations WHERE from_id = ? ORDER BY origin, to_id, type LIMIT ?", params: [resourceId, limit] },
+    { sql: "SELECT from_id, origin, to_id, type FROM resource_relations WHERE to_id = ? ORDER BY rowid LIMIT ?", params: [resourceId, limit] },
+  ])
+  return { outgoing: (outgoing.rows as RelationRow[]).map(toRelation), incoming: (incoming.rows as RelationRow[]).map(toRelation) }
 }
 
 export function assertD1Limits(statement: Statement): void {
-  throw new Error("not implemented")
+  if (statement.params.length > D1_MAX_PARAMS) throw new RangeError(`statement has ${statement.params.length} bound parameters; D1 allows ${D1_MAX_PARAMS}`)
+  const bytes = new TextEncoder().encode(statement.sql).length
+  if (bytes > D1_MAX_SQL_BYTES) throw new RangeError(`statement is ${bytes} bytes; D1 allows ${D1_MAX_SQL_BYTES}`)
 }
