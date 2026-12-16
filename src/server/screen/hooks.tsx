@@ -295,24 +295,17 @@ const DiffValue: FC<{ value: unknown }> = ({ value }) => {
 }
 
 export const Differences: FC<{ items: Difference[] }> = ({ items }) => (
-  <table class="cards" data-testid="differences">
-    <thead>
-      <tr>
-        <th>path</th>
-        <th>前の版</th>
-        <th>いまの版</th>
-      </tr>
-    </thead>
+  <table class="kv" data-testid="differences">
     <tbody>
       {items.map(({ path, before, after }) => (
         <tr data-path={path}>
-          <td class="main-cell">
+          <th scope="row">
             <code>{visibleText(path === "" ? "（全体）" : path)}</code>
-          </td>
+          </th>
           <td>
+            <div class="row-meta">前の版</div>
             <DiffValue value={before} />
-          </td>
-          <td>
+            <div class="row-meta">いまの版</div>
             <DiffValue value={after} />
           </td>
         </tr>
