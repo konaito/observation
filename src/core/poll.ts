@@ -1,30 +1,45 @@
+import { LIMITED_DEFAULT_MS, LIMITED_MAX_MS, LIMITED_MIN_MS } from "./hooks/classify"
 import { assertD1Limits, planRecord } from "./store"
+import type { StoredResource } from "./store"
 import type { AdapterIdentity, Executor, Observation, Statement } from "./types"
 
 export class PollError extends Error {
   constructor(
-    readonly kind: "limited",
+    readonly kind: "limited" | "auth" | "config",
     message: string,
-    readonly retryAt?: number,
+    readonly retryAt: number | null = null,
   ) {
     super(message)
   }
 }
 
+export type PollContext = {
+  /** batch の回数を数え、cost.queries を超えたら投げる */
+  exec: Executor
+  /** 回数を数え、cost.requests を超えたら投げる。外への要求は、どれもこれで送る */
+  fetch: (input: string, init?: RequestInit) => Promise<Response>
+  /** この Poller の adapter.id の Resource を external_id で引く。100件まで。1回の batch として cost.queries に数える */
+  previous(externalIds: string[]): Promise<Map<string, StoredResource>>
+}
+
+/** position は GET /api/hooks が返すので、秘密の値を入れない。more が true なら、everyMinutes を待たずに次の tick で続きを読む */
+export type PollResult = { observation: Observation; position: string; more?: boolean }
+
 export type Poller = {
   name: string
   everyMinutes: number
   adapter: AdapterIdentity
-  poll(position: string | null, now: number): Promise<{ observation: Observation; position: string }>
+  /** 1回の poll で使う上限。取り合いと結果の書き込みの2回は含まない。省くと { queries: 0, requests: 1 } */
+  cost?: { queries: number; requests: number }
+  /** 設定と認証の値の指紋（src/sources/credentials.ts の fingerprint）。auth か config で止まった後に変われば戻す */
+  fingerprint?: string
+  poll(position: string | null, now: number, ctx: PollContext): Promise<PollResult>
 }
 
 const MINUTE = 60_000
 export const POLLS_PER_TICK = 2
 export const POLL_LEASE_MS = MINUTE
 export const POLL_MAX_INTERVAL_MS = 24 * 60 * MINUTE
-export const LIMITED_DEFAULT_MS = 60 * MINUTE
-export const LIMITED_MIN_MS = 5 * MINUTE
-export const LIMITED_MAX_MS = 7 * 24 * 60 * MINUTE
 export const POLL_ERROR_MAX = 200
 // 2の16乗分の間隔は、最小の5分でも1日を超える
 const BACKOFF_EXPONENT_MAX = 16
@@ -86,13 +101,18 @@ async function write(exec: Executor, statements: Statement[]): Promise<void> {
   await exec.batch(statements)
 }
 
+const notYet = (): never => {
+  throw new Error("まだ無い: #48")
+}
+const CONTEXT: PollContext = { exec: { batch: notYet }, fetch: notYet, previous: notYet }
+
 async function runOne(exec: Executor, poller: Poller, job: Claimed, now: number, lease: number): Promise<void> {
   let outcome: Statement[]
   try {
-    const { observation, position } = await poller.poll(job.position, now)
+    const { observation, position } = await poller.poll(job.position, now, CONTEXT)
     outcome = [...planRecord(poller.adapter, observation, now), succeeded(poller, position, now, lease)]
   } catch (error) {
-    outcome = [error instanceof PollError ? limited(poller, error, now, lease) : failed(poller, error, now, lease)]
+    outcome = [error instanceof PollError && error.kind === "limited" ? limited(poller, error, now, lease) : failed(poller, error, now, lease)]
   }
   try {
     await write(exec, outcome)

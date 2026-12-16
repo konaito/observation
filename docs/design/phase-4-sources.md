@@ -121,7 +121,7 @@ flowchart TB
   "sources": [
     { "id": "gmail", "kind": "gmail", "credential": "default", "labels": ["INBOX"] },
     { "id": "gcal", "kind": "gcal", "credential": "default", "calendars": ["owner@example.com"], "minutesSource": "meeting" },
-    { "id": "meeting", "kind": "meeting", "credential": "default", "senders": ["notes@example.com"] },
+    { "id": "meeting", "kind": "meeting", "credential": "default", "senders": ["notes@example.com"], "expose": ["event.payload.text"] },
     { "id": "slack", "kind": "slack", "credential": "default", "workspace": "example", "channels": ["C0123456789"] },
     { "id": "freee", "kind": "freee", "credential": "default", "companyId": 1234567 }
   ]
@@ -132,18 +132,21 @@ flowchart TB
 
 | キー | 必須 | 中身 |
 | --- | --- | --- |
-| `id` | 要る | sourceの値（Phase 1の4.1の実体のid）。英小文字、数字、`-`で2〜32文字。`kind`と同じ名前を勧める |
+| `id` | 要る | sourceの値（Phase 1の4.1の実体のid）。英小文字で始め、英小文字、数字、`-`で2〜32文字。`kind`と同じ名前を勧める |
 | `kind` | 要る | Adapterの種類。`gmail`、`gcal`、`meeting`、`slack`、`freee`のどれか。Eventのtypeと関連のoriginの頭になる |
-| `credential` | Slack以外は要る | 5章のsecretの中の名前 |
+| `credential` | Slack以外は要る | 5章のsecretの中の名前。英小文字で始め、英小文字、数字、`-`で1〜24文字。Slackで省くと`default` |
 | `everyMinutes` | 省ける | Pollingの間隔。種類ごとの既定と下限は7章にある |
 | `retentionDays` | 省ける | 保持期間。既定90、1〜3650（9章） |
 | `expose` | 省ける | 既定では出さない項目のうち、出してよい項目のpath（8章） |
 
 - `id`と`kind`は、Resourceのidと主キー、Eventのtypeに入るので、後から変えない。同じ種類を2つ持つときは、`gmail-work`のように別の`id`にする
-- `id`に、Phase 2の10.4で予約した名前（`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`）と、4.3で予約する`source`は使えない。`access.eventClients`の`source`と同じ名前も使えない
+- `id`に、Phase 2の10.4で予約した名前（`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`）と、4.3で予約する`source`と、保持期間のPollerの名前の`retention`は使えない。`jobs`の行はPollerの名前で分かれるので、`retention`を許すと、2つのPollerの名前が重なり、`runPollers`が投げて全部のPollerが止まる。`access.eventClients`の`source`と同じ名前も使えない
 - 種類ごとのキーは7章にある。取得範囲のキー（`labels`、`calendars`、`senders`、`channels`、`companyId`）は必ず書く。書かなければ設定の検査で止める。既定で何かを読むことを避けるためである
-- `lib/settings.ts`が検査し、varsの`SOURCES`にJSONの文字列で渡す。varsは5KBまでなので、検査で大きさも見る
-- 種類ごとの検査は`src/sources/<kind>/settings.ts`に置き、`lib/settings.ts`はそれを呼ぶだけにする。種類を足す人が`lib/settings.ts`を書き換えずに済むようにするためである
+- `credential`を24文字までの小文字にするのは、秘密の値を貼り間違えたときに、varsに入る前に止めるためである。SlackのSigning Secretは32桁の16進である。検査の文には、書いた値を出さない
+- `lib/settings.ts`が検査し、省いたキーに既定を入れて、varsの`SOURCES`にJSONの文字列で渡す。`sources`が無ければ`[]`である
+- varsは1つ5KBまでなので、`SOURCES`がUTF-8で5,000バイトを超えたら検査で止める。1KBを1,000と1,024のどちらで数えるかは文書に無いので、小さいほうにする
+- 種類ごとの検査、既定、範囲のキー、secretの名前は`src/sources/<kind>/settings.ts`に置き、`src/sources/kinds.ts`の表に並べる。`lib/settings.ts`はその表を読むだけにする。種類を足す人が`lib/settings.ts`を書き換えずに済むようにするためである
+- `kinds.ts`を`registry.ts`と分けるのは、`void.config.ts`が設定を読むときに、`registry.ts`の先のWorkerのコードを読み込まないためである
 
 Phase 2の10.4に、次を足す。`POST /api/events`の`type`の頭に、`gmail`、`gcal`、`meeting`、`slack`、`freee`、`source`を使えない。外から送ったEventが、Sourceの観測や停止の知らせとして動くのを防ぐためである。
 
@@ -244,7 +247,7 @@ Phase 2の9.3の動きに、次を足す。
 | ほかの例外 | `failures`に1を足し、`last_error` | Phase 2の9.3のとおり、間隔を2倍ずつ1日まで伸ばす |
 
 - 止まったPollerは、`fingerprint`が`stopped_fingerprint`と違えば、次のtickで戻す。`stopped_*`を消し、`next_at`を今にする。認証の値を入れ直すか、設定を直して出し直せば、それだけで戻る。戻すAPIは作らない
-- `fingerprint`は、Sourceの設定のJSONと認証の値のJSONをつないだもののSHA-256の先頭16文字である。指紋から元の値は戻せない
+- `fingerprint`は、Sourceの設定と認証の値を並べた配列のJSONの、SHA-256の先頭16文字である。作る関数は`src/sources/credentials.ts`の`fingerprint`で、`registry.ts`がPollerに付ける。指紋から元の値は戻せない
 - `last_error`は200文字で切る。Adapterは、応答の本文とトークンを`last_error`に入れない。`GET /api/sources`が返すためである
 - 1回のtickでPollerに使える量は、D1の問い合わせ8回と外への要求30までにする（12章）
 - 始めに、登録したPollerの`jobs`の行を、主キーの1つの文でまとめて読む（1回）。期限と、止まった行の`stopped_fingerprint`は、この読みで見る
@@ -272,20 +275,23 @@ Phase 2の7.4の`hook.stopped`と同じ形にする。
 
 ### 4.4 前の状態と、最後に受けた時刻
 
-`src/core/store.ts`に2つの関数を足す。
+`src/core/store.ts`に3つの関数を足す。
 
 | 関数 | 中身 |
 | --- | --- |
 | `readResources(exec, source, externalIds)` | `resources`を主キーで引く。100件まで。`ctx.previous`の中身 |
-| `lastReceived(exec, sources)` | sourceごとに`SELECT received_at FROM observation_events WHERE source = ? ORDER BY received_at DESC LIMIT 1`を並べ、1回の`batch`で流す |
+| `lastReceivedStatements(sources)` | sourceごとに`SELECT received_at FROM observation_events WHERE source = ? ORDER BY received_at DESC LIMIT 1`の文を返す。流すのは呼ぶ側で、11章の`GET /api/sources`が`jobs`を読む文と同じ`batch`に並べる |
+| `lastReceived(sources, results)` | 上の文の結果から、sourceごとの最後の時刻を作る。1件も受けていないsourceはnull |
 
-`lastReceived`のために、`observation_events`に`(source, received_at)`の索引を足す。Phase 2の8.3のとおり、`max(...)`に`WHERE`を付けた文は表を全部読むので使わない。この索引は保持期間の削除（9章）にも使う。Eventを1件書くたびに、索引の行が1つ増える（12章）。
+`lastReceivedStatements`のために、`observation_events`に`(source, received_at)`の索引を足す。Phase 2の8.3のとおり、`max(...)`に`WHERE`を付けた文は表を全部読むので使わない。この索引は保持期間の削除（9章）にも使う。Eventを1件書くたびに、索引の行が1つ増える（12章）。
 
 ### 4.5 データ境界と未信頼の印
 
 8章の`exposeScope`を`src/core/boundary.ts`に置き、Phase 2の`src/core/hooks/`を次のように変える。
 
-- `HookDeps`に`boundaries: Record<string, Boundary>`を足す。鍵はsourceの値である。`src/sources/registry.ts`が作る
+- `HookDeps`に`boundaries: Record<string, Boundary>`を足す。鍵はsourceの値である。中身は`src/sources/boundaries.ts`の`sourceBoundaries(env)`が作り、`src/server/hook-env.ts`が入れる
+- 15章のAは`boundaries`を省ける欄で足し、Bが`exposeScope`をつなぐときに必須に変える。決まりの無いSourceは何も出さないので、`boundaries`を入れ忘れると、動いているHookの差し込む値が消える。必須にすれば、入れ忘れを型の検査で見つけられる
+- `PreparedRequest.untrusted`は省ける欄のままにする。足す前に書いた`executions.request`には無いためである
 - `dispatch`、`prepareWaiting`、`tryHook`は、`prepare`の前に`exposeScope`を通したscopeを渡す
 - `prepare`は、`body`の中で未信頼の値を差し込んだ位置を、JSON Pointerの一覧にして`PreparedRequest.untrusted`に入れる
 - `sendDue`は、`untrusted`が空でなければ、`x-observation-untrusted`のheaderを付ける。Hookの`headers`には、この名前を書けない（Phase 2の6.3の`host`などと同じ扱い）
@@ -410,7 +416,7 @@ ResourceをメッセージでなくスレッドにするのはREQ-10の「3日�
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
-| `event.payload.messageId`、`threadId`、`labelIds`、`internalDate`、`direction` | 残す | 出す | いいえ |
+| `event.payload.messageId`、`threadId`、`labelIds`、`internalDate`、`direction`、`event.after.direction` | 残す | 出す | いいえ |
 | `resource.url` | 残す | 出す | いいえ |
 | `event.payload.subject`、`event.after.subject`、`resource.title` | 残す | 出さない | はい |
 | `event.payload.from`、`to`、`cc`、`event.after.from`、`event.actor` | 残す | 出さない | はい |
@@ -462,6 +468,7 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
 | `event.payload.calendarId`、`eventId`、`recurringEventId`、`status`、`start`、`end`、`allDay`、`selfResponse`、`attendeeCount`、`hasConference` | 残す | 出す | いいえ |
+| `event.before`と`event.after`の`start`、`end`、`status`、`attendeeCount` | 残す | 出す | いいえ |
 | `resource.url`（`htmlLink`） | 残す | 出す | いいえ |
 | `resource.title`、`event.payload.summary`、`event.before.summary`、`event.after.summary` | 残す | 出さない | はい |
 | `event.payload.location` | 残す | 出さない | はい |
@@ -552,7 +559,7 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
-| `event.payload.channel`、`ts`、`threadTs`、`subtype`、`eventId`、`eventTime`、`user`、`botId`、`event.actor` | 残す | 出す | いいえ |
+| `event.payload.channel`、`ts`、`threadTs`、`subtype`、`eventId`、`eventTime`、`user`、`botId`、`event.actor`、`event.after.state` | 残す | 出す | いいえ |
 | `resource.url` | 残す | 出す | いいえ |
 | `event.payload.text`、`resource.data.text` | 残す | 出さない | はい |
 | 添付のファイル、リアクション | 残さない | | |
@@ -594,6 +601,7 @@ freeeの一覧には更新時刻が無い（2章）。そのため、状態で�
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
 | 取引の`dealId`、`companyId`、`status`、`amount`、`dueAmount`、`issueDate`、`dueDate`、`paymentDate` | 残す | 出す | いいえ |
+| 取引の`event.before`の`status`、`amount`、`dueAmount`、`dueDate`と、`event.after`の同じ4つと`paymentDate` | 残す | 出す | いいえ |
 | 取引の`partnerId`、`refNumber` | 残す | 出さない | いいえ |
 | 明細の`txnId`、`date`、`amount`、`walletableType`、`walletableId`、`status` | 残す | 出す | いいえ |
 | 明細の`description`（振込人の名前など） | 残す | 出さない | はい |
@@ -635,23 +643,24 @@ freeeの一覧には更新時刻が無い（2章）。そのため、状態で�
 
 ```ts
 export type FieldRule = { path: string; exposed: boolean; untrusted: boolean }
-export type Boundary = { rules: FieldRule[]; expose: string[] }
+export type Boundary = { rules: readonly FieldRule[]; expose: readonly string[] }
 export function exposeScope(scope: Scope, boundary: Boundary | undefined): { scope: Scope; untrusted: string[] }
 ```
 
 - `path`は条件の`path`と同じ書き方である。`*`は1段の名前か番号に当たる。最後に置いた`**`は、その下の全部に当たる
+- 決まりは、その`path`の値と、その下の全部に当たる。7章の表の`event.payload.organizer`のように、値がオブジェクトや配列の項目を1行で書くためである
 - 決まりの対象は、Sourceの中身を持つ値である。`event.actor`、`event.before`、`event.after`、`event.payload`、`resource.title`、`resource.url`、`resource.data`、`resource.detail`が当たる
 - id、type、source、dedup_key、時刻、`resource.state`、`hook.*`、`execution.*`は、決まりにかかわらず出す。外部サービスの中身を持たないためである
-- 値ごとに、当たる決まりのうちpathが最も長いものの`exposed`で出すかを決める。`expose`にあるpathは出す
+- 値ごとに、当たる決まりのうちpathが最も長いものの`exposed`で出すかを決める。`expose`にあるpathの値と、その下の全部は出す。`expose`には、種類の決まりの`path`と同じ文字列だけを書ける
 - 当たる決まりのどれかが`untrusted`なら、その値は未信頼である
 - 決まりの無いSourceは、対象の値を1つも出さない。既定を狭くするためである
 - `exposeScope`は、出さない値をscopeから消したscopeと、残した値のうち未信頼の値のpathの一覧を返す
 
-決まりの置き場は`src/sources/<kind>/boundary.ts`で、7章の表をそのまま書く。表と決まりが同じであることを、Adapterのテストで見る。`src/sources/registry.ts`が、Sourceの実体ごとに、種類の決まりと設定の`expose`を合わせて`Boundary`を作る。
+決まりの置き場は`src/sources/<kind>/boundary.ts`で、7章の表をそのまま書く。表と決まりが同じであることを、Adapterのテストで見る。`src/sources/boundaries.ts`の`sourceBoundaries(env)`が、varsの`SOURCES`の実体ごとに、種類の決まりと設定の`expose`を合わせて`Boundary`を作る。8.3のSourceの決まりも、この関数が足す。
 
 ### 8.3 Phase 2からあるSource
 
-Phase 2のHookの動きを変えないよう、既にあるSourceには全部を出す決まりを明示して付ける。
+Phase 2のHookの動きを変えないよう、既にあるSourceには全部を出す決まりを明示して付ける。決まりの無いSourceは何も出さないので、ここから漏れたSourceのHookは、値を差し込めなくなる。いまEventを書くSourceが1つも漏れていないことを、`test/sources/boundaries.test.ts`で見る。
 
 | source | 出す | 未信頼 |
 | --- | --- | --- |
@@ -758,13 +767,13 @@ DELETE FROM resources WHERE id IN (
 - Meetのメモは、予定に添付され（2章）、メールにも同じ文書のリンクが入る。議事録のexternal_idを`doc/<文書のid>`にしているので、Calendarの側が添付の`fileId`から同じidを作れば、予定と議事録がつながる。CalendarはMeetのメモ以外の文書も添付として指すが、それは「添付がある」という事実で、誤りではない
 - typeを要件の5章の例`generated`にしないのは、添付だけでは「会議がその文書を生んだ」とまでは言えないためである
 - Calendarの側が議事録のidを作るには、議事録の実体のidを知る必要がある。設定の`minutesSource`に書く
-- GitHubのURLからidを作る関数（Phase 1の7.3の申し送り）は、`src/sources/github/url.ts`の`githubIdFromUrl(url, rules)`に置く。`github.com/<owner>/<repo>/(issues|pull)/<番号>`だけを読み、`REPO_ALIASES`のstoredの名前にする。ownerが`ALLOWED_ACCOUNTS`に無いURLは指さない。SlackとMeetの側は、`src/sources/registry.ts`から渡された関数を使い、`src/sources/github/`を直接importしない
+- GitHubのURLからidを作る関数（Phase 1の7.3の申し送り）は、`src/sources/github/url.ts`の`githubIdFromUrl(url, rules)`に置く。`https://github.com/<owner>/<repo>/(issues|pull)/<番号>`だけを読み、`REPO_ALIASES`のstoredの名前にする。番号の後の`/files`、`?`、`#`は読み飛ばす。ownerが`ALLOWED_ACCOUNTS`に無いURLは指さない。改名した先のownerが違うときは、受け口と同じく、いまの名前のownerで見る。別名に無いrepoの大文字と小文字は、URLに書いてあるまま使う。SlackとMeetの側は、`src/sources/registry.ts`から渡された関数を使い、`src/sources/github/`を直接importしない
 
 ### 10.3 書かない関連
 
 - ZoomやOtterの議事録のメールと、Calendarの予定。メールに予定のidも会議のidも入ることを文書が書いていない（2章）。題と時刻で結ぶのは推測である
 - メールとfreeeの取引。取引先の名前や金額で結ぶのは推測である
-- freee請求書と取引は、請求書の`deal_id`で結べる。請求書を観測するかが決まってから足す（16.2）
+- freee請求書と取引。請求書の`deal_id`で結べるが、Phase 4では請求書を観測しない（16.2）
 
 推測の候補はPhase 5のAIが示せる。人が確かめて書く道（REQ-02のManualの関連）は、Phase 5かPhase 6で作る。
 
@@ -799,7 +808,7 @@ DELETE FROM resources WHERE id IN (
 
 - 載せるのは、`sources`の実体、`github`、Phase 2のwatch、`access.eventClients`のsource、`manual`である。`schedule`、`hook`、`source`は載せない
 - `state`は、`stopped`（止まった）、`failing`（`failures`が1以上）、`active`のどれかである
-- 1回の`batch`で読む。`jobs`の`tick`と`poll:<id>`の行を主キーで引く文と、4.4の`lastReceived`の文である。`observation_events`を全部読む文は無い
+- 1回の`batch`で読む。`jobs`の`tick`と`poll:<id>`の行を主キーで引く文と、4.4の`lastReceivedStatements`の文である。`observation_events`を全部読む文は無い
 - `lastError`は4.2のとおり200文字までで、トークンと応答の本文を含まない
 - 権限はPhase 2の10.2の表に1行足す。GETは、人、`apiClientIds`、`hookClientIds`が読める。`eventClients`は読めない
 - `scope`は設定の値をそのまま返す。ラベル、カレンダー、チャンネルのidは本人の導入の中の値で、Accessの裏で返す
@@ -808,14 +817,20 @@ DELETE FROM resources WHERE id IN (
 
 ### 12.1 1回のtick
 
-Phase 2の8.2の表のうち、Pollingの段を次のように変える。ほかの段は変えない。
+Phase 2の8.2の表を次のように変える。ほかの段は変えない。
 
-| 段 | 1回のtickで行う量 | D1の問い合わせ |
-| --- | --- | --- |
-| Phase 2の8.2のPolling | 2つまで。取り合いと、結果の書き込み | 4 |
-| Phase 4のPollingと保持期間 | 4.2の量。`jobs`を読む1回に、Pollerごとの`2 + cost.queries`を足し、8回まで | 8 |
+| 段 | Phase 2の問い合わせ | 変えた後 | 変える所 |
+| --- | --- | --- | --- |
+| Pollingと保持期間 | 5 | 8 | 4.2の量。`jobs`を読む1回に、Pollerごとの`2 + cost.queries`を足し、8回までにする |
+| 送信 | 20（10件） | 16（8件） | `SENDS_PER_TICK`を10から8に減らす |
+| Phase 3の結果の読み取り | | 2 | Phase 3で足す |
+| 1回のtickの合計 | 47 | 48 | |
 
-合計は、Phase 2の45から4増えて49になる。無料プランの50に収まる。実装でこの数を超えないことを、15章のGのテストで見る。
+無料プランの50に収まる。Pollingだけを8にすると50になり、Phase 3の分が入らない。そのため15章のBが送信を減らす。送信の上限は1時間300件で、1分に5件である。8件でも足りる。
+
+Phase 2の5には、結果を書けなかったときに理由を書く1回が、Pollerごとに入っている。4.2の`2 + cost.queries`には入っていない。この1回を8回に含めるかは、Bが4.2の動きを作るときに決める。
+
+実装でこの数を超えないことを、15章のGのテストで見る。
 
 Pollerごとの量。
 
@@ -829,7 +844,7 @@ Pollerごとの量。
 | Phase 2のwatch | 0 | 2 | 1 |
 
 - `jobs`を読む1回を足すと、同じtickに入るのは、GmailとCalendar（7回）か、Gmailと議事録とwatch（8回）のような組である。freeeは1つで7回なので、ほかと同じtickには入らない
-- 外への要求は、Phase 2の送信の10と、Pollingの30で、40になる。無料プランの50に収まる
+- 外への要求は、送信の8と、Pollingの30で、38になる。無料プランの50に収まる。Phase 3で足す分は入れていない
 - 期限の来たPollerが量を超えて溜まっても、次のtickに回るだけである。1日のtickは1,440回で、1回に2つ動けば2,880回になる。5つのSourceの1日のpoll（Gmail 288、Calendar 288、議事録144、freee 96、保持期間24）の合計は840回である
 - 無料プランのCPU時間（1回10ミリ秒）に収まるかは、確かめていない。`messages.get`の10件と、Calendarの200件までのJSONを読むためである（17章）
 
@@ -842,10 +857,10 @@ Pollerごとの量。
 | 外部のAPI | Gmail約960回、Calendar約1,440回、議事録約290回、freee約300回 |
 | 積むEvent | 約710件 |
 | D1の書く行 | Eventが1件5行（表、索引3つ、AUTOINCREMENT）で約3,600、Resourceが1件2〜3行で約2,000、`jobs`の書き込みが約840。合わせて約6,400 |
-| D1の読む行 | `ctx.previous`と`lastReceived`で数千 |
+| D1の読む行 | `ctx.previous`と`lastReceivedStatements`で数千 |
 
 - 無料プランの1日の書く行（10万）の約6%である。Phase 2の8.2の約3,700と合わせても約10%である
-- `(source, received_at)`の索引で、GitHubのdeliveryも1件につき書く行が1つ増える
+- `sources`を書かない導入先でも、足した2つの索引の分だけ、書く行が増える。手元のD1の`meta`では、Eventの1件の書き込みが4行から5行に、Resourceの1件の更新が1行から2行になった
 
 ## 13. 新しいAdapterの足し方
 
@@ -885,7 +900,18 @@ Pollerごとの量。
 | `resources_source_observed_idx` | `resources (source, observed_at)` | 9.3 |
 | `jobs`の4列 | `stopped_reason`（text）、`stopped_at`（integer）、`stopped_fingerprint`（text）、`last_success_at`（integer） | 4.2 |
 
-- 既存の`observation_events`に索引を張るので、マイグレーションは既存の行を1回読む。Phase 1の10.2の5万行では、表を足すだけで0.26秒だった。索引を張る時間は測っていない（17章）
+- 既存の`observation_events`と`resources`に索引を張るので、マイグレーションは両方の表の行を1回読み、行の数だけ索引に書く
+- 索引を張る時間を、手元のD1（workerd）で測った。下の表は中央値で、カッコの中は範囲である。`resources`の行は`observation_events`の1割にした。どの回もエラーは無かった。1台の開発機で、ほかの処理で混んだまま（loadは10〜20、10コア）測った
+
+| `observation_events`の行 | 回数 | Eventの索引 | Resourceの索引 | マイグレーションの全部 | Eventの索引の書く行 |
+| --- | --- | --- | --- | --- | --- |
+| 7千 | 5 | 12ミリ秒（9〜14） | 7ミリ秒（6〜10） | 77ミリ秒（63〜84） | 7,001 |
+| 10万 | 5 | 73ミリ秒（63〜80） | 16ミリ秒（14〜19） | 157ミリ秒（153〜178） | 100,001 |
+| 100万 | 5 | 785ミリ秒（656〜844） | 112ミリ秒（85〜119） | 961ミリ秒（804〜1,021） | 1,000,001 |
+| 100万（1件に1KBのpayload） | 3 | 1,218ミリ秒（1,114〜1,313） | 115ミリ秒（111〜116） | 1,415ミリ秒（1,299〜1,493） | 1,000,001 |
+
+- 手元の値は、ネットワークと複製の書き込みを含まないので、本番の下限と見る。100万行で1.5秒なので、D1の1回の問い合わせの上限の30秒までは約20倍ある
+- 先に当たるのは時間でなく、無料プランの1日の書く行（10万）である。D1の料金の文書は、索引を作る問い合わせも書く行に数えると書いている。行の多い導入先では、`observation_events`と`resources`の行の合計が、その日の残りの枠に収まるかを、デプロイの前に見る。枠は00:00 UTCに戻る。有料プランの月の込みの量（5,000万行）には届かない
 - 前の版に戻しても、前の版はこの表と索引と列を読まないので、そのまま動く
 
 ## 15. 実装の分け方
@@ -909,8 +935,8 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 
 | | 仕事 | 触るファイル | 依存 |
 | --- | --- | --- | --- |
-| A | 骨組み | `db/schema.ts`、`db/migrations/`、`env.ts`、`lib/settings.ts`、`observation.config.example.json`、`test/settings.test.ts`、`src/core/poll.ts`・`boundary.ts`・`retention.ts`・`store.ts`・`hooks/types.ts`（型と関数の形だけで、中身は投げる）、`src/sources/<kind>/`の各ファイルの形、`src/sources/google/oauth.ts`と`src/sources/credentials.ts`の形、`src/sources/github/url.ts`（中身まで）と、そのテスト、`test/core/schema.test.ts`、`README.md`と`README.ja.md`（設定のキーの行だけ） | 15.1の表 |
-| B | Core | `src/core/poll.ts`、`store.ts`、`boundary.ts`、`retention.ts`、`hooks/template.ts`、`hooks/dispatch.ts`、`hooks/try.ts`、`hooks/send.ts`と、`test/core/`の同じ名前のテスト | A |
+| A | 骨組み | `db/schema.ts`、`db/migrations/`、`env.ts`、`lib/settings.ts`、`lib/checks.ts`（設定の検査の部品）、`observation.config.example.json`、`test/settings.test.ts`、`src/core/poll.ts`・`boundary.ts`・`retention.ts`・`store.ts`・`hooks/types.ts`（型と関数の形だけで、中身は投げる）、`src/sources/<kind>/`の`settings.ts`と`boundary.ts`（中身まで）と`adapter.ts`の形、`src/sources/settings.ts`・`rules.ts`・`kinds.ts`・`boundaries.ts`（中身まで）、`src/sources/google/oauth.ts`の形、`src/sources/credentials.ts`（secretの読み方と指紋は中身まで、D1の読み書きと暗号は形だけ）、`src/sources/github/url.ts`（中身まで）と、それぞれのテスト、`test/core/schema.test.ts`、`README.md`と`README.ja.md`（設定のキーの行だけ） | 15.1の表 |
+| B | Core | `src/core/poll.ts`、`store.ts`、`boundary.ts`、`retention.ts`、`hooks/types.ts`（`boundaries`を必須にする）、`hooks/template.ts`、`hooks/dispatch.ts`、`hooks/try.ts`、`hooks/send.ts`（`SENDS_PER_TICK`を8にする分も）と、`test/core/`の同じ名前のテスト、`src/server/hook-env.ts`（`boundaries: sourceBoundaries(env)`の1行） | A |
 | C | Gmailと議事録 | `src/sources/google/oauth.ts`、`src/sources/gmail/`、`src/sources/meeting/`、`scripts/google-auth.ts`、`test/sources/gmail/`、`test/sources/meeting/`、`docs/sources/gmail*.md`、`meeting*.md` | A |
 | D | Calendar | `src/sources/gcal/`、`test/sources/gcal/`、`docs/sources/gcal*.md` | A。トークンはAの`oauth.ts`の形を使い、テストでは偽の関数を渡す |
 | E | Slack | `src/sources/slack/`、`test/sources/slack/`、`docs/sources/slack*.md`、`docs/sources/slack-manifest.yml` | A |
@@ -919,6 +945,8 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 | H | 偽のサービスの台本 | `.claude/skills/verify-observation/`（`sources-local.sh`、偽のGoogle、Slackの送り手、偽のfreee、`SKILL.md`、`features/sources.md`） | 書くのはなし。通すにはC〜Gが要る |
 
 - `src/sources/github/url.ts`は小さい純粋な関数で、CとEが使うので、Aが中身まで書く
+- `src/sources/boundaries.ts`も、Aが中身まで書く。Bが`exposeScope`をつなぐ時点で、8.3のSourceの決まりが要るためである
+- C〜Fの`adapter.ts`が受け取るもの（トークンを取る関数、認証の値、URLからidを作る関数）は、Aが型で決める。Gが`registry.ts`で渡す
 - 設定のキーを足すときはREADMEの2つもそろえる決まりなので、Aが`sources`のキーの行を書く。Gは、その後にSourceの章を足す
 - C〜Fは、`src/sources/registry.ts`に登録しないので、マージしても動かない。登録はGが行う
 - `src/server/tick.ts`は、Phase 2の骨組みでは`targets`が空だとPollerの前で返る。Hookの宛先を持たずに観測だけする導入では、何も読まれない。Gが、`targets`と`sources`の両方が空のときだけ返す形に直す（16.2）
@@ -928,7 +956,7 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 | | 完了条件 |
 | --- | --- |
 | A | マイグレーションが14章のとおりで、`void db generate`を流し直しても差分が出ない。`replay-compare.sh`と`core-compare.sh`がPASS。`sources`を書かない設定から、いまと同じvarsができ、`SOURCES`は`[]`になる。3.2の検査（予約の名前、範囲のキーが無い、5KBを超える）を`settings.test.ts`で見る。`githubIdFromUrl`が、改名したrepo、許していないowner、issueとPR以外のURLを正しく扱う |
-| B | 4.2の表の全部の行、`fingerprint`が変わったときの戻り、`source.stopped`が1回だけ書かれること、`cost`を超えた`ctx.exec`と`ctx.fetch`が投げること、1回のtickの量（8回、30）を超えるPollerを次に回すことをテストで見る。`exposeScope`の`*`と`**`、最も長いpath、`expose`、決まりの無いSourceを見る。8.3の決まりで、Phase 2のHookの要求が`x-observation-untrusted`のほかは変わらないことを、変える前と比べて見る。`purgeExpired`が`sources`に無いsourceの行を消さず、1回の数が上限を超えず、`EXPLAIN QUERY PLAN`に`SCAN`が出ないことを見る |
+| B | 4.2の表の全部の行、`fingerprint`が変わったときの戻り、`source.stopped`が1回だけ書かれること、`cost`を超えた`ctx.exec`と`ctx.fetch`が投げること、1回のtickの量（8回、30）を超えるPollerを次に回すことをテストで見る。`exposeScope`の`*`と`**`、最も長いpath、`expose`、決まりの無いSourceを見る。8.3の決まりで、Phase 2のHookの要求が`x-observation-untrusted`のほかは変わらないことを、変える前と比べて見る。`purgeExpired`が`sources`に無いsourceの行を消さず、1回の数が上限を超えず、`EXPLAIN QUERY PLAN`に`SCAN`が出ないことを見る。送信が1回のtickで8件までになることを見る |
 | C | Gmail。初めてのときにEventを作らない。`SENT`は観測済みのスレッドの分だけになる。404で検索から埋め、`gmail.sync.reset`を書く。`pending`の上限で読み進めを止める。403と429が`limited`、`invalid_grant`が`auth`になる。`cost`を超えない。議事録。`senders`の検索、`seen`の刈り込み、本文の取り出し（`text/plain`、`text/html`、base64url、64KBで切る）、文書のid、GitHubへの関連。どちらも、7章の表と`boundary.ts`が同じ |
 | D | 全体の取得が1ページずつ`more`で進み、Eventを作らない。差分でcreated、updated、cancelledとbeforeができる。410でやり直し、`updated`が新しい分のEventだけを作る。startedとendedが、終日、断った予定、24時間の切り捨てのとおりになる。`minutesSource`で添付の関連ができる。`cost`を超えない |
 | E | 7.4の断る順番の全部、`url_verification`が署名の後だけで答えること、送り直し（`event_id`が違っても同じ鍵）、`channels`の外を書かないこと、subtypeの表の全部、スレッドとGitHubの関連、`app_rate_limited` |
@@ -962,23 +990,27 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 | freeeの更新トークン | D1に暗号文で置き、更新の直後に書く | 5.4 |
 | 秘密の値 | 種類ごとのsecret。`HOOK_SECRETS`と分ける | 5.1 |
 | Coreの不足 | 4章の10個を、Adapterより先に1本のPRで入れる | REQ-03 |
-| 境界の置き場 | `src/core/boundary.ts`。HookとAIの前で同じ関数を通す | 8.2 |
+| 境界の置き場 | 決まりを当てる関数は`src/core/boundary.ts`、Sourceごとの決まりを集める関数は`src/sources/boundaries.ts`。HookとAIの前で同じ関数を通す | 8.2 |
 | Phase 2からあるSource | 全部を出す決まりを明示して付ける | Hookの動きを変えない（8.3） |
 | 保持期間 | 既定90日。`sources`の実体だけを消す | 9.2 |
 | 関連 | 同じidを根拠に、Adapterだけが書く | 10.1 |
 | 重複の鍵 | 届き方によらず同じ変化から同じ鍵ができる形 | 6章 |
+| Slackの`credential` | 省けて、省くと`default` | 3.2 |
+| 1回のtickの枠 | Pollingを8回、送信を8件にし、Phase 3の2回と合わせて48回 | 12.1 |
 
-### 16.2 親に聞く点
+### 16.2 設計の後に決めた点
 
-| 点 | 仮の答え | 理由と、逆にしたとき |
+#26で決めた。
+
+| 点 | 決めた形 | 理由 |
 | --- | --- | --- |
-| 4.5の境界の型（`HookDeps.boundaries`、`PreparedRequest.untrusted`）を、Phase 2のCに先に入れるか、Phase 4のBで後から足すか | Phase 4のBで後から足す | Phase 2を止めないためである。先に入れるなら、Phase 2のCの担当に型だけのPRを頼む |
-| `src/server/tick.ts`の、`targets`が空ならPollerの前で返る行を、Phase 2のEで直すか | Phase 4のGで直す | Phase 2の間は、Hookの宛先の無い導入にPollerが無い。Phase 2のwatchも`targets`を使うので困らない |
-| Gmailのtypeを`gmail.thread.received`にするか、要件の例の`gmail.email.received`にするか | `gmail.thread.received` | Phase 1の6.1の決まり（真ん中はResourceのtype）に合わせる。要件の例にするなら、ResourceのtypeをメッセージのEmailにし、「返信が無い」はスレッドを別に引く形になる |
-| freeeの請求書（`freee.invoice.paid`）を、どの製品で観測するか | Phase 4は取引と入金の明細だけにする。本人の使う製品（freee請求書、会計の請求書、債権管理）を聞いてから足す | freee請求書の`settled`が入金の消し込みで変わるかを、文書が書いていない（7.5） |
-| 議事録の全文（Googleドキュメント）を読むか | 読まない。メールの本文（要約と次の作業）だけにする | Driveの`drive.readonly`はrestrictedで、読める範囲が全部のファイルに広がる。読むなら、スコープと境界の表を足す |
-| 議事録のメールを送るサービスと、送り主のアドレス | 未定。Hの偽のサービスは`notes@example.com`で作る | 公式文書に送り主が無い。本人の受信箱の1通から決める |
-| 本物のサービスで通す1つ（#26の完了条件3） | Slack。新しく作った空のワークスペースで通す | 個人のデータに触れず、費用もかからない。Gmailにするなら、本人のアカウントの認可が要る |
+| 4.5の境界の型（`HookDeps.boundaries`、`PreparedRequest.untrusted`）を入れる時期 | Phase 4で後から足す。型はA、つなぐのはB | Phase 2を止めないためである |
+| `src/server/tick.ts`の、`targets`が空ならPollerの前で返る行 | Phase 4のGで、`targets`と`sources`の両方が空のときだけ返す形に直す | Phase 2の間は、Hookの宛先の無い導入にPollerが無い。Phase 2のwatchも`targets`を使うので困らない |
+| Gmailのtype | `gmail.thread.received` | Phase 1の6.1の決まり（真ん中はResourceのtype）に合わせる。要件の例の`gmail.email.received`とは名前が違う |
+| freeeの請求書（`freee.invoice.paid`） | Phase 4では観測しない。取引と入金の明細だけにする | freee請求書の`settled`が入金の消し込みで変わるかを、文書が書いていない（7.5） |
+| 議事録の全文（Googleドキュメント） | 読まない。メールの本文（要約と次の作業）だけにする。Driveのスコープは求めない | Driveの`drive.readonly`はrestrictedで、読める範囲が全部のファイルに広がる |
+| 議事録のメールの送り主のアドレス | 設定で必ず書かせる。試験は`notes@example.com`で作る | 公式文書に送り主が無い。導入する人が、届いた1通から写す |
+| 本物のサービスで通す1つ（#26の完了条件3） | Google Calendarを先にする。できなければ、Slackの空のワークスペースで通す | 導入する人の認可が要るので、その時点で本人に頼む |
 
 ### 16.3 本人に聞く点（お金と規約）
 
@@ -1003,9 +1035,9 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 - freeeの認可で、手元の台本のリダイレクト先に`127.0.0.1`を使えるか。文書は、手元の試験の外では自分の`https`のURLを使うよう書いている
 - freeeの取引の画面のURLの形。そのためurlをnullにした
 - 無料プランのCPU時間（1回10ミリ秒）に、Gmailの10件とCalendarの250件のJSONの読み取りが収まるか
-- `observation_events`に索引を張るマイグレーションの時間。行が数十万の導入先で、D1の1回の問い合わせの上限30秒に当たるか
+- 索引を張るマイグレーションの、本番のD1での時間と書く行の数。手元の値は14章にある。無料プランの1日の枠を途中で超えたときに、マイグレーションがどう終わるか
 - Voidのroutingで、`routes/webhook/github.ts`が`routes/webhook/[source].ts`より先に当たるか
-- どれも、この設計のために試作は作っていない。数は文書と見積もりから出した
+- どれも、この設計のために試作は作っていない。14章の索引の時間と、12.2の1件あたりの書く行のほかは、数を文書と見積もりから出した
 
 ## 18. 要件との対応
 

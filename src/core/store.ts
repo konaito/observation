@@ -1,5 +1,5 @@
 import { resourceId } from "./ids"
-import type { AdapterIdentity, EventDraft, Executor, Json, Observation, ResourceDraft, SourceAdapter, Statement } from "./types"
+import type { AdapterIdentity, EventDraft, Executor, Json, Observation, ResourceDraft, SourceAdapter, Statement, StatementResult } from "./types"
 
 export type RecordResult = {
   events: { dedupKey: string; id: number | null }[]
@@ -189,6 +189,21 @@ export async function readResource(exec: Executor, id: string): Promise<StoredRe
     updatedAt: iso(row.updated_at),
     observedAt: iso(row.observed_at),
   }
+}
+
+/** 鍵は external_id。無い行は入らない。100件を超えて渡したら投げる */
+export async function readResources(exec: Executor, source: string, externalIds: string[]): Promise<Map<string, StoredResource>> {
+  throw new Error("まだ無い: #48")
+}
+
+/** 文だけを返す。GET /api/sources が、jobs を読む文と同じ batch に並べる */
+export function lastReceivedStatements(sources: string[]): Statement[] {
+  throw new Error("まだ無い: #48")
+}
+
+/** results は lastReceivedStatements(sources) の文の結果。1件も受けていない source は null */
+export function lastReceived(sources: string[], results: StatementResult[]): Map<string, string | null> {
+  throw new Error("まだ無い: #48")
 }
 
 type EventRow = {
