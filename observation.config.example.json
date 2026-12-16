@@ -1,9 +1,9 @@
 {
-  "name": "issue-observatory",
+  "name": "observation",
   "accountId": "00000000000000000000000000000000",
-  "domain": "observatory.example.com",
+  "domain": "observation.example.com",
   "workersSubdomain": "example",
-  "database": "issue-observatory",
+  "database": "observation",
   "access": {
     "teamDomain": "https://example.cloudflareaccess.com",
     "aud": "0000000000000000000000000000000000000000000000000000000000000000",

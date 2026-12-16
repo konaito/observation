@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# verify-observatory の手元の検証。開発サーバーを空いたポートで立て、署名つき webhook を送り、
+# verify-observation の手元の検証。開発サーバーを空いたポートで立て、署名つき webhook を送り、
 # 行が積まれたこと（D1）と画面（HTML とスクショ）を artifacts/ に残して、立てたものだけ止める。
-# 使い方: .claude/skills/verify-observatory/scripts/local.sh
+# 使い方: .claude/skills/verify-observation/scripts/local.sh
 set -euo pipefail
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 # 証拠は本体の checkout の artifacts/（worktree から走らせても本体に残す）
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-OUT="$MAIN/artifacts/verify-observatory/$(date -u +%Y%m%dT%H%M%SZ)-local"
+OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-local"
 mkdir -p "$OUT"
 cd "$REPO"
-# 自分の observatory.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
-export OBSERVATORY_CONFIG="$REPO/observatory.config.example.json"
+# 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
+export OBSERVATION_CONFIG="$REPO/observation.config.example.json"
 
 # 手元の Access 飛ばしと webhook secret は .env から読む。無ければ検証用に作り、終わりに消す
 CREATED_ENV=0
@@ -26,7 +26,7 @@ PORT=""
 for p in $(seq 5320 5340); do lsof -i ":$p" >/dev/null 2>&1 || { PORT=$p; break; }; done
 [ -n "$PORT" ] || { echo "FAIL: 5320-5340 に空きが無い"; exit 1; }
 BASE="http://127.0.0.1:$PORT"
-SESSION="verify-observatory-local-$$"
+SESSION="verify-observation-local-$$"
 
 DEV_PID=""
 cleanup() {
@@ -44,7 +44,7 @@ DEV_PID=$!
 for _ in $(seq 1 60); do curl -s -o /dev/null "$BASE/" && break; sleep 1; done
 # doctor: 一覧が 200 で、見出しが出ること
 code=$(curl -s -o "$OUT/index-before.html" -w '%{http_code}' "$BASE/?state=all")
-[ "$code" = 200 ] && grep -q '<h1><a href="/">issue-observatory</a></h1>' "$OUT/index-before.html" || { echo "FAIL: doctor $code" | tee "$OUT/result.txt"; exit 1; }
+[ "$code" = 200 ] && grep -q '<h1><a href="/">observation</a></h1>' "$OUT/index-before.html" || { echo "FAIL: doctor $code" | tee "$OUT/result.txt"; exit 1; }
 
 RUN="local-$(date +%s)-$$"
 NUM=$(( $(date +%s) % 100000 + 1 ))

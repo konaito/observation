@@ -33,14 +33,17 @@ export const ownValues = (root: string): string[] =>
  */
 export const KEPT: [file: string, line: string][] = [
   ["LICENSE", "Copyright (c) 2026 {name}"],
-  ["README.md", "git clone https://github.com/{name}/issue-observatory.git"],
-  ["README.ja.md", "git clone https://github.com/{name}/issue-observatory.git"],
+  ["README.md", "git clone https://github.com/{name}/observation.git"],
+  ["README.ja.md", "git clone https://github.com/{name}/observation.git"],
 ]
 
-/** 行のどこにあってもよい URL。README から Yonabe（公開の repo）へのリンク */
+/** 行のどこにあってもよい URL。README から Yonabe と issue-observatory（どちらも公開の repo）へのリンクと、要件定義から issue-observatory へのリンク */
 const KEPT_URLS: [file: string, url: string][] = [
   ["README.md", "https://github.com/{name}/yonabe"],
   ["README.ja.md", "https://github.com/{name}/yonabe"],
+  ["README.md", "https://github.com/{name}/issue-observatory"],
+  ["README.ja.md", "https://github.com/{name}/issue-observatory"],
+  ["docs/requirements.md", "https://github.com/{name}/issue-observatory"],
 ]
 
 const withName = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("\\{name\\}", "[A-Za-z0-9-]+")

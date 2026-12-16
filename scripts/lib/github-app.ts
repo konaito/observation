@@ -14,7 +14,7 @@ function credentials(): { appId: string; pem: string } {
   return { appId, pem: readFileSync(path, "utf8") }
 }
 
-const HEADERS = { accept: "application/vnd.github+json", "user-agent": "issue-observatory", "x-github-api-version": "2022-11-28" }
+const HEADERS = { accept: "application/vnd.github+json", "user-agent": "observation", "x-github-api-version": "2022-11-28" }
 
 export async function appJwt(): Promise<string> {
   const { appId, pem } = credentials()

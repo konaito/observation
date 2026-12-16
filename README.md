@@ -1,12 +1,15 @@
-# issue-observatory
+# observation
+
+observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). The plan is to observe any external system, not only GitHub, and to start work when its state changes. Today it observes GitHub only, and this README describes only what works today. The requirements for observing other systems are in [docs/requirements.md](docs/requirements.md). They describe planned work, not features you can use now.
 
 See the issues and pull requests of all your repositories, across your GitHub accounts, in one place. A GitHub App you create sends their webhooks to a Worker in your own Cloudflare account, and the Worker keeps them in a D1 database.
 
 - **You need** a GitHub account, a Cloudflare account with a domain in it, and [Bun](https://bun.sh). [Full list](#what-you-need)
 - **It costs** what Cloudflare charges for Workers and D1. Both have a free plan, which we have not tested. Workers Paid starts at $5 a month. [Details](#cost)
 - **The pages are in Japanese only** for now. So are the output of the scripts and most API error messages
+- **One installation is for one person.** It is not a multi-user service
 
-issue-observatory is an unofficial tool. It is not affiliated with, endorsed by, or supported by GitHub, Cloudflare, or Void.
+observation is an unofficial tool. It is not affiliated with, endorsed by, or supported by GitHub, Cloudflare, or Void.
 
 日本語: [README.ja.md](README.ja.md)
 
@@ -27,7 +30,7 @@ It only reads from GitHub. The App gets no write permission.
 | --- | --- |
 | GitHub account | You create [your own GitHub App](#5-create-your-github-app). To install it on an organization, you need the right to install apps there |
 | Cloudflare account | Workers and D1 |
-| A domain in that Cloudflare account | The site gets a hostname in it, such as `observatory.example.com`. The hostname must not have a CNAME record yet |
+| A domain in that Cloudflare account | The site gets a hostname in it, such as `observation.example.com`. The hostname must not have a CNAME record yet |
 | Cloudflare Zero Trust | The free plan covers up to 50 users |
 | [Bun](https://bun.sh) and Git | |
 
@@ -46,19 +49,19 @@ flowchart LR
   W -.->|"label yonabe, optional"| Y[Yonabe]
 ```
 
-It is a [Void](https://void.cloud) app. `lib/settings.ts` turns `observatory.config.json` into the Worker configuration. `POST /webhook/github` is the only path outside Cloudflare Access, and it accepts only requests signed with your webhook secret.
+It is a [Void](https://void.cloud) app. `lib/settings.ts` turns `observation.config.json` into the Worker configuration. `POST /webhook/github` is the only path outside Cloudflare Access, and it accepts only requests signed with your webhook secret.
 
 ## Install
 
 The order matters: Cloudflare Access comes before the first deployment, so that the login exists before the address does.
 
-The examples use `observatory.example.com`. Replace it with your hostname.
+The examples use `observation.example.com`. Replace it with your hostname.
 
 ### 1. Get the code
 
 ```sh
-git clone https://github.com/konaito/issue-observatory.git
-cd issue-observatory
+git clone https://github.com/konaito/observation.git
+cd observation
 bun install
 ```
 
@@ -68,7 +71,7 @@ Open **Zero Trust** in the [Cloudflare dashboard](https://dash.cloudflare.com/).
 
 1. **Choose how you log in.** Under **Integrations** > **Identity providers**, check that there is a login method you can use. New teams start with Cloudflare's own login. For a code by email, choose **Add new identity provider** > **One-time PIN**
 2. **Create a service token for deploying.** Under **Access controls** > **Service credentials** > **Service Tokens**, choose **Create Service Token**. Save the Client ID and the Client Secret. The secret is shown only once. `void deploy` uses it to check that the new version answers behind Access
-3. **Protect the whole hostname.** Under **Access controls** > **Applications**, choose **Create new application** > **Self-hosted and private** > **Add public hostname**. Enter `observatory.example.com` and leave the path empty. Give it two policies:
+3. **Protect the whole hostname.** Under **Access controls** > **Applications**, choose **Create new application** > **Self-hosted and private** > **Add public hostname**. Enter `observation.example.com` and leave the path empty. Give it two policies:
 
    | Action | Include | For |
    | --- | --- | --- |
@@ -82,13 +85,13 @@ Access does not check or log requests to the bypassed path. The Worker does the 
 
 ### 3. Write your settings
 
-Create `observatory.config.json` next to `package.json`:
+Create `observation.config.json` next to `package.json`:
 
 ```json
 {
-  "name": "issue-observatory",
+  "name": "observation",
   "accountId": "00000000000000000000000000000000",
-  "domain": "observatory.example.com",
+  "domain": "observation.example.com",
   "access": {
     "teamDomain": "https://example.cloudflareaccess.com",
     "aud": "0000000000000000000000000000000000000000000000000000000000000000"
@@ -102,7 +105,7 @@ Create `observatory.config.json` next to `package.json`:
 - `access.aud` is the AUD tag of the first application, not the webhook one
 - `allowedAccounts` lists the GitHub users and organizations to record. Events from any other account are dropped
 
-The file holds no secrets, and Git ignores it. `observatory.config.example.json` shows every key, and [Settings](#settings) explains them.
+The file holds no secrets, and Git ignores it. `observation.config.example.json` shows every key, and [Settings](#settings) explains them.
 
 ### 4. Deploy
 
@@ -120,20 +123,20 @@ Then deploy with the service token from step 2:
 ```sh
 export CF_ACCESS_CLIENT_ID='your Client ID'
 export CF_ACCESS_CLIENT_SECRET='your Client Secret'
-export CF_ACCESS_READINESS_ORIGIN=https://observatory.example.com
+export CF_ACCESS_READINESS_ORIGIN=https://observation.example.com
 bunx void deploy --platform cloudflare
 ```
 
 This creates the D1 database, applies the migrations in `db/migrations/`, uploads the Worker and connects the hostname. If it times out while the new hostname is still being set up, wait and run the last command again.
 
-**Keep `void.lock.json` and `observatory.config.json`.** The deployment writes the ID of your database to `void.lock.json`. Git ignores both files here, so make your own copy. You need them to update.
+**Keep `void.lock.json` and `observation.config.json`.** The deployment writes the ID of your database to `void.lock.json`. Git ignores both files here, so make your own copy. You need them to update.
 
 Check from outside that the login is in place and the webhook path is open:
 
 ```sh
-curl -i https://observatory.example.com/
+curl -i https://observation.example.com/
 # 302 to your Access login page
-curl -i -X POST https://observatory.example.com/webhook/github
+curl -i -X POST https://observation.example.com/webhook/github
 # 401 {"error":"bad signature"}
 ```
 
@@ -146,9 +149,9 @@ On GitHub, open **Settings** > **Developer settings** > **GitHub Apps** > **New 
 | Field | Value |
 | --- | --- |
 | GitHub App name | Any name not yet taken on GitHub, up to 34 characters |
-| Homepage URL | `https://observatory.example.com` |
+| Homepage URL | `https://observation.example.com` |
 | Webhook | **Active** |
-| Webhook URL | `https://observatory.example.com/webhook/github` |
+| Webhook URL | `https://observation.example.com/webhook/github` |
 | Webhook secret | The value printed in step 4 |
 | Repository permissions | **Issues**, **Metadata** and **Pull requests**, all **Read-only** |
 | Subscribe to events | **Issues**, **Issue comment**, **Pull request**, **Pull request review**, **Pull request review comment**, **Pull request review thread** |
@@ -172,7 +175,7 @@ In the App's settings, open **Advanced**. **Recent deliveries** lists what GitHu
 | 413 | The body is larger than 5 MB |
 | 503 | `GITHUB_WEBHOOK_SECRET` is not set |
 
-Then open an issue in one of the repositories and look at `https://observatory.example.com/`. It should be in the list.
+Then open an issue in one of the repositories and look at `https://observation.example.com/`. It should be in the list.
 
 GitHub keeps deliveries for 3 days and does not resend failed ones by itself. After fixing a problem, open the delivery and press **Redeliver**.
 
@@ -224,11 +227,11 @@ Both endpoints are behind Access like the pages. In a browser where you are logg
 ### Reading it from a script
 
 1. Create another service token, as in [step 2](#2-put-cloudflare-access-in-front), and add it to the **Service Auth** policy of the application for the whole hostname
-2. Add its Client ID to `access.apiClientIds` in `observatory.config.json`
+2. Add its Client ID to `access.apiClientIds` in `observation.config.json`
 3. [Deploy again](#update)
 
 ```sh
-curl "https://observatory.example.com/api/items?repo=example/app&label=bug" \
+curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
   -H "CF-Access-Client-Id: $CLIENT_ID" -H "CF-Access-Client-Secret: $CLIENT_SECRET"
 ```
 
@@ -316,7 +319,7 @@ Only pull requests whose webhook has arrived are included. The backfill script d
 [Yonabe](https://github.com/konaito/yonabe) runs Claude Code in your own Cloudflare account and can turn an issue into a pull request. With this connection, you put the label `yonabe` on an issue, from your phone for example, and Yonabe starts. Skip this section if you do not use it.
 
 1. In Yonabe, follow [Fixing an issue through the API](https://github.com/konaito/yonabe#fixing-an-issue-through-the-api). You get an API token, and the Client ID and Client Secret of a service token
-2. Add your Yonabe and the people who may start it to `observatory.config.json`:
+2. Add your Yonabe and the people who may start it to `observation.config.json`:
 
    ```json
    "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] }
@@ -346,7 +349,7 @@ The result appears on the issue's page: whether Yonabe accepted it, the reason i
 
 ## Settings
 
-Edit `observatory.config.json`, then [deploy again](#update). An unknown key or a wrong value stops the deployment with an error.
+Edit `observation.config.json`, then [deploy again](#update). An unknown key or a wrong value stops the deployment with an error.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -426,13 +429,13 @@ git pull
 bun install
 export CF_ACCESS_CLIENT_ID='your Client ID'
 export CF_ACCESS_CLIENT_SECRET='your Client Secret'
-export CF_ACCESS_READINESS_ORIGIN=https://observatory.example.com
+export CF_ACCESS_READINESS_ORIGIN=https://observation.example.com
 bunx void deploy --platform cloudflare
 ```
 
 Run the same commands, without `git pull`, after changing the settings. New migrations are applied during the deployment. If the new version does not answer, Void puts the previous one back, but it does not undo migrations.
 
-To update from another computer, copy `observatory.config.json` and `void.lock.json` there first.
+To update from another computer, copy `observation.config.json` and `void.lock.json` there first.
 
 ## Remove
 
@@ -470,7 +473,7 @@ WEBHOOK_SECRET=local-test-secret bun scripts/send-webhook.ts \
   http://127.0.0.1:5317/webhook/github issues test/fixtures/issues-opened.json
 ```
 
-The samples come from the account `example`. If you already have an `observatory.config.json` without it, the answer is 202 and nothing is recorded.
+The samples come from the account `example`. If you already have an `observation.config.json` without it, the answer is 202 and nothing is recorded.
 
 ```sh
 bun test

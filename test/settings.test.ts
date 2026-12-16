@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { LOCAL_SETTINGS, parseSettings, voidConfig } from "../lib/settings"
 
-const example = () => JSON.parse(readFileSync(new URL("../observatory.config.example.json", import.meta.url), "utf8"))
+const example = () => JSON.parse(readFileSync(new URL("../observation.config.example.json", import.meta.url), "utf8"))
 const access = { teamDomain: "https://example.cloudflareaccess.com", aud: "0".repeat(64) }
 const base = { name: "a", allowedAccounts: ["example"] }
 

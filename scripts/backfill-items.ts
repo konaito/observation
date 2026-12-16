@@ -4,7 +4,7 @@
 //   bun scripts/backfill-items.ts [--remote] [--state open|all] [--out <dir>]          読むだけ。件数と、流す SQL を <dir> に書く
 //   bun scripts/backfill-items.ts [--remote] [--state open|all] --apply [--out <dir>]  上の SQL を流す
 //
-// GITHUB_APP_ID と GITHUB_APP_PRIVATE_KEY_PATH が要る（scripts/lib/github-app.ts）。読むのは、allowedAccounts（observatory.config.json）にある App のインストール先の全 repo の issue。
+// GITHUB_APP_ID と GITHUB_APP_PRIVATE_KEY_PATH が要る（scripts/lib/github-app.ts）。読むのは、allowedAccounts（observation.config.json）にある App のインストール先の全 repo の issue。
 // --state open（既定）は開いた issue だけ（PR は除く）。--state all は閉じた issue と PR も読む。PR の merged は pull_request.merged_at で見分ける。
 // 書くのは INSERT だけで、既にある行は書き換えない（ON CONFLICT DO NOTHING）。items に無い issue は items と item_meta に、
 // items にあって item_meta に無い issue は item_meta だけに足す。何度流しても同じ結果になり、2回目は0件になる。

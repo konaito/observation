@@ -9,5 +9,5 @@ dist
 artifacts/
 .DS_Store
 .private-values
-observatory.config.json
+observation.config.json
 void.lock.json

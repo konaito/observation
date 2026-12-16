@@ -1,12 +1,15 @@
-# issue-observatory
+# observation
+
+observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げる予定です。いま観測できるのはGitHubだけで、このREADMEもいま動く機能だけを書いています。GitHub以外を観測するための要件は[docs/requirements.md](docs/requirements.md)にあります。そこに書いた機能は、まだ使えません。
 
 自分のGitHubのアカウントにある全部のリポジトリのissueとPRを、1か所で見るための道具です。自分で作ったGitHub Appが、自分のCloudflareアカウントのWorkerにwebhookを送ります。Workerはそれをデータベース（D1）に積みます。
 
 - **要るもの**は、GitHubのアカウント、ドメインを入れてあるCloudflareアカウント、[Bun](https://bun.sh)です。[全部の一覧](#要るもの)
 - **費用**は、CloudflareのWorkersとD1の料金です。どちらにも無料プランがありますが、無料プランでは試していません。Workers Paidは月5ドルからです。[内訳](#費用)
 - **画面の言葉は、いまは日本語だけです。** 台本の出力と、APIのほとんどのエラーの文も日本語です
+- **1つの導入は1人用です。** 複数人で使うサービスではありません
 
-issue-observatoryは非公式の道具です。GitHub、Cloudflare、Voidのどれとも関係がなく、承認や支援も受けていません。
+observationは非公式の道具です。GitHub、Cloudflare、Voidのどれとも関係がなく、承認や支援も受けていません。
 
 English: [README.md](README.md)
 
@@ -27,7 +30,7 @@ GitHubからは読むだけです。Appに書き込みの権限は付けませ�
 | --- | --- |
 | GitHubのアカウント | [自分のGitHub App](#5-自分のgithub-appを作る)を作ります。organizationに入れるには、そこにAppを入れる権限が要ります |
 | Cloudflareアカウント | WorkersとD1を使います |
-| そのCloudflareアカウントにあるドメイン | `observatory.example.com`のようなホスト名を付けます。CNAMEレコードがすでにあるホスト名は使えません |
+| そのCloudflareアカウントにあるドメイン | `observation.example.com`のようなホスト名を付けます。CNAMEレコードがすでにあるホスト名は使えません |
 | Cloudflare Zero Trust | 無料プランは50人までです |
 | [Bun](https://bun.sh)とGit | |
 
@@ -46,19 +49,19 @@ flowchart LR
   W -.->|"yonabeラベル、任意"| Y[Yonabe]
 ```
 
-[Void](https://void.cloud)のアプリです。`lib/settings.ts`が`observatory.config.json`をWorkerの構成に直します。Cloudflare Accessの外にあるのは`POST /webhook/github`だけで、webhookのsecretで署名された要求だけを受け付けます。
+[Void](https://void.cloud)のアプリです。`lib/settings.ts`が`observation.config.json`をWorkerの構成に直します。Cloudflare Accessの外にあるのは`POST /webhook/github`だけで、webhookのsecretで署名された要求だけを受け付けます。
 
 ## 導入
 
 順番に意味があります。住所ができる前にログインを用意するため、最初のデプロイより先にCloudflare Accessを設定します。
 
-例では`observatory.example.com`を使います。自分のホスト名に読み替えてください。
+例では`observation.example.com`を使います。自分のホスト名に読み替えてください。
 
 ### 1. コードを手元に置く
 
 ```sh
-git clone https://github.com/konaito/issue-observatory.git
-cd issue-observatory
+git clone https://github.com/konaito/observation.git
+cd observation
 bun install
 ```
 
@@ -68,7 +71,7 @@ bun install
 
 1. **ログインの方法を決めます。** **Integrations** > **Identity providers**で、自分が使えるログインの方法があるかを見ます。新しいチームには、Cloudflare自身のログインが入っています。メールで届くコードを使うなら、**Add new identity provider** > **One-time PIN**を選びます
 2. **デプロイ用のサービストークンを作ります。** **Access controls** > **Service credentials** > **Service Tokens**で**Create Service Token**を選びます。Client IDとClient Secretを控えてください。Client Secretが表示されるのは1回だけです。`void deploy`は、新しい版がAccessの裏で応答するかをこのトークンで確かめます
-3. **ホスト名の全体を守ります。** **Access controls** > **Applications**で、**Create new application** > **Self-hosted and private** > **Add public hostname**を選びます。`observatory.example.com`を入れ、パスは空のままにします。方針は2つ付けます
+3. **ホスト名の全体を守ります。** **Access controls** > **Applications**で、**Create new application** > **Self-hosted and private** > **Add public hostname**を選びます。`observation.example.com`を入れ、パスは空のままにします。方針は2つ付けます
 
    | Action | Include | 通すもの |
    | --- | --- | --- |
@@ -82,13 +85,13 @@ Bypassにしたパスでは、Accessは要求を確かめず、記録も残し�
 
 ### 3. 設定を書く
 
-`package.json`と同じ場所に`observatory.config.json`を作ります。
+`package.json`と同じ場所に`observation.config.json`を作ります。
 
 ```json
 {
-  "name": "issue-observatory",
+  "name": "observation",
   "accountId": "00000000000000000000000000000000",
-  "domain": "observatory.example.com",
+  "domain": "observation.example.com",
   "access": {
     "teamDomain": "https://example.cloudflareaccess.com",
     "aud": "0000000000000000000000000000000000000000000000000000000000000000"
@@ -102,7 +105,7 @@ Bypassにしたパスでは、Accessは要求を確かめず、記録も残し�
 - `access.aud`は、1つめのアプリのAUDタグです。webhook用のアプリのものではありません
 - `allowedAccounts`には、記録するGitHubのユーザーとorganizationを並べます。ほかのアカウントのイベントは捨てます
 
-このファイルに秘密の値は入りません。Gitは無視します。全部のキーの例は`observatory.config.example.json`に、説明は[設定](#設定)にあります。
+このファイルに秘密の値は入りません。Gitは無視します。全部のキーの例は`observation.config.example.json`に、説明は[設定](#設定)にあります。
 
 ### 4. デプロイする
 
@@ -120,20 +123,20 @@ printf %s "$WEBHOOK_SECRET" | bunx void secret put GITHUB_WEBHOOK_SECRET
 ```sh
 export CF_ACCESS_CLIENT_ID='自分のClient ID'
 export CF_ACCESS_CLIENT_SECRET='自分のClient Secret'
-export CF_ACCESS_READINESS_ORIGIN=https://observatory.example.com
+export CF_ACCESS_READINESS_ORIGIN=https://observation.example.com
 bunx void deploy --platform cloudflare
 ```
 
 D1のデータベースを作り、`db/migrations/`のマイグレーションを当て、Workerを送り、ホスト名をつなぎます。新しいホスト名の準備が終わらずに時間切れになったら、少し待って最後のコマンドをもう一度流してください。
 
-**`void.lock.json`と`observatory.config.json`を残してください。** デプロイは、データベースのIDを`void.lock.json`に書きます。どちらもGitが無視するので、自分で控えを取ってください。更新のときに要ります。
+**`void.lock.json`と`observation.config.json`を残してください。** デプロイは、データベースのIDを`void.lock.json`に書きます。どちらもGitが無視するので、自分で控えを取ってください。更新のときに要ります。
 
 ログインが前にあることと、webhookの道が開いていることを、外から確かめます。
 
 ```sh
-curl -i https://observatory.example.com/
+curl -i https://observation.example.com/
 # Accessのログイン画面への302
-curl -i -X POST https://observatory.example.com/webhook/github
+curl -i -X POST https://observation.example.com/webhook/github
 # 401 {"error":"bad signature"}
 ```
 
@@ -146,9 +149,9 @@ GitHubで、**Settings** > **Developer settings** > **GitHub Apps** > **New GitH
 | 欄 | 値 |
 | --- | --- |
 | GitHub App name | GitHubでまだ使われていない名前。34文字まで |
-| Homepage URL | `https://observatory.example.com` |
+| Homepage URL | `https://observation.example.com` |
 | Webhook | **Active** |
-| Webhook URL | `https://observatory.example.com/webhook/github` |
+| Webhook URL | `https://observation.example.com/webhook/github` |
 | Webhook secret | 手順4で表示された値 |
 | Repository permissions | **Issues**、**Metadata**、**Pull requests**。どれも**Read-only** |
 | Subscribe to events | **Issues**、**Issue comment**、**Pull request**、**Pull request review**、**Pull request review comment**、**Pull request review thread** |
@@ -172,7 +175,7 @@ Appの設定の**Advanced**を開きます。**Recent deliveries**に、GitHub�
 | 413 | 本文が5MBを超えています |
 | 503 | `GITHUB_WEBHOOK_SECRET`が入っていません |
 
-次に、どれかのリポジトリでissueを作り、`https://observatory.example.com/`を開きます。一覧に出れば届いています。
+次に、どれかのリポジトリでissueを作り、`https://observation.example.com/`を開きます。一覧に出れば届いています。
 
 GitHubが配送の記録を残すのは3日です。失敗した配送を自動では送り直しません。原因を直したら、その配送を開いて**Redeliver**を押してください。
 
@@ -224,11 +227,11 @@ Workerに秘密鍵は要りません。終わったら、鍵のファイルを�
 ### 台本から読む
 
 1. [手順2](#2-cloudflare-accessを前に置く)と同じようにサービストークンをもう1つ作り、ホスト名全体のアプリの**Service Auth**の方針に足します
-2. そのClient IDを、`observatory.config.json`の`access.apiClientIds`に足します
+2. そのClient IDを、`observation.config.json`の`access.apiClientIds`に足します
 3. [デプロイし直します](#更新)
 
 ```sh
-curl "https://observatory.example.com/api/items?repo=example/app&label=bug" \
+curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
   -H "CF-Access-Client-Id: $CLIENT_ID" -H "CF-Access-Client-Secret: $CLIENT_SECRET"
 ```
 
@@ -316,7 +319,7 @@ curl "https://observatory.example.com/api/items?repo=example/app&label=bug" \
 [Yonabe](https://github.com/konaito/yonabe)は、自分のCloudflareアカウントでClaude Codeを動かし、issueからPRを作る道具です。つないでおくと、スマホのGitHubなどからissueに`yonabe`ラベルを付けるだけで、Yonabeが動き始めます。使わないなら、この節は飛ばしてください。
 
 1. Yonabeの[APIでissueを直す](https://github.com/konaito/yonabe/blob/main/README.ja.md#apiでissueを直す)の用意をします。APIトークンと、サービストークンのClient IDとClient Secretが手に入ります
-2. `observatory.config.json`に、自分のYonabeと、頼める人を足します
+2. `observation.config.json`に、自分のYonabeと、頼める人を足します
 
    ```json
    "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] }
@@ -346,7 +349,7 @@ curl "https://observatory.example.com/api/items?repo=example/app&label=bug" \
 
 ## 設定
 
-`observatory.config.json`を直したら、[デプロイし直してください](#更新)。知らないキーや形の違う値があると、エラーで止まります。
+`observation.config.json`を直したら、[デプロイし直してください](#更新)。知らないキーや形の違う値があると、エラーで止まります。
 
 | キー | 既定 | 意味 |
 | --- | --- | --- |
@@ -426,13 +429,13 @@ git pull
 bun install
 export CF_ACCESS_CLIENT_ID='自分のClient ID'
 export CF_ACCESS_CLIENT_SECRET='自分のClient Secret'
-export CF_ACCESS_READINESS_ORIGIN=https://observatory.example.com
+export CF_ACCESS_READINESS_ORIGIN=https://observation.example.com
 bunx void deploy --platform cloudflare
 ```
 
 設定を変えたときも、`git pull`を除いて同じコマンドを流します。新しいマイグレーションはデプロイの中で当たります。新しい版が応答しなければ、Voidが前の版に戻します。マイグレーションは戻しません。
 
-別のコンピューターから更新するときは、先に`observatory.config.json`と`void.lock.json`をそこへ写してください。
+別のコンピューターから更新するときは、先に`observation.config.json`と`void.lock.json`をそこへ写してください。
 
 ## 片付け
 
@@ -470,7 +473,7 @@ WEBHOOK_SECRET=local-test-secret bun scripts/send-webhook.ts \
   http://127.0.0.1:5317/webhook/github issues test/fixtures/issues-opened.json
 ```
 
-見本は、アカウント`example`から届いた形です。`observatory.config.json`がすでにあり、そこに`example`が無いと、202が返って記録されません。
+見本は、アカウント`example`から届いた形です。`observation.config.json`がすでにあり、そこに`example`が無いと、202が返って記録されません。
 
 ```sh
 bun test

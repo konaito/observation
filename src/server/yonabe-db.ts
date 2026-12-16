@@ -59,7 +59,7 @@ export async function startYonabe(env: YonabeEnv, event: string, payload: Record
         },
       })
     } catch (e) {
-      result = { outcome: "failed", httpStatus: null, attempts: 0, run: null, reason: `issue-observatory の中の失敗: ${e instanceof Error ? e.message : String(e)}` }
+      result = { outcome: "failed", httpStatus: null, attempts: 0, run: null, reason: `observation の中の失敗: ${e instanceof Error ? e.message : String(e)}` }
     }
     await db
       .update(yonabeRequests)

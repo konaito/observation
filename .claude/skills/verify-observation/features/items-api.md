@@ -17,7 +17,7 @@ curl にサービストークンを付けて、公開先の `/api/items?state=op
 ## Driving it
 
 - `local.sh` の items の段（`scripts/items-check.ts`）。ラベルと assignee の絞り込み、unlabeled と遅れた古い labeled、transferred、改名した repo の新旧の名前、別の repo の links、引数の誤りの 400 を見る
-- 埋め戻し: 自分の GitHub App と `observatory.config.json` が要る（`scripts/lib/github-app.ts`）。`bun scripts/backfill-items.ts --out <dir>` で件数を見てから `--apply`。もう一度流して「items に足す: 0」「item_meta だけ足す: 0」を見る
+- 埋め戻し: 自分の GitHub App と `observation.config.json` が要る（`scripts/lib/github-app.ts`）。`bun scripts/backfill-items.ts --out <dir>` で件数を見てから `--apply`。もう一度流して「items に足す: 0」「item_meta だけ足す: 0」を見る
 
 ## Gotchas
 

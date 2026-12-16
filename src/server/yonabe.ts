@@ -133,7 +133,7 @@ export function headersFor(cfg: YonabeConfig, idempotencyKey?: string): Record<s
     authorization: `Bearer ${cfg.token}`,
     "content-type": "application/json",
     "accept-language": "ja",
-    "user-agent": "issue-observatory",
+    "user-agent": "observation",
     ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}),
   }
 }
