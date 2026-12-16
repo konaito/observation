@@ -785,6 +785,27 @@ describe("A-5 の取り直しと途中の止め", () => {
     expect(w.calls().map((c) => c.state)).toEqual(["done", "done"])
   })
 
+  test("取り直した呼び出しがまだ答えていない間に、前の呼び出しの答えが届いても、何も変えない", async () => {
+    const w = await world()
+    const slow = w.useJudge()
+    const id = w.event()
+    await w.dispatch()
+    const first = w.judge()
+    await until(() => slow.held.length === 1)
+    w.clock.t = now + JUDGE_LEASE_MS + 1
+    const second = w.judge()
+    await until(() => slow.held.length === 2)
+    expect(w.judgment(id)).toMatchObject({ state: "calling", attempts: 2 })
+    slow.held[0].resolve(yes())
+    await first
+    expect(w.execution(id)).toMatchObject({ status: "waiting", request: null })
+    expect(w.judgment(id)).toMatchObject({ state: "calling", attempts: 2, outcome: null })
+    slow.held[1].resolve(no())
+    await second
+    expect(w.execution(id)).toMatchObject({ status: "skipped", error_code: "judged_no" })
+    expect(w.judgment(id)).toMatchObject({ state: "done", outcome: "no", attempts: 2 })
+  })
+
   test("呼んでいる間に Hook を止めたら、true の答えでも送らず、cancelled で閉じて費用を写す", async () => {
     const w = await world()
     const slow = w.useJudge()
