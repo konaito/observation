@@ -272,11 +272,13 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     const untouched = JSON.stringify(executions(created.id)) === written
     await tick()
     const cancelled = one("SELECT status, error_code, attempts FROM executions WHERE id = ?", started.id)
+    const listedCancelled = (await must("GET", `/api/executions?hook=${created.id}&status=cancelled`)).executions as Row[]
     await patch(created.id, { enabled: true })
     await tick()
     f.stopped = {
       enabled: stopped.enabled,
       cancelled,
+      listed: listedCancelled.map((e) => [e.id === started.id, e.status]),
       refused: [refusedRun.status, refusedRetry.status],
       untouched,
       v2: calls("/api-v2").length,
@@ -305,7 +307,7 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
       authorization: shown.request?.headers?.authorization,
       excerpt: shown.responseExcerpt,
       hook: (overview.hooks as Row[]).some((h) => h.id === created.id && h.enabled === true),
-      tick: JSON.stringify(overview.tick ?? null),
+      tick: [Date.now() - Date.parse(overview.tick?.lastRunAt) < MINUTE, overview.tick?.lastError],
       polls: (overview.polls as Row[] | undefined)?.map((p) => p.name),
     }
 
@@ -355,13 +357,13 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
         .prepare("INSERT INTO events (delivery_id, event, action, account, repo, number, kind, title, state, actor, received_at, payload, payload_bytes) VALUES (?, 'issues', 'opened', 'example', ?, ?, 'issue', '昔', 'open', 'example', ?, ?, 0)")
         .run(delivery, repo, number, receivedAt, JSON.stringify({ repository: { full_name: repo }, issue: { number } }))
     db().transaction(() => {
-      // 最後の10件は、もう片方の Hook を有効にした時刻より後になる。有効にした時刻を Hook ごとに見ないと動く
-      for (let i = 1; i <= COUNT; i++) insert(`old-${i}`, i, Date.now() - (i > COUNT - 10 ? HOUR : 10 * DAY) + i, "example/old")
       insert("old-day", 1, Date.now() - 25 * HOUR, "example/old-day")
+      // 初めの10件は、もう片方の Hook を有効にした時刻より後になる。有効にした時刻を Hook ごとに見ないと動く。残りは、どの Hook の時刻よりも前なので読まれない
+      for (let i = 1; i <= COUNT; i++) insert(`old-${i}`, i, Date.now() - (i <= 10 ? HOUR : 10 * DAY) + i, "example/old")
     })()
     const range = one("SELECT min(id) AS lo, max(id) AS hi FROM events WHERE delivery_id LIKE 'old-%'")
-    await copyEvents(range.lo, range.lo + COUNT - 1)
-    await copyEvents(range.hi, range.hi)
+    await copyEvents(range.lo, range.lo)
+    await copyEvents(range.lo + 1, range.hi)
     f.copied = one("SELECT count(*) AS n FROM observation_events WHERE dedup_key LIKE 'old-%'").n
     f.newest = one("SELECT max(id) AS id FROM observation_events").id
     await ticks(2)
@@ -381,7 +383,11 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     const hook = await addHook(issueHook("overlap", "/overlap/ok"))
     const sent: number[] = []
     await Promise.all([...Array.from({ length: 20 }, () => webhook({ repo: "example/overlap" }).then((w) => void sent.push(w.number))), ...Array.from({ length: 5 }, tick)])
-    for (let i = 0; i < 4; i++) await Promise.all([tick(), tick(), tick()])
+    // 新しい Event が無いと、重ねた tick は判定で競わない。1回だけでは重ならずに終わることがあるので、4回くり返す
+    for (let i = 0; i < 4; i++) {
+      await Promise.all(Array.from({ length: 3 }, () => webhook({ repo: "example/overlap" }).then((w) => void sent.push(w.number))))
+      await Promise.all([tick(), tick(), tick()])
+    }
     await settle(hook.id)
     Object.assign(f, {
       sent: sent.sort((a, b) => a - b),

@@ -64,9 +64,10 @@ check("api", "人が止めたときは、止まったことの Event を書か�
 check("api", "run の実行の id は m で始まる別の形", (f) => f.retried.manualId, true)
 check("api", "retry は、取り消した実行を同じ鍵で1回送る", (f) => [f.retried.ok, f.retried.status, f.retried.keys, f.retried.text], [true, "sent", [true], "有効にした後"])
 check("api", "送り終えた実行への retry は 409", (f) => f.retried.again, 409)
-check("api", "GET /api/executions は hook と status で絞り、limit 件を新しい順に返す", (f) => [f.read.listed, f.read.newestFirst], [times(2, [true, "sent"]), true])
+check("api", "GET /api/executions は hook と status で絞る", (f) => f.stopped.listed, [[true, "cancelled"]])
+check("api", "GET /api/executions は limit 件を新しい順に返す", (f) => [f.read.listed, f.read.newestFirst], [times(2, [true, "sent"]), true])
 check("api", "GET /api/executions/:id は要求と応答を返し、どちらにも秘密の値が無い", (f) => [f.read.authorization, f.read.excerpt?.includes("***")], ["Bearer {{secret.token}}", true])
-check("api", "GET /api/hooks は、Hook と tick の時刻と Polling の状態を返す", (f) => [f.read.hook, f.read.tick !== "null", f.read.polls], [true, true, ["watch:state"]])
+check("api", "GET /api/hooks は、Hook と tick の時刻と Polling の状態を返す", (f) => [f.read.hook, f.read.tick, f.read.polls], [true, [true, null], ["watch:state"]])
 check("api", "DELETE は Hook を消し、版と実行を残し、待っている実行を取り消す", (f) => [f.deleted.hooks, f.deleted.versions, f.deleted.executions, f.deleted.active, f.deleted.newCalls, f.deleted.get], [0, 2, 4, 0, 0, 404])
 
 check("copied-first", "写す台本が先に Event を書いた形になっている", (f) => [f.copied, f.stored, f.events], [true, true, [true]])
@@ -77,8 +78,8 @@ check("old", "有効にした時刻より前の Event では、1件も動かな�
 check("old", "受けてから24時間を過ぎた Event は、送らずに expired の行を残す", (f) => [f.dayStatuses, f.calls], [["expired"], 0])
 check("old", "写した後に届いた Event では送り、expired は retry で送る", (f) => f.after, { fresh: 1, retried: true, day: 1 })
 
-check("overlap", "webhook 20件と tick を重ねても、20件が1回ずつ届く", (f) => f.arrived, (f: F) => f.sent)
-check("overlap", "20件とも別の鍵で、1回目で送れている", (f) => [f.sent.length, f.keys, f.executions], [20, 20, times(20, ["sent", 1])])
+check("overlap", "webhook と tick を重ねても、32件が1回ずつ届く", (f) => f.arrived, (f: F) => f.sent)
+check("overlap", "32件とも別の鍵で、1回目で送れている", (f) => [f.sent.length, f.keys, f.executions], [32, 32, times(32, ["sent", 1])])
 
 check("limited", "429 で止まり、2件目を送らない", (f) => f.held.calls, 1)
 check("limited", "止める時刻は Retry-After の10分後で、API でも同じ値を返す", (f) => [between(f.held.pausedFor, 10 * MINUTE, 10 * MINUTE + 15_000), f.held.shown], [true, true])

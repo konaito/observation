@@ -87,7 +87,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `core-gap` | `events` に書き、Core に書く前に落とした形から、欠けた Event を埋めて送る |
 | `in-flight` | 送っている途中で落とす。持ち時間の間と後 |
 | `copied-first` | 写す SQL が、受け口の `record` より先に Event を書く |
-| `overlap` | webhook 20件と tick を重ねる |
+| `overlap` | webhook 20件と tick 5本を同時に動かし、続けて webhook 3件の後に tick 3本を同時に動かすのを4回くり返す |
 | `limited` | 429 と `Retry-After`、人が止めて戻したとき |
 | `failing`、`late` | 502、転送、秘密の値の無い宛先、差し込む値の無い要求、10秒の時間切れ |
 | `stop` | 401 が続いたときと1時間の上限で止まり、知らせの Hook が1回だけ送る。人が止めたときは知らせない |
