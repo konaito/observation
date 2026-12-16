@@ -71,7 +71,7 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 - 判定: 元の版の応答が、各 webhook の期待（status と本文の一部）と合うこと（`expect.txt`）。元の版の D1 が、900KB の境目、断った webhook、`foreign_installations`、17件の links、改名、番号だけの参照、transferred、遅れた delivery、merged と deleted、yonabe の行について期待と合うこと（`replay-seq.ts` の `d1Checks`）。そのうえで `old/` と `new/` の全部のファイルを1バイトずつ比べ、1つでも違えば FAIL にする
 - FAIL のときは `diff.txt` に違う場所を出す。webhook は step の番号と名前、GET はパス、D1 は表と主キーと列で出す
 - 送っている間に JST の日付が変わると、統計の窓が変わるので比べずに終了コード3で止める。走らせ直す
-- 1回にかかる時間は、手元で20秒台だった（1回ずつ測った値）
+- 1回にかかる時間は、手元の Mac で16〜26秒だった（2026-12-16 に PASS になった5回を、それぞれ1回ずつ測った値。bun install はキャッシュが効いた状態）
 
 ### 伏せる値
 
@@ -99,7 +99,7 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 - 応答の header は status、content-type、location だけを比べる
 - 既存の6表のほかの表（新しい版が足した表、`d1_migrations`）は比べない。表の名前の一覧は `old-tables.txt` と `new-tables.txt` に残す
 - 503（secret が無い）は、secret を消したサーバーを立てないと出ないので送らない
-- 5MB を超える本文は chunked で送り、本文を読んだ後の上限を確かめる。content-length が5MB を超える要求は、手元の開発サーバーでは受け口が先に返す 413 を vite の層が 500（一時ディレクトリのパスつき）に変えるので、列に入れていない
+- 5MB を超える本文は chunked で送り、本文を読んだ後の上限を確かめる。content-length が5MB を超える要求には、手元の開発サーバーが 413 でなく 500（fetch failed と一時ディレクトリのパスつきのスタック）を返すので、列に入れていない
 
 ## 証拠
 

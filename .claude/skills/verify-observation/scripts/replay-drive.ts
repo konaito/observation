@@ -129,6 +129,6 @@ writeFileSync(`${out}/days.txt`, `start ${jstDay(startMs)}\nend ${jstDay(endMs)}
 console.log(`webhook ${steps.length} 件（delivery ${new Set(deliveries).size} 種）、GET ${GETS.length} 件`)
 if (expectFailures.length > 0) {
   console.error(expectFailures.join("\n"))
-  process.exit(1)
+  process.exit(4)
 }
 if (jstDay(startMs) !== jstDay(endMs)) process.exit(3)

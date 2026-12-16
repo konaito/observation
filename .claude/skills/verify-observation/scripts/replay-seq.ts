@@ -193,7 +193,7 @@ export function buildSteps(base: number): Step[] {
   add("stranger-with-stored-delivery", "issues", { action: "opened", installation: { id: 9 }, repository: repository("stranger/obs-replay"), sender: user("stranger"), issue: issue("stranger/obs-replay", 2, { title: "x", updated: 1 }) }, foreign, {
     delivery: resent.delivery,
   })
-  // 手元の開発サーバーでは、content-length が上限を超える本文に受け口が先に 413 を返すと、vite の層が 500（一時ディレクトリのパスつき）に変える。本文を読んだ後の上限で見るため chunked で送る
+  // content-length が5MBを超える要求には、手元の開発サーバーが 413 でなく 500（fetch failed と一時ディレクトリのパスつきのスタック）を返す。本文を読んだ後の上限で見るため chunked で送る
   add("over-5mb", "issues", padded(R, 43, BODY_MAX_BYTES + 1, at), { status: 413, body: '"error":"too large"' }, { chunked: true })
   add("over-5mb-unsigned", "issues", padded(R, 43, BODY_MAX_BYTES + 1, at), { status: 413, body: '"error":"too large"' }, { chunked: true, sign: "none" })
   add("payload-900kb", "issues", padded(R, 41, PAYLOAD_MAX_BYTES, at), stored)

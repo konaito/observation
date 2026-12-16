@@ -162,7 +162,7 @@ bun "$HERE/replay-drive.ts" "$OLD_BASE" "$NEW_BASE" "$WORK/old" "$WORK/new" "$OU
 drive=${PIPESTATUS[0]}
 set -e
 [ "$drive" = 3 ] && { echo "STOP: 送っている間に JST の日付が変わった。統計の窓が変わるので比べない。走らせ直す" | tee "$OUT/result.txt"; exit 3; }
-[ "$drive" = 1 ] && fail "元の版の応答が列の狙いと違う（$OUT/expect.txt）"
+[ "$drive" = 4 ] && fail "元の版の応答が列の狙いと違う（$OUT/expect.txt）"
 [ "$drive" = 0 ] || fail "webhook か GET を送れなかった（$OUT/drive.txt）"
 
 for pid in $PIDS; do stop_pid "$pid"; done
