@@ -588,6 +588,8 @@ describe("2本の tick の重なり", () => {
     })
     const deps = depsOf({ t: NOW }, fetch)
     await Promise.all([sendDue(exec, deps), sendDue(exec, deps), sendDue(exec, deps)])
+    // 1本の上限の8件を超えた分は、次の tick が送る
+    await sendDue(exec, deps)
     expect(overlaps).toEqual([])
     expect(calls.map((c) => c.headers["idempotency-key"]).sort()).toEqual(["h_1:1", "h_1:2", "h_1:3", "h_2:1", "h_2:2", "h_2:3", "h_3:1", "h_3:2", "h_3:3"])
     expect(new Set(Object.values(statusesOf(db)))).toEqual(new Set(["sent"]))
@@ -733,7 +735,7 @@ describe("回数の上限（8.1）", () => {
 })
 
 describe("1回の tick の量", () => {
-  test(`送るのは ${SENDS_PER_TICK} 件まで。D1 の問い合わせは、片づけ1、止める1、取る${SENDS_PER_TICK}、結果${SENDS_PER_TICK}の22回まで`, async () => {
+  test(`送るのは ${SENDS_PER_TICK} 件まで。D1 の問い合わせは、片づけ1、止める1、取る${SENDS_PER_TICK}、結果${SENDS_PER_TICK}の18回まで`, async () => {
     const { db, exec } = migratedExecutor()
     const hooks = Array.from({ length: 12 }, (_, i) => `h_${i}`)
     for (const id of hooks) {
@@ -745,8 +747,9 @@ describe("1回の tick の量", () => {
     const { exec: counted, batches } = counting(exec)
     const { fetch, calls } = fakeFetch()
     await sendDue(counted, depsOf({ t: NOW }, fetch))
+    expect(SENDS_PER_TICK).toBe(8)
     expect(calls.length).toBe(SENDS_PER_TICK)
-    expect(batches.length).toBe(22)
+    expect(batches.length).toBe(18)
     expect(statusesOf(db)["h_0:1"]).toBe("cancelled")
   })
 
