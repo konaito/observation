@@ -188,7 +188,7 @@ WEBHOOK_SECRET="$SECRET" bun "$SCRIPTS/stats-fixtures.ts" "$U" "$STATS_REPO" "$O
 fx=$?
 set -e
 if [ "$fx" = 3 ]; then
-  echo "PASS local $RUN（統計は JST 0:00〜1:30 のため確かめていない）" | tee "$OUT/result.txt"
+  echo "PASS local ${RUN}（統計は JST 0:00〜1:30 のため確かめていない）" | tee "$OUT/result.txt"
   exit 0
 fi
 [ "$fx" = 0 ] || { echo "FAIL: 統計の fixture を送れない（$OUT/stats-webhook.txt）" | tee "$OUT/result.txt"; exit 1; }

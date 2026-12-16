@@ -62,6 +62,6 @@ stored="$(bun -e 'console.log(JSON.parse(await Bun.file(process.argv[1]).text())
 failed="$(grep -c 'no such table: observation_events' "$OUT/core-errors.txt" || true)"
 total="$(wc -l < "$OUT/core-errors.txt" | tr -d ' ')"
 [ "$stored" -gt 0 ] || fail "新しい版の events に行が無い"
-[ "$failed" = "$stored" ] && [ "$total" = "$stored" ] || fail "Core の書き込みの失敗が events の行の数（$stored）と合わない: no such table $failed 件、core の行 $total 件（$OUT/core-errors.txt）"
+[ "$failed" = "$stored" ] && [ "$total" = "$stored" ] || fail "Core の書き込みの失敗が events の行の数（${stored}）と合わない: no such table $failed 件、core の行 $total 件（$OUT/core-errors.txt）"
 grep -q '"observation_events_table":0,"resources":0,"resource_relations":0' "$OUT/d1-core.json" || fail "Core の表に行が残っている（$OUT/d1-core.json）"
 echo "PASS core-failure（Core の書き込みが $stored 件すべて失敗し、$(cat "$SRC/result.txt" | sed 's/^PASS //')）" | tee "$OUT/result.txt"

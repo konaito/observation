@@ -26,7 +26,7 @@ lock_worktree() {
     other="$(cat "$LOCK/pid" 2>/dev/null || true)"
     if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
       LOCK=""
-      fail "同じ作業ツリーで別の台本（pid $other）が走っている。.env と手元の D1 を使い合うので、終わってから流す"
+      fail "同じ作業ツリーで別の台本（pid ${other}）が走っている。.env と手元の D1 を使い合うので、終わってから流す"
     fi
     rm -rf "$LOCK"
     mkdir "$LOCK" || { LOCK=""; fail "$LOCK を作れない"; }
