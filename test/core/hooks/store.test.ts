@@ -460,7 +460,7 @@ describe.each([
   }
 
   test("executions と observation_events を SCAN しない。取り消しは、その Hook の動いている行だけを索引で引く", async () => {
-    const { db, statements } = await filled(2_000)
+    const { db, statements } = await filled(100_000)
     expect(statements.length).toBeGreaterThan(20)
     const planOf = (s: Statement) => {
       const statement = db.prepare(`EXPLAIN QUERY PLAN ${s.sql}`)
