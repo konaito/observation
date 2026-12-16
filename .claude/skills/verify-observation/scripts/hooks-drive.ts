@@ -355,7 +355,8 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
         .prepare("INSERT INTO events (delivery_id, event, action, account, repo, number, kind, title, state, actor, received_at, payload, payload_bytes) VALUES (?, 'issues', 'opened', 'example', ?, ?, 'issue', '昔', 'open', 'example', ?, ?, 0)")
         .run(delivery, repo, number, receivedAt, JSON.stringify({ repository: { full_name: repo }, issue: { number } }))
     db().transaction(() => {
-      for (let i = 1; i <= COUNT; i++) insert(`old-${i}`, i, Date.now() - 10 * DAY + i, "example/old")
+      // 最後の10件は、もう片方の Hook を有効にした時刻より後になる。有効にした時刻を Hook ごとに見ないと動く
+      for (let i = 1; i <= COUNT; i++) insert(`old-${i}`, i, Date.now() - (i > COUNT - 10 ? HOUR : 10 * DAY) + i, "example/old")
       insert("old-day", 1, Date.now() - 25 * HOUR, "example/old-day")
     })()
     const range = one("SELECT min(id) AS lo, max(id) AS hi FROM events WHERE delivery_id LIKE 'old-%'")
@@ -407,7 +408,7 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     }
     await webhook({ repo: "example/limited" })
     await ticks(2)
-    f.still = { calls: calls("/limited").length, statuses: executions(hook.id).map((e) => e.status) }
+    f.still = { calls: calls("/limited").length, executions: executions(hook.id).map((e) => [e.status, e.due_at === held.paused_until]) }
     run("UPDATE hooks SET paused_until = ? WHERE id = ?", Date.now() - 1, hook.id)
     run("UPDATE executions SET due_at = ? WHERE hook_id = ? AND status = 'pending'", Date.now() - 1, hook.id)
     await settle(hook.id)
@@ -586,6 +587,9 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
       form: (await api("POST", "/api/events", "{}", { "content-type": "text/plain" })).status,
       crossSite: (await api("POST", "/api/events", { type: "verify.other", deduplicationKey: "x-4" }, { "sec-fetch-site": "cross-site" })).status,
     }
+    const large = JSON.stringify({ type: "verify.other", deduplicationKey: "x-5", payload: { text: "a".repeat(257 * 1024) } })
+    const chunked = await fetch(`${base}/api/events`, { method: "POST", headers: { "content-type": "application/json" }, body: new Blob([large]).stream() })
+    f.tooLarge = [(await api("POST", "/api/events", large)).status, chunked.status]
     f.refusedRows = rows("SELECT 1 FROM observation_events WHERE dedup_key LIKE 'x-%'").length
     retire(hook.id)
   },

@@ -83,7 +83,7 @@ check("overlap", "20件とも別の鍵で、1回目で送れている", (f) => [
 check("limited", "429 で止まり、2件目を送らない", (f) => f.held.calls, 1)
 check("limited", "止める時刻は Retry-After の10分後で、API でも同じ値を返す", (f) => [between(f.held.pausedFor, 10 * MINUTE, 10 * MINUTE + 15_000), f.held.shown], [true, true])
 check("limited", "2件とも pending のまま、その時刻まで待つ。429 は回数にも失敗にも数えない", (f) => [f.held.executions, f.held.failures], [times(2, { status: "pending", attempts: 0, waits: true }), 0])
-check("limited", "止まっている間は、新しい Event が来ても1回も送らない", (f) => [f.still.calls, f.still.statuses], [1, times(3, "pending")])
+check("limited", "止まっている間は、新しい Event が来ても1回も送らず、同じ時刻まで待たせる", (f) => [f.still.calls, f.still.executions], [1, times(3, ["pending", true])])
 check("limited", "時刻を過ぎたら、待っていた分を1回ずつ送る。429 だった分は同じ鍵で送る", (f) => f.released, { calls: 4, keys: 3, sameKey: 2, executions: times(3, ["sent", 1]), enabled: 1 })
 check("limited", "人が止めて有効に戻すと、429 の待ちが消える", (f) => [f.resumed.wasPaused, f.resumed.paused], ["number", null])
 check("limited", "戻した後の Event はすぐ送り、止めたときに待っていた実行は送らない", (f) => [f.resumed.texts, f.resumed.statuses], [["止まる前", "戻した後"], ["cancelled", "sent"]])
@@ -135,6 +135,7 @@ check("chain", "どの Event からも、きっかけの実行と Event をた�
 check("chain", "深さ5の Event では、送らずに skipped の行を1つだけ残す", (f) => f.executions.map((e: F) => [e.depth, e.status, e.code]), [...times(5, 0).map((_, i) => [i, "sent", null]), [5, "skipped", "depth_limit"]])
 check("chain", "予約した type、無い実行、source の指定、鍵の無い Event、JSON でない本文を 400 で断る", (f) => [f.refused.reserved, f.refused.unknownCause, f.refused.source, f.refused.noKey, f.refused.notJson], times(5, 400))
 check("chain", "人の書き込みは、JSON でない content-type と、別のサイトからのものを 403 で断る", (f) => [f.refused.form, f.refused.crossSite], [403, 403])
+check("chain", "256KBを超える本文は、長さの header があってもなくても 413 で断る", (f) => f.tooLarge, [413, 413])
 check("chain", "断った Event は積まない", (f) => f.refusedRows, 0)
 
 const STEPS = ["first", "same", "changed", "kept", "back"]
