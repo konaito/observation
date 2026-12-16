@@ -5,36 +5,36 @@
 set -euo pipefail
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-minimal-local"
-mkdir -p "$OUT"
-cd "$REPO"
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
+. "$REPO/.claude/skills/verify-observation/scripts/lib.sh"
+OUT="$(evidence_dir minimal-local)"
+cd "$REPO"
+KIDS_UNDER="$REPO"
+CREATED_ENV=0
+cleanup() {
+  in_main_shell || return 0
+  stop_all
+  [ "$CREATED_ENV" = 1 ] && rm -f "$REPO/.env"
+  unlock_worktree
+  echo "証拠: $OUT"
+}
+trap cleanup EXIT
+lock_worktree
 [ -f .env ] && fail ".env がある。YONABE_URL などが入っていると結果が変わるので、退けてから走らせる"
 echo '{ "name": "observation", "allowedAccounts": ["example"] }' > "$OUT/observation.config.json"
 export OBSERVATION_CONFIG="$OUT/observation.config.json"
 
-PORT=""
-for p in $(seq 5320 5340); do lsof -i ":$p" >/dev/null 2>&1 || { PORT=$p; break; }; done
-[ -n "$PORT" ] || fail "5320-5340 に空きが無い"
-BASE="http://127.0.0.1:$PORT"
 SECRET="local-test-secret"
+CREATED_ENV=1
 printf 'DEV_NO_AUTH=1\nGITHUB_WEBHOOK_SECRET=%s\n' "$SECRET" > .env
-DEV_PID=""
-cleanup() {
-  [ -n "$DEV_PID" ] && kill "$DEV_PID" 2>/dev/null || true
-  rm -f "$REPO/.env"
-  echo "証拠: $OUT"
-}
-trap cleanup EXIT
 
 bun install --frozen-lockfile >/dev/null
 bunx void db migrate > "$OUT/migrate.txt" 2>&1
-bunx vite --port "$PORT" --strictPort > "$OUT/dev.log" 2>&1 &
-DEV_PID=$!
-for _ in $(seq 1 60); do curl -s -o /dev/null "$BASE/" && break; sleep 1; done
-code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/?state=all"); [ "$code" = 200 ] || fail "doctor $code"
+launch dev "$OUT/dev.log" "$REPO" 5320 5340 bunx vite --port {port} --strictPort || fail "5320-5340 に空きが無い"
+await_server dev "/?state=all" 60 || fail "開発サーバーを立てられない（$OUT/dev.log）"
+BASE="http://127.0.0.1:$dev_PORT"
 
-RUN="m$(date +%s)"
+RUN="$(run_id m)"
 R="example/obs-minimal-$RUN"
 post() {  # $1=名前 $2=event $3=payload
   echo "$3" > "$OUT/payload-$1.json"

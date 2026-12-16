@@ -6,50 +6,48 @@
 set -euo pipefail
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-yonabe-local"
-mkdir -p "$OUT"
+HERE="$REPO/.claude/skills/verify-observation/scripts"
+fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
+. "$HERE/lib.sh"
+OUT="$(evidence_dir yonabe-local)"
 cd "$REPO"
 # 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
 export OBSERVATION_CONFIG="$REPO/observation.config.example.json"
-HERE="$REPO/.claude/skills/verify-observation/scripts"
-fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
+KIDS_UNDER="$REPO"
+CREATED_ENV=0
+cleanup() {
+  in_main_shell || return 0
+  stop_all
+  [ "$CREATED_ENV" = 1 ] && rm -f "$REPO/.env"
+  unlock_worktree
+  echo "証拠: $OUT"
+}
+trap cleanup EXIT
+lock_worktree
 
 # .env は検証用に作り、終わりに消す。.env が既にあれば上書きしない
 [ -f .env ] && fail ".env がある。YONABE_URL を偽の Yonabe に向けられないので、退けてから走らせる"
-free_port() { for p in $(seq "$1" "$2"); do lsof -i ":$p" >/dev/null 2>&1 || { echo "$p"; return; }; done; }
-PORT="$(free_port 5320 5340)"; [ -n "$PORT" ] || fail "5320-5340 に空きが無い"
-FPORT="$(free_port 5341 5360)"; [ -n "$FPORT" ] || fail "5341-5360 に空きが無い"
-BASE="http://127.0.0.1:$PORT"
+LOG="$OUT/fake-yonabe.jsonl"; : > "$LOG"
+launch fake "$OUT/fake.log" "$REPO" 5341 5360 bun "$HERE/fake-yonabe.ts" {port} "$LOG" || fail "5341-5360 に空きが無い"
+await_server fake "" 10 || fail "偽の Yonabe を立てられない（$OUT/fake.log）"
 SECRET="local-test-secret"
+CREATED_ENV=1
 cat > .env <<EOF
 DEV_NO_AUTH=1
 GITHUB_WEBHOOK_SECRET=$SECRET
-YONABE_URL=http://127.0.0.1:$FPORT
+YONABE_URL=http://127.0.0.1:$fake_PORT
 YONABE_ACCESS_CLIENT_ID=fake-client.access
 YONABE_ACCESS_CLIENT_SECRET=fake-secret
 YONABE_API_TOKEN=yon_fake
 EOF
 
-DEV_PID=""; FAKE_PID=""
-cleanup() {
-  [ -n "$DEV_PID" ] && kill "$DEV_PID" 2>/dev/null || true
-  [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null || true
-  rm -f "$REPO/.env"
-  echo "証拠: $OUT"
-}
-trap cleanup EXIT
-
-LOG="$OUT/fake-yonabe.jsonl"; : > "$LOG"
-bun "$HERE/fake-yonabe.ts" "$FPORT" "$LOG" > "$OUT/fake.log" 2>&1 &
-FAKE_PID=$!
 bun install --frozen-lockfile >/dev/null
 bunx void db migrate > "$OUT/migrate.txt" 2>&1
-bunx vite --port "$PORT" --strictPort > "$OUT/dev.log" 2>&1 &
-DEV_PID=$!
-for _ in $(seq 1 60); do curl -s -o /dev/null "$BASE/" && break; sleep 1; done
-code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/?state=all"); [ "$code" = 200 ] || fail "doctor $code"
+launch dev "$OUT/dev.log" "$REPO" 5320 5340 bunx vite --port {port} --strictPort || fail "5320-5340 に空きが無い"
+await_server dev "/?state=all" 60 || fail "開発サーバーを立てられない（$OUT/dev.log）"
+BASE="http://127.0.0.1:$dev_PORT"
 
-RUN="y$(date +%s)"
+RUN="$(run_id y)"
 NUM=$(( $(date +%s) % 100000 + 1 ))
 # 1件の issues.labeled を作って送り、応答と送るのにかかった秒を出す
 # send <名前> <owner/repo> <sender> <label> <state> <delivery>
