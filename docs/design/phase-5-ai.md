@@ -457,7 +457,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | `resource` | Resourceのid |
 | `cursor`、`limit` | 8.3。`limit`は既定50、最大200 |
 
-`GET /api/resources`の引数は、`source`、`type`、`state`、`q`、`cursor`、`limit`である。`q`は題の部分一致で、大文字と小文字を区別しない。
+`GET /api/resources`の引数は、`source`、`type`、`state`、`q`、`cursor`、`limit`である。`q`は題の部分一致で、大文字と小文字を区別しない。区別しないのはASCIIの文字だけである。SQLiteの`lower()`に合わせる。
 
 `/api/items`と`/api/links`の応答は変えない。`POST /api/events`も変えない。
 
@@ -465,6 +465,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 
 - 人にもトークンにも、同じ境界で返す。返すのは、Phase 4の`exposeScope`で「出す」値だけである。Accessでログインした人のセッションも、スクリプトや外のAIに渡せるためである。Phase 4の8.1のとおり、残した値を全部見せるのはPhase 6の画面だけにする
 - 1件ごとに、出さなかった値のpathを`withheld`に、未信頼の値のpathを`untrusted`に入れて返す。出さなかった値の中身と長さは返さない
+- 入れ物の中が1つも残らないときは、`withheld`に入れ物のpathだけを入れる。中のキーの名前と数を出さないためである。値がnullのpathは入れない
 
 ```json
 {
@@ -483,6 +484,14 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - 一覧は`payload`を返さない。`payload`は1件の口だけで返す。いまの`SourceReader`の`payloads`で読む
 - `q`で探すのは、`resource.title`を「出す」sourceのResourceだけである。出さない題で当たり外れを返すと、題の中身を1文字ずつ当てられるためである
 - 条件にできる値は、いつも出す値（id、type、source、時刻、`resource.state`）と`q`だけにする。出さない値で絞る引数は作らない
+- 知らない引数は400で断る。書き間違えた引数を黙って無視すると、絞ったつもりの一覧を返すためである
+- Resourceの`observedAt`は、Observationが観測した時刻で、並びとカーソルの値である。Eventの`receivedAt`と同じ種類の値なので、決まりに通さずに返し、`withheld`に入れない
+- MCPの読み方（`hidesUnknown: true`）では、決まりの無いsourceのResourceを指すidも返さない。外のid（スレッドのidなど）を出さず、隠したsourceの有る無しを当てさせないためである
+  - そのResourceに触れる関連は、辺ごと返さない
+  - そのResourceを指すEventの`resourceId`はnullにし、`withheld`に`event.resourceId`を入れる
+  - `source`と`resource`の引数が隠すsourceを指すときは、問い合わせずに空の一覧を返す。断ると、有る無しが分かる
+  - Resourceのidのsourceは、最初の`:`の前で読む。idは`<source>:<external_id>`の形で作り、sourceのidは設定の検査（`lib/settings.ts`の`SOURCE_ID`）で`:`を含まない
+- RESTの読み方（`hidesUnknown: false`）は、どのsourceのidも返す。Phase 6の画面も同じ関数で読む
 
 ### 8.3 続きの読み方
 
@@ -498,6 +507,9 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 
 - 窓で読む口は、窓の中に`limit`件が無くても、そこで返す。応答の`scanned`に調べた行の数を入れ、`nextCursor`で次の窓を示す。1回で調べる行に上限を置くためである
 - `since`を付けたときは、窓の一番古い行が`since`より古ければ、`nextCursor`をnullにする
+- 索引で読む口に、索引に無い条件（`resource`の口の`type`と`since`、`source`の口の`type`、Resourceの`type`、`state`、`q`）を足したときは、その口も窓で読む。索引で範囲を決めた1,000行（`q`は2,000行）に条件を当てる。当たらない条件で、範囲の行を全部歩かないためである
+- `resource`と`source`の両方を書いたときは、`resource`の索引で読み、`source`を窓の条件にする
+- MCPの読み方は、決まりのあるsourceの一覧を窓の条件に足すので、`source`の口のほかは窓で読む
 - 付録BのB-3で、10万行のEventと5万行のResourceに対して、どの文も索引で探し、表を全部読まないことを確かめた。索引の無い`resources`の並びは、表を全部読んで並べ直していた
 
 ### 8.4 読む行の数
