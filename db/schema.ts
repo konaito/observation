@@ -1,6 +1,8 @@
 // 正本は events（受けた webhook を1件1行で追記し、消さない）。
 // items は events から作る「いまの状態」の表で、受けるたびに上書きする。作り直すなら events から作れる。
 // 時刻: received_at は Worker が受けた時刻（UTC の Unix ミリ秒）。updated_at、created_at、closed_at、merged_at は GitHub の issue・PR の値（ISO 8601、UTC、秒まで）。
+// void/db から取ると @cloudflare/workers-types の `declare var process: any` が先に読まれ、scripts/ の process が any になって typecheck が落ちる
+import { sql } from "drizzle-orm"
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "void/schema-d1"
 
 export const events = sqliteTable(
@@ -180,6 +182,9 @@ export const observationEvents = sqliteTable(
     after: text("after"),
     // 本文を Core の外に持つ Source では null
     payload: text("payload"),
+    // Phase 2 で足した列。前の版が書く行では null になり、null の深さは0と読む（docs/design/phase-2-hooks.md の8.1）
+    causeExecutionId: text("cause_execution_id"),
+    depth: integer("depth"),
   },
   (t) => [uniqueIndex("observation_events_dedup_idx").on(t.source, t.dedupKey), index("observation_events_resource_idx").on(t.resourceId, t.occurredAt)],
 )
@@ -195,3 +200,89 @@ export const resourceRelations = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.fromId, t.origin, t.toId, t.type] }), index("resource_relations_to_idx").on(t.toId)],
 )
+
+// 以下は Hook の表（docs/design/phase-2-hooks.md の12章）。時刻はすべて UTC の Unix ミリ秒
+export const hooks = sqliteTable("hooks", {
+  // "h_" と英数字の乱数12文字
+  id: text("id").primaryKey(),
+  version: integer("version").notNull(),
+  enabled: integer("enabled").notNull(),
+  // 有効にした時点の observation_events の最大の id。これより後の Event だけが対象になる
+  afterEventId: integer("after_event_id").notNull(),
+  activeSince: integer("active_since").notNull(),
+  nextRunAt: integer("next_run_at"),
+  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+  // 429 で止めている時刻
+  pausedUntil: integer("paused_until"),
+  // consecutive_failures か hourly_limit。人が止めたら null
+  stoppedReason: text("stopped_reason"),
+  stoppedAt: integer("stopped_at"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+})
+
+// 定義は上書きせずに追記する。executions が発火したときの版を指すので、なぜ動いたかを後から読める
+export const hookVersions = sqliteTable(
+  "hook_versions",
+  {
+    hookId: text("hook_id").notNull(),
+    version: integer("version").notNull(),
+    definition: text("definition").notNull(),
+    createdAt: integer("created_at").notNull(),
+    createdBy: text("created_by"),
+  },
+  (t) => [primaryKey({ columns: [t.hookId, t.version] })],
+)
+
+export const executions = sqliteTable(
+  "executions",
+  {
+    // "<hook_id>:<event_id>"。明示して動かした分は "<hook_id>:m<乱数>"。主キーは後から変えると表の作り直しになるので、2つの形を最初から決めておく
+    id: text("id").primaryKey(),
+    hookId: text("hook_id").notNull(),
+    hookVersion: integer("hook_version").notNull(),
+    eventId: integer("event_id").notNull(),
+    depth: integer("depth").notNull(),
+    status: text("status").notNull(),
+    attempts: integer("attempts").notNull(),
+    maxAttempts: integer("max_attempts").notNull(),
+    dueAt: integer("due_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    leaseUntil: integer("lease_until"),
+    // 秘密の値は {{secret.<名前>}} の文字のまま残す
+    request: text("request"),
+    responseStatus: integer("response_status"),
+    responseExcerpt: text("response_excerpt"),
+    errorCode: text("error_code"),
+    error: text("error"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    startedAt: integer("started_at"),
+    finishedAt: integer("finished_at"),
+  },
+  (t) => [
+    // 終わった行を含まない部分索引。過去の実行が増えても、送る行を引く費用が変わらない。
+    // 問い合わせの側も同じ文字列で書かないと、SQLite はこの索引を使わない
+    index("executions_active_idx")
+      .on(t.dueAt)
+      .where(sql`status IN ('waiting', 'pending', 'sending')`),
+    // Hook ごとの取り消しと、送信中の重なりの確認が、待っている行の溜まった Hook でも動いている行だけを読むようにする
+    index("executions_hook_active_idx")
+      .on(t.hookId, t.dueAt)
+      .where(sql`status IN ('waiting', 'pending', 'sending')`),
+    index("executions_started_idx").on(t.startedAt, t.hookId),
+    index("executions_hook_idx").on(t.hookId, t.createdAt),
+  ],
+)
+
+// 位置を進めながらくり返す仕事。name は tick、dispatch、catchup:<source>、poll:<name>
+export const jobs = sqliteTable("jobs", {
+  name: text("name").primaryKey(),
+  // 中身は仕事ごとに決める文字列
+  position: text("position"),
+  nextAt: integer("next_at"),
+  leaseUntil: integer("lease_until"),
+  failures: integer("failures").notNull().default(0),
+  lastError: text("last_error"),
+  updatedAt: integer("updated_at").notNull(),
+})

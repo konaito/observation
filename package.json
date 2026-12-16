@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "croner": "^11.1.0",
     "hono": "^4",
     "jose": "^6.2.17"
   },
