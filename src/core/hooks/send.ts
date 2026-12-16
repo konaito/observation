@@ -35,10 +35,10 @@ type Outcome = {
 
 export type Delivery = { kind: "config"; error: string } | { kind: "failure"; error: string } | { kind: "response"; status: number; headers: Headers; text: string }
 
-const LOST = `UPDATE executions SET status = 'failed', error_code = 'lost', finished_at = ?, updated_at = ?
+export const LOST = `UPDATE executions SET status = 'failed', error_code = 'lost', finished_at = ?, updated_at = ?
 WHERE ${ACTIVE} AND due_at <= ? AND status = 'sending' AND lease_until < ? AND attempts >= max_attempts RETURNING id, hook_id`
 
-const EXPIRED = `UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
+export const EXPIRED = `UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
 WHERE ${ACTIVE} AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?)`
 
 const STARTED = `SELECT hook_id FROM executions WHERE started_at > ? LIMIT ${HOURLY_TOTAL + 1}`
@@ -46,7 +46,7 @@ const STARTED = `SELECT hook_id FROM executions WHERE started_at > ? LIMIT ${HOU
 const LIMITS = `SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour
 FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.enabled = 1`
 
-const claimSql = (overHourlyLimit: number) => `UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
+export const claimSql = (overHourlyLimit: number) => `UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
 WHERE id = (
   SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id
   WHERE e.${ACTIVE} AND e.due_at <= ? AND e.expires_at > ?
@@ -87,7 +87,7 @@ FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
 WHERE h.id = ?3 AND h.enabled = 0 AND h.stopped_at = ?4 AND h.stopped_reason IS NOT NULL
 ON CONFLICT(source, dedup_key) DO NOTHING`
 
-const CANCEL = `UPDATE executions SET status = 'cancelled', error_code = ?1, finished_at = ?2, updated_at = ?2
+export const CANCEL = `UPDATE executions SET status = 'cancelled', error_code = ?1, finished_at = ?2, updated_at = ?2
 WHERE ${ACTIVE} AND hook_id = ?3 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?3) = 0`
 
 // 送れない pending を、送る時刻の来た行の索引の範囲から外す（docs/design/phase-2-hooks.md の7.2、8.3）
