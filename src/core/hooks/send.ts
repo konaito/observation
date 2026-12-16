@@ -1,6 +1,6 @@
 import type { Executor, Statement } from "../types"
 import { classify } from "./classify"
-import { fillSecrets, masker } from "./template"
+import { fillSecrets, masker, UNTRUSTED_HEADER, untrustedHeader } from "./template"
 import { ACTIVE, type ErrorCode, type ExecutionStatus, type HookDeps, type PreparedRequest } from "./types"
 
 const SECOND = 1000
@@ -139,6 +139,7 @@ export async function deliver(request: PreparedRequest, executionId: string, dep
   const headers = new Headers({ "content-type": "application/json", "user-agent": "observation", "idempotency-key": executionId, "x-observation-execution": executionId })
   try {
     for (const [name, value] of Object.entries(filled.headers)) headers.set(name, value)
+    if (request.untrusted?.length) headers.set(UNTRUSTED_HEADER, untrustedHeader(request.untrusted))
   } catch {
     return { kind: "config", error: "header に使えない名前か値がある" }
   }

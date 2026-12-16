@@ -2,7 +2,7 @@ import type { Executor, Statement } from "../types"
 import { evaluate, needs, type Evaluation } from "./conditions"
 import { EVENT_COLUMNS, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
 import { SCHEDULE_SOURCE, SCHEDULE_TYPE, scheduleEvent } from "./schedule"
-import { prepare } from "./template"
+import { prepareWithin } from "./template"
 import type { HookDefinition, HookDeps, PreparedRequest } from "./types"
 
 export type TryResult = { eventId: number; evaluation: Evaluation; request: PreparedRequest | null; error: string | null }
@@ -42,7 +42,7 @@ export async function tryHook(exec: Executor, deps: HookDeps, hook: { id: string
     const { event } = subject
     const evaluation = evaluate(definition.conditions, scope)
     const triggered = matchesTrigger(hook, event)
-    const prepared = triggered && evaluation.matched ? prepare(definition.action, scope) : null
+    const prepared = triggered && evaluation.matched ? prepareWithin(deps.boundaries, definition.action, scope) : null
     results.push({
       eventId: event.id,
       evaluation,

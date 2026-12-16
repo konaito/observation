@@ -9,8 +9,26 @@ const writtenByOthers = (path: string): FieldRule => ({ path, exposed: true, unt
 
 const trusted: Boundary = { rules: [everything(false)], expose: [] }
 const untrusted: Boundary = { rules: [everything(true)], expose: [] }
+// payload には GitHub が項目を足すので、外の人が書ける値を並べずに全部を未信頼にし、外の人が中身を自由に決められない値だけを外す。
+// branch の名前のような、迷う値は外さない
+const setByGithub = [
+  "action",
+  "number",
+  ...["issue", "pull_request"].flatMap((item) => [`${item}.id`, `${item}.number`]),
+  "comment.id",
+  "review.id",
+  "repository.id",
+  "repository.full_name",
+  "sender.id",
+  "sender.login",
+  "installation.id",
+]
 const github: Boundary = {
-  rules: [everything(false), ...["event.payload.*.title", "event.payload.*.body", "event.before.title", "event.after.title", "resource.title"].map(writtenByOthers)],
+  rules: [
+    everything(false),
+    ...["event.payload", "event.before.title", "event.after.title", "resource.title"].map(writtenByOthers),
+    ...setByGithub.map((path): FieldRule => ({ path: `event.payload.${path}`, exposed: true, untrusted: false })),
+  ],
   expose: [],
 }
 

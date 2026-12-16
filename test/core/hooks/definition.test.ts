@@ -143,6 +143,7 @@ describe("断る値", () => {
     [{ headers: { "x a": "1" } }, "action.headers.x a"],
     [{ headers: { Host: "a" } }, "action.headers.Host"],
     [{ headers: { "content-length": "1" } }, "action.headers.content-length"],
+    [{ headers: { "X-Observation-Untrusted": "" } }, "action.headers.X-Observation-Untrusted"],
     [{ headers: { COOKIE: "a=1" } }, "action.headers.COOKIE"],
     [{ headers: { "x-a": "a\r\nb: c" } }, "action.headers.x-a"],
     [{ headers: { "x-a": "{{secret.a.b}}" } }, "action.headers.x-a"],

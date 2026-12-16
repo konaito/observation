@@ -86,3 +86,10 @@ test("fetch は、渡した要求をそのまま送る", async () => {
   expect(sent.mock.calls).toEqual([["https://notify.example.com/a", init]])
   sent.mockRestore()
 })
+
+test("source ごとの境界の決まりを、設定の vars から作る", () => {
+  const source = { id: "mail", kind: "gmail", credential: "default", labels: ["INBOX"], everyMinutes: 5, retentionDays: 90, expose: ["resource.title"] }
+  const { boundaries } = deps({ SOURCES: JSON.stringify([source]), ACCESS_EVENT_CLIENTS: "a.access=ci" })
+  expect(boundaries.mail.expose).toEqual(["resource.title"])
+  expect(Object.keys(boundaries)).toEqual(expect.arrayContaining(["github", "watch", "schedule", "hook", "source", "manual", "ci", "mail"]))
+})

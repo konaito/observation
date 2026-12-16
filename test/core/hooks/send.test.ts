@@ -15,6 +15,7 @@ import {
 import { masker } from "../../../src/core/hooks/template"
 import type { HookDefinition, HookDeps, PreparedRequest } from "../../../src/core/hooks/types"
 import type { Executor, Json, Statement } from "../../../src/core/types"
+import { showAll } from "../../helpers/boundaries"
 import { migratedDatabase, migratedExecutor, sqliteExecutor } from "../../helpers/sqlite"
 
 const NOW = Date.parse("2026-12-17T00:00:00Z")
@@ -52,6 +53,7 @@ function depsOf(clock: Clock, fetch: HookDeps["fetch"], over: Partial<HookDeps> 
     targets: { notify: { origin: ORIGIN }, other: { origin: "https://other.example.com" } },
     secrets: { notify: { token: SECRET }, other: { token: OTHER_SECRET } },
     readers: {},
+    boundaries: showAll(["test", "hook"]),
     fetch,
     now: () => clock.t,
     log: (line) => lines.push(line),
@@ -293,6 +295,19 @@ describe("送る要求（6.4）", () => {
         redirect: "manual",
       },
     ])
+  })
+
+  test("未信頼の値を差し込んだ位置があれば、x-observation-untrusted を付ける。前に作られた Hook の同じ名前の header より優先する", async () => {
+    const { calls } = await sendOnce({
+      rows: [
+        { id: "h_1:1", event: 1, request: requestOf({ untrusted: ["/text", "/本文/0"], headers: { "X-Observation-Untrusted": "" } }) },
+        { id: "h_1:2", event: 2, request: requestOf({ untrusted: [""] }) },
+        { id: "h_1:3", event: 3, request: requestOf({ untrusted: [] }) },
+        { id: "h_1:4", event: 4, request: requestOf() },
+      ],
+    })
+    expect(calls.map((c) => c.headers["x-observation-untrusted"] ?? "無い")).toEqual(["/text,/%E6%9C%AC%E6%96%87/0", "", "無い", "無い"])
+    expect(new Set(calls.map((c) => c.body))).toEqual(new Set(['{"text":"題"}']))
   })
 
   test("body が null なら本文を付けない。数や配列は JSON の型のまま送る", async () => {

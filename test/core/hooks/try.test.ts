@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { RECENT_EVENTS, tryHook } from "../../../src/core/hooks/try"
 import type { HookDefinition, HookDeps } from "../../../src/core/hooks/types"
 import type { Executor, Json } from "../../../src/core/types"
+import { showAll } from "../../helpers/boundaries"
 import { migratedExecutor } from "../../helpers/sqlite"
 
 const NOW = Date.parse("2026-12-17T00:00:00Z")
@@ -25,6 +26,7 @@ function addEvent(db: Database, key: string, over: { type?: string; after?: Json
 const depsOf = (payload: (key: string) => string | null): HookDeps => ({
   targets: { notify: { origin: "https://notify.example.com" } },
   secrets: { notify: { token: "S3CRET" } },
+  boundaries: showAll(["test", "schedule"]),
   readers: {
     test: {
       payloads: async (exec, keys) => (await exec.batch([{ sql: "SELECT 1", params: [] }]), new Map(keys.map((k) => [k, payload(k)]))),
