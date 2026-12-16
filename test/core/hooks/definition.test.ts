@@ -114,7 +114,7 @@ describe("断る値", () => {
     expect(wrongAt(over)).toContain(path)
   })
 
-  test.each(["type", "event", "event.", "event..type", "event.typo", "event.depth", "event.type.length", "event.constructor", "event.__proto__", "resource", "resource.labels", "hook.id", "execution.id", "secret.token", "event.after.a b", 1])("条件の path が %j", (path) => {
+  test.each(["type", "event", "event.", "event..type", "event.typo", "event.depth", "event.type.length", "event.constructor", "event.__proto__", "resource", "resource.source", "resource.labels", "hook.id", "execution.id", "secret.token", "event.after.a b", 1])("条件の path が %j", (path) => {
     expect(wrongAt(condition({ path }))).toEqual(["conditions.0.path"])
   })
 

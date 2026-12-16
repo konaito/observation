@@ -26,7 +26,7 @@ const setByGithub = [
 const github: Boundary = {
   rules: [
     everything(false),
-    ...["event.payload", "event.before.title", "event.after.title", "resource.title"].map(writtenByOthers),
+    ...["event.payload", "event.before.title", "event.after.title", "resource.title", "resource.detail.labels"].map(writtenByOthers),
     ...setByGithub.map((path): FieldRule => ({ path: `event.payload.${path}`, exposed: true, untrusted: false })),
   ],
   expose: [],

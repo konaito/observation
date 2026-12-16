@@ -41,7 +41,7 @@ test("前からある source は全部を出し、外の人が書ける値に未
   }
   for (const source of ["watch", "manual", "ci", "deploy"]) expect(made[source].rules).toEqual([{ path: "**", exposed: true, untrusted: true }])
   for (const source of ["schedule", "hook", "source"]) expect(made[source].rules).toEqual([{ path: "**", exposed: true, untrusted: false }])
-  expect(made.github.rules.filter((r) => r.untrusted).map((r) => r.path)).toEqual(["event.payload", "event.before.title", "event.after.title", "resource.title"])
+  expect(made.github.rules.filter((r) => r.untrusted).map((r) => r.path)).toEqual(["event.payload", "event.before.title", "event.after.title", "resource.title", "resource.detail.labels"])
 })
 
 test("vars の無い Worker でも、前からある source の決まりはできる", () => {
@@ -100,7 +100,7 @@ test("GitHub の payload は、値を1つも消さず、外の人が決められ
     const scope = githubScope(payload)
     const { scope: shown, untrusted } = exposeScope(scope, sourceBoundaries({}))
     expect(JSON.stringify(shown)).toBe(JSON.stringify(scope))
-    expect(untrusted.filter((p) => !p.startsWith("event.payload.")).sort()).toEqual(["event.after.title", "event.before.title", "resource.title"])
+    expect(untrusted.filter((p) => !p.startsWith("event.payload.")).sort()).toEqual(["event.after.title", "event.before.title", "resource.detail.labels", "resource.title"])
     for (const path of leaves(payload, "event.payload")) if (!untrusted.some((u) => path === u || path.startsWith(`${u}.`))) trusted.add(path.slice("event.payload.".length))
   }
   expect([...trusted].sort()).toEqual(

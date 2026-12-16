@@ -675,12 +675,13 @@ Phase 2のHookの動きを変えないよう、既にあるSourceには全部を
 
 | source | 出す | 未信頼 |
 | --- | --- | --- |
-| `github`（と`github-`で始まる実体） | `**` | `event.payload`（下の値を除く）、`event.after.title`、`event.before.title`、`resource.title` |
+| `github`（と`github-`で始まる実体） | `**` | `event.payload`（下の値を除く）、`event.after.title`、`event.before.title`、`resource.title`、`resource.detail.labels` |
 | `POST /api/events`の各sourceと`manual` | `**` | `**` |
 | `watch` | `**` | `**` |
 | `schedule`、`hook`、`source` | `**` | 無し |
 
 - GitHubのpayloadは、既定で全部を未信頼にする。issueとPRの題と本文のほかに、branchの名前、labelの名前、commentなど、外の人が書ける項目が多く、GitHubが項目を足すこともあるためである。外の人が中身を自由に決められない値だけを、未信頼から外す。`action`、`number`、`issue`と`pull_request`の`id`と`number`、`comment.id`、`review.id`、`repository.id`、`repository.full_name`、`sender.id`、`sender.login`、`installation.id`である
+- `resource.detail.labels`も、payloadの中のlabelの名前とそろえて未信頼にする。`resource.data`（repo、番号、作者のlogin）と`resource.detail.assignees`は、payloadで外した値と同じ種類なので信頼する
 - Hookの要求の中身は変わらず、`x-observation-untrusted`のheaderだけが増える
 - `POST /api/events`とwatchの中身は、何が入るかをObservationが知らないので、全部を未信頼にする。人が送った`manual`も同じ受け口を通るので、同じ扱いにする
 
