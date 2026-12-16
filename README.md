@@ -572,7 +572,7 @@ If `HOOK_SECRETS` is malformed, the whole every-minute job stops, and this hook 
 To stop hooks yourself:
 
 - To stop one, `PATCH` it with `"enabled": false`. Its waiting requests are cancelled. A request that is already being sent is not stopped
-- To stop all, set `targets` to `{}` and [deploy again](#update). The every-minute job then ends without doing anything. When you put `targets` back, it continues from where it was, leaving out events older than 24 hours
+- To stop all, set `targets` to `{}`, and `watches` to `[]` if you have any, and [deploy again](#update). The every-minute job then ends without doing anything. When you put `targets` back, it continues from where it was, leaving out events older than 24 hours
 
 ### Sending events from your own tools
 
