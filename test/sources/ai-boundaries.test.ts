@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { exposeScope, isUnknownSource } from "../../src/core/boundary"
-import { aiBoundariesOf, type Scope } from "../../src/core/hooks/types"
+import { exposeScope, isUnknownSource, type AiBoundaries } from "../../src/core/boundary"
+import { aiBoundariesOf, type HookDeps, type Scope } from "../../src/core/hooks/types"
+import type { Caller } from "../../src/server/access"
+import type { ToolCall } from "../../src/server/mcp/tools"
 import { aiAccessOf, KINDS, withDefaults, type SourceKind, type SourceSetting } from "../../src/sources/kinds"
 import { aiBoundaries, hiddenSources, sourceBoundaries } from "../../src/sources/boundaries"
 
@@ -122,5 +124,26 @@ describe("HookDeps に aiBoundaries が無いとき", () => {
     const lines = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f)).flatMap((f) => readFileSync(join(src, f), "utf8").split("\n").map((line) => `${f}: ${line.trim()}`))
     expect(lines.filter((line) => /\.aiBoundaries\b/.test(line))).toEqual(["core/hooks/types.ts: export const aiBoundariesOf = (deps: Pick<HookDeps, \"aiBoundaries\">): AiBoundaries => deps.aiBoundaries ?? boundariesForAi({}, [])"])
     expect(lines.filter((line) => /\bas (?:unknown as )?AiBoundaries\b/.test(line)).map((line) => line.split(":")[0])).toEqual(["core/boundary.ts"])
+  })
+})
+
+// bun test は型を見ない。下の @ts-expect-error は、型の誤りでなくなると bun run typecheck が落ちる
+describe("境界の取り違えは型の誤りになる", () => {
+  test("AI に送る値の境界に、Hook と読む API の境界は渡せない", () => {
+    const toHooks = (deps: HookDeps): HookDeps => ({
+      ...deps,
+      // @ts-expect-error sourceBoundaries には、aiAccess が false の source の決まりも入っている
+      aiBoundaries: sourceBoundaries({}),
+    })
+    // @ts-expect-error aiBoundaries が無いときに、deps.boundaries へ落ちてはいけない
+    const fallback = (deps: HookDeps): AiBoundaries => deps.aiBoundaries ?? deps.boundaries
+    const toTools = (call: ToolCall): ToolCall => ({
+      ...call,
+      // @ts-expect-error MCP の道具が読む境界も同じ
+      read: { ...call.read, boundaries: sourceBoundaries({}) },
+    })
+    // @ts-expect-error role の無い agent は、読むだけか提案もできるかが決まらない
+    const agent: Caller = { kind: "agent", id: "owner@example.com", source: null }
+    expect([typeof toHooks, typeof fallback, typeof toTools, agent.kind]).toEqual(["function", "function", "function", "agent"])
   })
 })
