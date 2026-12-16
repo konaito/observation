@@ -18,7 +18,7 @@ import {
   trackingDue,
   trackRuns,
 } from "../../../src/core/hooks/track"
-import type { HookDefinition, HookDeps, Policy, Track } from "../../../src/core/hooks/types"
+import type { HookDefinition, HookDeps, Policy, Targets, Track } from "../../../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../../../src/core/interventions"
 import { planRecord } from "../../../src/core/store"
 import type { Executor, Json, Statement } from "../../../src/core/types"
@@ -413,8 +413,9 @@ describe("読んだ結果（4.1の表）", () => {
     await w.track()
     const { id, status } = w.run()
     expect([status, w.results()]).toMatchObject(["expired", [{ type: "execution.failed", after: { status: "expired", runState: null, runId: null, responseStatus: null } }]])
+    const retry: (exec: Executor, id: string, now: number, targets: Targets) => ReturnType<typeof retryExecution> = retryExecution
     for (let i = 0; i < 2; i++) {
-      expect(await retryExecution(w.exec, id as string, w.clock.t)).toMatchObject({ ok: true })
+      expect(await retry(w.exec, id as string, w.clock.t, w.deps.targets)).toMatchObject({ ok: true })
       await w.send()
       w.clock.t += MINUTE
       await w.track()
