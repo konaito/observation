@@ -58,7 +58,7 @@ const coreFiles = (readdirSync(core, { recursive: true }) as string[]).filter((f
 test("Event を書く今の source に、決まりの漏れが無い。漏れた source の値は Hook の要求から消える", async () => {
   const env = vars(example)
   const made = sourceBoundaries(env)
-  const request = { method: "POST", path: "/api/events", pathname: "/api/events", contentType: "application/json", fetchSite: undefined }
+  const request = { method: "POST", path: "/api/events", pathname: "/api/events", contentType: "application/json", fetchSite: undefined, origin: undefined, ownOrigin: "https://observation.example.com" }
   const callers = [authorizePerson(request, "owner@example.com"), ...example.access.eventClients.map((c) => authorizeToken(request, c.clientId, env))]
   const pushed = callers.map((v) => (v.ok && v.caller.source !== null ? pushAdapter(v.caller.source).id : ""))
   // Core が SQL の中で書く source は、INSERT INTO observation_events の次の SELECT の最初の値
