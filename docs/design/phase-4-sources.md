@@ -372,13 +372,20 @@ freeeの更新トークンは1回しか使えない。使うたびに新しい�
 
 - 鍵は、そのcredentialの`clientSecret`からHKDF（SHA-256）で作る。新しいsecretは要らない。D1の写しだけが漏れても、更新トークンは読めない。`clientSecret`を作り直したときは、どのみち認可し直すので、読めなくなってよい
 - pollの始めに行を読む（D1を1回）。行が無いか、`secret_fingerprint`がいまのsecretの指紋と違えば、secretの`refreshToken`を使う。入れ直した値を優先するためである
-- アクセストークンが5分以上残っていれば、それを使う。残っていなければ更新し、応答を受けたらすぐ行を書く（D1を1回）。pollの結果を書く`batch`とは分ける。結果の`batch`が失敗しても、新しい更新トークンを失わないためである
-- 書く文は`WHERE name = ? AND version = ?`で、読んだ版のときだけ書き換える。0行なら、ほかのtickが先に更新している
-- 0行のときと、更新が`invalid_grant`を返したときは、行を1回だけ読み直す。版が進んでいれば、その値でpollを続ける。`jobs`の取り合いがあるので、同じPollerが2つのtickで同時に動くのは、持ち時間が切れたときだけである
-- 問い合わせは、読む、書く、読み直す、`ctx.previous`の4回を`cost.queries`に数える
+- アクセストークンが5分以上残っていれば、それを使う。残っていなければ、次の順で更新する（#52）
+  1. 同じ更新トークンのまま、`accessToken`を空、`accessExpiresAt`を3分後にして行を書く。「使用中」の印である。書けなければ、更新トークンは使わない
+  2. トークンのエンドポイントを呼ぶ。応答を受け損ねると新しい更新トークンを失うので、この要求だけは20秒まで待つ
+  3. 新しい値を、応答を受けたらすぐ書く。書けなければ、もう1回だけ書く
+- 更新したpollは取引を読まず、`more`で次のtickに回す。次のtickは、D1から読み直した値を使う。読み取りを分けると、印と書き直しを入れてもD1の問い合わせが4回に収まる
+- 書く文は、読んだ`version`のときだけ書き換える。印の文が0行なら、ほかのtickが先に印を付けているので、更新トークンを使わずに次のtickに回す。印の付いた行を読んだときも同じである
+- 印を付けた後、使う前に止まることがある。3分を過ぎた印は無かったものとし、残っている更新トークンでもう1度試す。3分は、D1の問い合わせの上限（30秒）の3回と、要求の20秒より長い
+- 更新が`invalid_grant`を返したら、行を1回だけ読み直す。自分の印から版が進んでいれば、ほかのtickが更新を終えているので止めない。進んでいなければ`auth`で止める
+- 更新トークンを失うのは、freeeが新しい値を返してから、D1に書き終えるまでに止まったときと、書き込みが2回とも失敗したときである。次の更新が`invalid_grant`になって`auth`で止まり、認可し直すことが`last_error`に出る
+- 期限の残ったアクセストークンが401（`expired_access_token`か`invalid_access_token`）で断られたら、1時間以上前に取ったものなら行の期限を0にし、次のpollで取り直す。取ったばかりなら、取り直しても同じなので何もしない。どちらもふつうの失敗にして、間隔を伸ばす。更新だけのpollは成功として数えるので、断られ続けると、更新のたびに間隔が30分へ戻る。それでも1日の要求は30回、更新は10回までに収まる
+- 問い合わせは、更新するpollで、読む、印を書く、書く、書き直すか読み直すの4回まで、読み取るpollで、読む、`ctx.previous`、期限を0にするの3回までである。`cost.queries`は4にする
 - 更新は6時間に1回ほどになる。2026-12-15からトークンのエンドポイントにも429があるので、pollのたびに更新しない
 - 更新トークンの期限（90日）は、6時間ごとの更新で延び続ける。読んだ文書の範囲では、90日は発行から数える
-- `invalid_grant`なら`PollError`の`auth`にする。人が`scripts/freee-auth.ts`で認可し直し、`SOURCE_FREEE`を入れ直すと、指紋が変わって戻る
+- `auth`で止まったら、人が`scripts/freee-auth.ts`で認可し直し、`SOURCE_FREEE`を入れ直す。指紋が変わって戻る
 
 ### 5.5 失効したときの見え方
 
@@ -625,19 +632,24 @@ startedとendedは、その回のResourceに付ける。`singleEvents=true`が�
 | Resource | type `deal`（収入の取引）。external_idは`<事業所のid>/deal/<取引のid>`。type `wallet_txn`（入金の明細）。external_idは`<事業所のid>/wallet_txn/<明細のid>`。どちらもtitleとurlはnull |
 | Event | `freee.deal.unsettled`、`freee.deal.settled`、`freee.deal.removed`、`freee.wallet_txn.received` |
 | 重複の鍵 | 取引は`<事業所>/deal/<取引のid>:<動き>:<回数>`。回数は、前の行の`data.transitions`に1を足した値。明細は`<事業所>/wallet_txn/<明細のid>:received` |
-| before、after | settledは、beforeが`{"status": "unsettled", "dueAmount"}`、afterが`{"status": "settled", "dueAmount": 0, "paymentDate"}`。unsettledは、beforeが前の状態かnull、afterが`{"status", "amount", "dueAmount", "dueDate"}` |
-| 初めて | 未決済の取引のidの集まりと、7日分の明細のidを覚え、Eventを作らない |
+| before、after | settledは、beforeが`{"status": "unsettled", "dueAmount"}`、afterが`{"status": "settled", "dueAmount": 0, "paymentDate"}`。unsettledは、beforeが前の状態かnull、afterが`{"status", "amount", "dueAmount", "dueDate"}`。removedは、beforeがsettledと同じ、afterが`{"status": "removed"}`。明細は、どちらもnull |
+| 初めて | 未決済の取引のidの集まりと、7日分の明細のidを覚え、EventもResourceも作らない。そのため、前からあった取引が決済済みになったときのbeforeはnullになる |
 
 freeeの一覧には更新時刻が無い（2章）。そのため、状態で絞った一覧を毎回取り、前回のidの集まりと比べて変化を作る。
 
 1回のpollの手順。
 
-1. `source_credentials`を読み、要ればトークンを更新する（5.4）
-2. 取引の一覧を`type=income`、`status=unsettled`、`start_issue_date=<lookbackDays日前>`、`limit=100`で読む。5ページ（500件）までにする。超えたら`config`で止める。`lookbackDays`を短くするよう`last_error`に書く。黙って切ると、切った分がsettledとして読まれるためである
-3. 前回の集まりに無いidは、unsettledにする
-4. 前回の集まりにあって今回無いidは、`GET /api/1/deals/{id}`で1件ずつ読む。1回のpollで5件までにし、残りは`position`に持って`more`にする。`settled`ならsettled、404ならremovedにする。未決済のまま（`lookbackDays`の外に出たなど）なら何もしない
-5. 3と4のidで`ctx.previous`を引き、`data.transitions`を読んで重複の鍵を作る
-6. 口座の明細を`entry_side=income`、`start_date=<7日前>`、`limit=100`で読み、覚えていないidをreceivedにする
+1. その日に送った要求の数を見て、日割りの量を超えていれば`limited`にする（下の「1日の回数」）
+2. `source_credentials`を読み、要ればトークンを更新する（5.4）。更新したら、このpollは終わる
+3. 口座の明細を`entry_side=income`、`start_date=<7日前>`、`sort_type=created_at_desc`、`limit=100`で1ページ読み、覚えていないidをreceivedにする。既定の並びは取引日の降順で、100件を超えると、日付の古い明細が1ページ目に出ないためである。前に読み終えたときのいちばん新しい明細がページに無ければ、続きの`offset`を`position`に持って`more`にする。読む間に増えた明細は後ろへずれるだけで、飛ばない
+4. 取引の一覧を`type=income`、`status=unsettled`、`start_issue_date=<lookbackDays日前>`、`limit=100`で読む。5ページ（500件）までにする。`meta.total_count`が500を超えたら`config`で止める。`lookbackDays`を短くするよう`last_error`に書く。黙って切ると、切った分がsettledとして読まれるためである
+5. 前回の集まりに無いidは、unsettledにする。1回のpollで95件までにし、超えた分は次の一覧で見つけ直す。次の2つはunsettledにしない
+   - 発生日が、前回の一覧の初めの日より前のもの。`lookbackDays`を伸ばしたときに、前からある取引でEventを作らないためである
+   - 前の行の`state`が`unsettled`のもの。状態は変わっていない
+6. 前回の集まりにあって今回無いidは、`GET /api/1/deals/{id}`で1件ずつ読む。1回のpollで5件までにし、残りは`position`に持って`more`にする。残りがある間は、一覧を読み直さない。`settled`ならsettled、freeeのJSONの404ならremovedにする。未決済のままで発生日が範囲の中なら、ページの境目で飛んだとみて集まりに戻す。範囲の外に出ていれば、集まりから外すだけにする
+7. 5と6のidで`ctx.previous`を引き、`data.transitions`を読んで重複の鍵を作る
+
+日付は日本時間で数える。`companyId`を変えたら、初めてと同じに扱う。
 
 重複の鍵に回数を入れるのは、同じ取引が決済済みから未決済に戻り、また決済済みになることがあるためである。回数はD1の前の行から決めるので、結果の`batch`が失敗して次のpollで同じ変化を見つけ直しても、同じ鍵になる。pollの時刻を鍵に入れると、見つけ直すたびに別のEventになる。
 
@@ -645,18 +657,26 @@ freeeの一覧には更新時刻が無い（2章）。そのため、状態で�
 
 | path | 残す | 既定で出す | 未信頼 |
 | --- | --- | --- | --- |
-| 取引の`dealId`、`companyId`、`status`、`amount`、`dueAmount`、`issueDate`、`dueDate`、`paymentDate` | 残す | 出す | いいえ |
-| 取引の`event.before`の`status`、`amount`、`dueAmount`、`dueDate`と、`event.after`の同じ4つと`paymentDate` | 残す | 出す | いいえ |
-| 取引の`partnerId`、`refNumber` | 残す | 出さない | いいえ |
-| 明細の`txnId`、`date`、`amount`、`walletableType`、`walletableId`、`status` | 残す | 出す | いいえ |
-| 明細の`description`（振込人の名前など） | 残す | 出さない | はい |
-| 取引先の名前、品目、備考 | 残さない | | |
+| 取引の`event.payload.dealId`、`companyId`、`status`、`issueDate`、`dueDate`、`paymentDate` | 残す | 出す | いいえ |
+| 取引の`event.before`の`status`、`dueDate` | 残す | 出す | いいえ |
+| 取引の`event.after`の`status`、`dueDate`、`paymentDate` | 残す | 出す | いいえ |
+| 取引の`event.payload.amount`、`dueAmount`、`partnerId`、`refNumber` | 残す | 出さない | いいえ |
+| 取引の`event.before`の`amount`、`dueAmount` | 残す | 出さない | いいえ |
+| 取引の`event.after`の`amount`、`dueAmount` | 残す | 出さない | いいえ |
+| 取引の`resource.data`の`amount`、`dueAmount`、`dueDate`、`transitions` | 残す | 出さない | いいえ |
+| 明細の`event.payload.txnId`、`date` | 残す | 出す | いいえ |
+| 明細の`event.payload.walletableType`、`walletableId` | 残す | 出さない | いいえ |
+| 明細の`event.payload.description`（振込人の名前など） | 残す | 出さない | はい |
+| 取引先の名前、品目、備考、口座の残高 | 残さない | | |
+
+明細の`amount`と`status`は、取引と同じpathなので、表の上の行に従う。金額と口座は既定で出さない。後から`expose`で出せるが、送った値は取り戻せないためである（#52）。
 
 - `freee.invoice.paid`（要件の6章の例）は、Phase 4では作らない。freee請求書の`payment_status`の`settled`は「決済済み」で、銀行の入金の消し込みで変わるかを文書が書いていない。請求書をどの製品で作るかで、読むAPIも変わる（16.2）
 - 取りこぼし: 15分の間に未決済から決済済みになり、また未決済に戻った取引は見えない
 - 遅れ: 最大で約16分
 - 429: 429は`x-ratelimit-reset`の時刻まで`limited`、403の過度のアクセスは10分後の`limited`にする。トークンのエンドポイントの429も`limited`にし、`auth`にはしない
 - 1日の回数: 15分おきの96回に、取引の一覧1〜2回と明細1回。決済が1日10件なら詳細が10回、トークンの更新が4回。約300回で、1日の上限の3,000回の1割である
+- 1日の上限: `more`が続くと毎分12回まで送るので、日本時間の日付ごとに送った数を`position`に持ち、1日1,400回までにする。700回までは1日の初めから使え、残りの700回は時刻に比例して使えるようになる。超えそうなら、使える時刻まで`limited`で待つ。freeeが何時に数え直すか、日本時間かは、文書に書かれていない。どの時刻から24時間を数えても、またぐ2日の合計が2,800回までに収まるようにした。トークンの要求と、失敗したpollの要求は数えない。失敗すると間隔が伸びる。過度のアクセスの403が1日続いても、1つ目の要求で断られて10分おきに144回で、残りの200回に収まる
 
 ### 7.6 一覧
 
@@ -893,7 +913,7 @@ Pollerごとの量。
 | Gmail | 1（`ctx.previous`） | 3 | 15（トークン1、`history.list`4まで、`messages.get`10まで。取り直しのpollは10まで） |
 | Calendar | 1（`ctx.previous`） | 3 | 11（トークン1、カレンダー5つまでの2回ずつ） |
 | 議事録 | 0 | 2 | 7（トークン1、`messages.list`1、`messages.get`5まで） |
-| freee | 4（認証の値の読む、書く、読み直す、`ctx.previous`） | 6 | 12（トークン1、取引の一覧5まで、詳細5まで、明細1） |
+| freee | 4（更新するpollの、読む、印を書く、書く、書き直すか読み直す。取引を読むpollは3まで） | 6 | 12（トークン1、取引の一覧5まで、詳細5まで、明細1） |
 | 保持期間 | 1（消す`batch`） | 3 | 0 |
 | Phase 2のwatch | 0 | 2 | 1 |
 
@@ -1041,7 +1061,7 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 | 議事録の読み方 | 専用のAPIを使わず、議事録のメールをGmailの検索で読む別のPoller | 依頼の仮の決定のとおり。Gmailを観測しない人も議事録だけを読める |
 | Googleの認証 | 自分のOAuthクライアント。Personalが使えなければExternalの本番 | 5.2 |
 | Slackの方式 | Webhook | 3.4 |
-| freeeの更新トークン | D1に暗号文で置き、更新の直後に書く | 5.4 |
+| freeeの更新トークン | D1に暗号文で置く。使う前に印を書き、更新の直後に新しい値を書く | 5.4 |
 | 秘密の値 | 種類ごとのsecret。`HOOK_SECRETS`と分ける | 5.1 |
 | Coreの不足 | 4章の10個を、Adapterより先に1本のPRで入れる | REQ-03 |
 | 境界の置き場 | 決まりを当てる関数は`src/core/boundary.ts`、Sourceごとの決まりを集める関数は`src/sources/boundaries.ts`。HookとAIの前で同じ関数を通す | 8.2 |
@@ -1089,7 +1109,9 @@ Aの後に、B、C、E、Fの4人が同時に始める。DとHも同時に始め
 - Slackの送り直しで`event_id`が同じか。1時間30,000件を超えた間のeventが捨てられるか
 - Slackの`message_changed`で、人が本文を直したときに必ず`message.edited`が付くか。リンクの展開だけのときに付かないか
 - Slackのmanifestに受け口のURLを書いたとき、`url_verification`がいつ走るか。Delayed Eventsをmanifestで有効にできるか
-- freeeの認可で、手元の台本のリダイレクト先に`127.0.0.1`を使えるか。文書は、手元の試験の外では自分の`https`のURLを使うよう書いている
+- freeeの認可で、手元の台本のリダイレクト先に`127.0.0.1`を使えるか。文書は、手元の試験の外では自分の`https`のURLを使うよう書いている。freeeが公開する[freee-mcp](https://github.com/freee/freee-mcp)のREADMEは、`http://127.0.0.1:54321/callback`を登録するよう書いている
+- freeeの1日の上限が何時に戻るか。上限を超えたときの応答
+- freeeの過度のアクセスの403の本文。エラーの種類も、権限の文も無い403を、過度のアクセスとして読む
 - freeeの取引の画面のURLの形。そのためurlをnullにした
 - 無料プランのCPU時間（1回10ミリ秒）に、Gmailの10件とCalendarの250件のJSONの読み取りが収まるか
 - 索引を張るマイグレーションの、本番のD1での時間と書く行の数。手元の値は14章にある。無料プランの1日の枠を途中で超えたときに、マイグレーションがどう終わるか
