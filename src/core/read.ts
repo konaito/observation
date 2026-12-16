@@ -1,5 +1,6 @@
 // 観測した中身を読む（docs/design/phase-5-ai.md の8章）。REST の口と MCP の道具が、同じ関数を別の ReadDeps で呼ぶ
 import { exposeScope, isUnknownSource, withheldPaths, type Boundaries, type Sides } from "./boundary"
+import { DEPTH_MAX } from "./hooks/dispatch"
 import type { SourceReader } from "./hooks/types"
 import type { Executor, Json, Statement } from "./types"
 
@@ -71,7 +72,7 @@ const Q_MAX = 200
 
 type JsonObject = { [key: string]: Json }
 type Param = string | number
-type Cond = { sql: string; params: Param[] }
+export type Cond = { sql: string; params: Param[] }
 type Row = Record<string, unknown>
 
 type Parse<T> = (text: string) => { value: T } | { message: string }
@@ -115,7 +116,7 @@ const typeOf: Parse<TypeMatch> = (text) => {
   if (text.length === 0 || text.length > TYPE_MAX) return { message: `1〜${TYPE_MAX}文字にする` }
   const head = text.slice(0, -1)
   if (text.endsWith(".*") && head.length > 1 && !head.includes("*")) return { value: { prefix: head } }
-  return text.includes("*") ? { message: "前方一致は gmail.* のように、最後の . の後に * を1つだけ書く" } : { value: { exact: text } }
+  return text.includes("*") ? { message: "前方一致は example.* のように、最後の . の後に * を1つだけ書く" } : { value: { exact: text } }
 }
 
 const depthOf: Parse<1 | 2> = (text) => (text === "1" || text === "2" ? { value: Number(text) as 1 | 2 } : { message: "1 か 2 にする" })
@@ -150,7 +151,31 @@ const sourceOfResourceId = (id: string): string | undefined => {
 const hidesId = (deps: ReadDeps, id: string) => deps.hidesUnknown && isUnknownSource(deps.boundaries, sourceOfResourceId(id))
 const hidesSource = (deps: ReadDeps, source: string) => deps.hidesUnknown && isUnknownSource(deps.boundaries, source)
 
-const knownSources = (deps: ReadDeps): Cond[] => (deps.hidesUnknown ? [{ sql: "source IN (SELECT value FROM json_each(?))", params: [JSON.stringify(Object.keys(deps.boundaries))] }] : [])
+const knownList = (deps: ReadDeps) => JSON.stringify(Object.keys(deps.boundaries))
+const knownSources = (deps: ReadDeps): Cond[] => (deps.hidesUnknown ? [{ sql: "source IN (SELECT value FROM json_each(?))", params: [knownList(deps)] }] : [])
+
+/**
+ * 実行のきっかけを、元の Event までさかのぼった source。途中の Event か実行が保持期間で消えていれば NULL になる。
+ * Hook の連鎖は DEPTH_MAX 段で止まる。causedBy を重ねて POST した、それより深い鎖も NULL にする
+ */
+const rootSourceOf = (executionId: string) =>
+  `(WITH RECURSIVE up(execution_id, source, hops) AS (SELECT ${executionId}, NULL, 0 UNION ALL SELECT o.cause_execution_id, o.source, up.hops + 1 FROM up JOIN executions x ON x.id = up.execution_id JOIN observation_events o ON o.id = x.event_id WHERE up.hops < ${DEPTH_MAX}) ` +
+  "SELECT source FROM up WHERE hops > 0 AND execution_id IS NULL LIMIT 1)"
+
+/**
+ * MCP の読み方で、実行から派生した値を出してよいかの条件（docs/design/phase-5-ai.md の7.4と8.2）。
+ * 実行の結果、介入、causedBy の Event は、きっかけの Event の中身を引き継ぐ。元の source が隠す source か、消えて分からなければ出さない。
+ * executionId には、外の表の実行の id の列を書く
+ */
+export const knownCause = (deps: ReadDeps, executionId: string): Cond[] =>
+  deps.hidesUnknown ? [{ sql: `${rootSourceOf(executionId)} IN (SELECT value FROM json_each(?))`, params: [knownList(deps)] }] : []
+
+const knownEventCause = (deps: ReadDeps): Cond[] =>
+  knownCause(deps, "observation_events.cause_execution_id").map((c) => ({ sql: `observation_events.cause_execution_id IS NULL OR ${c.sql}`, params: c.params }))
+
+/** 1件ずつ読む文に足す列。MCP の読み方でだけ cause_known を返す */
+const causeColumn = (deps: ReadDeps): Cond => knownEventCause(deps).map((c) => ({ sql: `, (${c.sql}) AS cause_known`, params: c.params }))[0] ?? { sql: "", params: [] }
+const hiddenCause = (deps: ReadDeps, row: object) => deps.hidesUnknown && !(row as Row).cause_known
 
 const typeCond = (match: TypeMatch | undefined): Cond[] => {
   if (match === undefined) return []
@@ -313,15 +338,15 @@ export async function listEvents(exec: Executor, deps: ReadDeps, query: EventQue
   const base = { table: "observation_events", columns: EVENT_COLUMNS, window: WINDOW }
   const plan: Plan =
     resource !== undefined
-      ? { ...base, by: "events.resource", keys: ["occurred_at", "id"], where: equals("resource_id", resource), residual: [...equals("source", source), ...typeCond(type), ...atLeast("received_at", since), ...atMost("received_at", until), ...knownSources(deps)] }
+      ? { ...base, by: "events.resource", keys: ["occurred_at", "id"], where: equals("resource_id", resource), residual: [...equals("source", source), ...typeCond(type), ...atLeast("received_at", since), ...atMost("received_at", until), ...knownSources(deps), ...knownEventCause(deps)] }
       : source !== undefined
-        ? { ...base, by: "events.source", keys: ["received_at", "id"], where: [...equals("source", source), ...atLeast("received_at", since), ...atMost("received_at", until)], residual: typeCond(type) }
+        ? { ...base, by: "events.source", keys: ["received_at", "id"], where: [...equals("source", source), ...atLeast("received_at", since), ...atMost("received_at", until)], residual: [...typeCond(type), ...knownEventCause(deps)] }
         : {
             ...base,
             by: "events",
             keys: ["id"],
             where: [],
-            residual: [...typeCond(type), ...atLeast("received_at", since), ...atMost("received_at", until), ...knownSources(deps)],
+            residual: [...typeCond(type), ...atLeast("received_at", since), ...atMost("received_at", until), ...knownSources(deps), ...knownEventCause(deps)],
             always: ["received_at"],
             ended: since === undefined ? undefined : (row) => (row.received_at as number) < since,
           }
@@ -333,9 +358,10 @@ export async function listEvents(exec: Executor, deps: ReadDeps, query: EventQue
 }
 
 export async function readEvent(exec: Executor, deps: ReadDeps, id: number): Promise<Shown<EventView> | null> {
-  const [result] = await exec.batch([{ sql: `SELECT ${EVENT_COLUMNS.join(", ")}, payload FROM observation_events WHERE id = ?`, params: [id] }])
+  const cause = causeColumn(deps)
+  const [result] = await exec.batch([{ sql: `SELECT ${EVENT_COLUMNS.join(", ")}, payload${cause.sql} FROM observation_events WHERE id = ?`, params: [...cause.params, id] }])
   const row = result.rows[0] as (EventRow & { payload: string | null }) | undefined
-  if (!row || hidesSource(deps, row.source)) return null
+  if (!row || hidesSource(deps, row.source) || hiddenCause(deps, row)) return null
   const reader = Object.hasOwn(deps.readers, row.source) ? deps.readers[row.source] : undefined
   const text = row.payload ?? (reader ? ((await reader.payloads(exec, [row.dedup_key])).get(row.dedup_key) ?? null) : null)
   return showEvent(deps, { ...eventView(row), payload: text === null ? null : parsePayload(text) })
@@ -409,9 +435,10 @@ async function readEdges(exec: Executor, deps: ReadDeps, ids: string[], limit: n
 
 export async function readResource(exec: Executor, deps: ReadDeps, id: string): Promise<ResourceDetail | null> {
   if (hidesId(deps, id)) return null
+  const cause = causeColumn(deps)
   const [found, events, outgoing, incoming] = await exec.batch([
     { sql: `SELECT ${RESOURCE_COLUMNS.join(", ")} FROM resources WHERE id = ?`, params: [id] },
-    { sql: `SELECT ${EVENT_COLUMNS.join(", ")} FROM observation_events WHERE resource_id = ? ORDER BY occurred_at DESC, id DESC LIMIT ?`, params: [id, RESOURCE_EVENTS] },
+    { sql: `SELECT ${EVENT_COLUMNS.join(", ")}${cause.sql} FROM observation_events WHERE resource_id = ? ORDER BY occurred_at DESC, id DESC LIMIT ?`, params: [...cause.params, id, RESOURCE_EVENTS] },
     { sql: "SELECT from_id, origin, to_id, type FROM resource_relations WHERE from_id = ? LIMIT ?", params: [id, RESOURCE_RELATIONS] },
     { sql: "SELECT from_id, origin, to_id, type FROM resource_relations WHERE to_id = ? LIMIT ?", params: [id, RESOURCE_RELATIONS] },
   ])
@@ -423,7 +450,7 @@ export async function readResource(exec: Executor, deps: ReadDeps, id: string): 
   if (!resource) return null
   return {
     resource,
-    events: (events.rows as EventRow[]).flatMap((e) => showEvent(deps, eventView(e)) ?? []),
+    events: (events.rows as EventRow[]).flatMap((e) => (hiddenCause(deps, e) ? [] : (showEvent(deps, eventView(e)) ?? []))),
     relations: visibleRelations(deps, [...(outgoing.rows as RelationRow[]), ...(incoming.rows as RelationRow[])], new Set()),
   }
 }

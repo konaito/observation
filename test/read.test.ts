@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { parseSettings } from "../lib/settings"
 import { boundariesForAi, exposeScope, withheldPaths, type Boundaries, type Boundary, type FieldRule, type Sides } from "../src/core/boundary"
 import type { SourceReader } from "../src/core/hooks/types"
+import { DEPTH_MAX } from "../src/core/hooks/dispatch"
 import { listEvents, listRelations, listResources, readEvent, readResource, type Page, type Read, type ReadDeps, type Shown } from "../src/core/read"
 import type { Executor, Json, Statement } from "../src/core/types"
 import { aiStatus, eventOne } from "../src/server/read-api"
@@ -25,7 +26,7 @@ const REST_BOUNDARIES: Boundaries = { mail: MAIL, chat: CHAT, ops: OPS, secret: 
 const rest = (readers: Record<string, SourceReader> = {}): ReadDeps => ({ boundaries: REST_BOUNDARIES, hidesUnknown: false, readers, now: () => 0 })
 const mcp = (readers: Record<string, SourceReader> = {}): ReadDeps => ({ boundaries: boundariesForAi(REST_BOUNDARIES, ["secret"]), hidesUnknown: true, readers, now: () => 0 })
 
-type EventSeed = { source?: string; type?: string; key?: string; resource?: string | null; actor?: string | null; occurred?: number; received?: number; before?: Json; after?: Json; payload?: string | null }
+type EventSeed = { source?: string; type?: string; key?: string; resource?: string | null; actor?: string | null; occurred?: number; received?: number; before?: Json; after?: Json; payload?: string | null; cause?: string }
 type ResourceSeed = { id: string; type?: string; title?: string | null; url?: string | null; state?: string | null; data?: Json; observed?: number; created?: number | null; updated?: number }
 
 let keys = 0
@@ -33,12 +34,12 @@ const json = (value: Json | undefined) => (value === undefined || value === null
 
 function addEvents(db: Database, seeds: EventSeed[]): number[] {
   const insert = db.prepare(
-    "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
   )
   return db.transaction(() =>
     seeds.map((s) => {
       const source = s.source ?? "ops"
-      const row = insert.get(source, s.type ?? `${source}.thing.changed`, s.key ?? `k${++keys}`, s.resource ?? null, s.actor ?? null, s.occurred ?? 1_000, s.received ?? 1_000, json(s.before), json(s.after), s.payload ?? null) as { id: number }
+      const row = insert.get(source, s.type ?? `${source}.thing.changed`, s.key ?? `k${++keys}`, s.resource ?? null, s.actor ?? null, s.occurred ?? 1_000, s.received ?? 1_000, json(s.before), json(s.after), s.payload ?? null, s.cause ?? null) as { id: number }
       return row.id
     }),
   )()
@@ -301,6 +302,110 @@ describe("MCP で、決まりの無い source の Resource を指す id", () => 
   })
 })
 
+describe("MCP で、実行から派生した Event（7.4と8.2）", () => {
+  // 実行の結果と介入の Event は、きっかけの Event の Resource と、結果の本文や質問の文を引き継ぐ
+  const DERIVED: Boundaries = { ...REST_BOUNDARIES, execution: OPS, intervention: OPS }
+  const restDerived = (): ReadDeps => ({ ...rest(), boundaries: DERIVED })
+  const mcpDerived = (): ReadDeps => ({ ...mcp(), boundaries: boundariesForAi(DERIVED, ["secret"]) })
+
+  const seeded = (() => {
+    const { db, exec } = migratedExecutor()
+    addResources(db, [{ id: "ops:r1" }])
+    const addExecution = (id: string, eventId: number) =>
+      db.run("INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, created_at, updated_at) VALUES (?, 'h', 1, ?, 0, 'sent', 1, 1, 0, 0, 0, 0)", [id, eventId])
+    const resultOf = (cause: string, resource: string): EventSeed => ({ source: "execution", type: "execution.succeeded", resource, after: { error: "相手の本文" }, payload: '{"text":"結果の本文"}', cause })
+    const [ops, secret, stray, gone] = addEvents(db, [
+      { source: "ops", resource: "ops:r1" },
+      { source: "secret", resource: "secret:r1" },
+      { source: "stray", resource: "stray:r1" },
+      { source: "ops", resource: "ops:r1" },
+    ])
+    addExecution("x-ops", ops)
+    addExecution("x-secret", secret)
+    addExecution("x-stray", stray)
+    addExecution("x-gone", gone)
+    // 保持期間で、きっかけの Event だけが先に消えた実行
+    db.run("DELETE FROM observation_events WHERE id = ?", [gone])
+    const [fromOps, fromSecret, fromStray, fromGone] = addEvents(db, [resultOf("x-ops", "ops:r1"), resultOf("x-secret", "secret:r1"), resultOf("x-stray", "stray:r1"), resultOf("x-gone", "ops:r1")])
+    addExecution("x-chain-ops", fromOps)
+    addExecution("x-chain-secret", fromSecret)
+    const question = (cause: string, resource: string): EventSeed => ({ source: "intervention", type: "intervention.requested", resource, after: { question: "質問の文" }, cause })
+    const [chainedOps, chainedSecret] = addEvents(db, [question("x-chain-ops", "ops:r1"), question("x-chain-secret", "secret:r1")])
+    // causedBy を付けて外から POST した Event は、自分の source と Resource が出せても、きっかけで決める
+    const [postedOps, postedSecret] = addEvents(db, [
+      { source: "chat", resource: "ops:r1", cause: "x-ops" },
+      { source: "chat", resource: "ops:r1", cause: "x-secret" },
+    ])
+    return {
+      db,
+      exec,
+      addExecution,
+      ids: { ops, secret, stray, fromOps, fromSecret, fromStray, fromGone, chainedOps, chainedSecret, postedOps, postedSecret },
+      shown: [ops, fromOps, chainedOps, postedOps],
+      hidden: [fromSecret, fromStray, fromGone, chainedSecret, postedSecret],
+    }
+  })()
+  const sorted = (list: number[]) => [...list].sort((a, b) => a - b)
+  const listed = async (deps: ReadDeps, query: Record<string, string>) => sorted(ids((await readAll((cursor) => listEvents(seeded.exec, deps, { ...query, limit: "2", ...(cursor && { cursor }) }))).items) as number[])
+
+  test("きっかけの元が決まりのある source なら返し、隠す source か、きっかけの Event が消えて分からなければ、Event の3つの読み方のどれでも返さない", async () => {
+    const { ops, fromOps, chainedOps, postedOps } = seeded.ids
+    expect({
+      all: await listed(mcpDerived(), {}),
+      execution: await listed(mcpDerived(), { source: "execution" }),
+      intervention: await listed(mcpDerived(), { source: "intervention" }),
+      posted: await listed(mcpDerived(), { source: "chat" }),
+      resource: await listed(mcpDerived(), { resource: "ops:r1" }),
+    }).toEqual({
+      all: sorted(seeded.shown),
+      execution: [fromOps],
+      intervention: [chainedOps],
+      posted: [postedOps],
+      resource: sorted([ops, fromOps, chainedOps, postedOps]),
+    })
+  })
+
+  test("get_event で隠す Event を名指ししても、無い id と同じく null を返す", async () => {
+    const missing = 9_999_999
+    expect(await Promise.all([...seeded.hidden, missing].map((id) => readEvent(seeded.exec, mcpDerived(), id)))).toEqual([...seeded.hidden, missing].map(() => null))
+    const shown = await Promise.all(seeded.shown.map((id) => readEvent(seeded.exec, mcpDerived(), id)))
+    expect(shown.map((e) => e?.id)).toEqual(seeded.shown)
+    expect(shown[1]).toMatchObject({ after: { error: "相手の本文" }, payload: { text: "結果の本文" } })
+  })
+
+  test("1件の Resource の Event も、隠す Event を落とす", async () => {
+    const { ops, fromOps, chainedOps, postedOps, fromGone, postedSecret } = seeded.ids
+    const mcpEvents = (await readResource(seeded.exec, mcpDerived(), "ops:r1"))!.events
+    const restEvents = (await readResource(seeded.exec, restDerived(), "ops:r1"))!.events
+    expect({ mcp: sorted(ids(mcpEvents) as number[]), rest: sorted(ids(restEvents) as number[]) }).toEqual({
+      mcp: sorted([ops, fromOps, chainedOps, postedOps]),
+      rest: sorted([ops, fromOps, chainedOps, postedOps, fromGone, postedSecret]),
+    })
+  })
+
+  test("REST は、派生した Event も全部返す", async () => {
+    const all = await listed(restDerived(), {})
+    const { secret, stray } = seeded.ids
+    expect(all).toEqual(sorted([...seeded.shown, ...seeded.hidden, secret, stray]))
+    expect(await Promise.all(seeded.hidden.map(async (id) => (await readEvent(seeded.exec, restDerived(), id))?.id))).toEqual(seeded.hidden)
+  })
+
+  test(`Hook の連鎖の深さ（${DEPTH_MAX}段）までさかのぼって元を当て、それより深い鎖は分からないものとして隠す`, async () => {
+    const chain = (length: number) => {
+      let [at] = addEvents(seeded.db, [{ source: "ops", resource: "ops:deep" }])
+      for (let i = 0; i < length; i++) {
+        const execution = `x-deep-${length}-${i}`
+        seeded.addExecution(execution, at)
+        ;[at] = addEvents(seeded.db, [{ source: "execution", resource: "ops:deep", cause: execution }])
+      }
+      return at
+    }
+    const reaches = chain(DEPTH_MAX)
+    const tooDeep = chain(DEPTH_MAX + 2)
+    expect({ reaches: (await readEvent(seeded.exec, mcpDerived(), reaches))?.id, tooDeep: await readEvent(seeded.exec, mcpDerived(), tooDeep) }).toEqual({ reaches, tooDeep: null })
+  })
+})
+
 describe("8.3 の続きの読み方", () => {
   function fixture() {
     const { db, exec } = migratedExecutor()
@@ -506,6 +611,13 @@ describe("付録BのB-3: 10万行で表を全部読まない", () => {
   const windowed = (inner: string) => `CO-ROUTINE (subquery-1) / ${inner} / SCAN (subquery-1)`
   // MCP は、決まりのある source の一覧を json_each で1つの引数にして当てる
   const hiding = (inner: string) => `CO-ROUTINE (subquery-2) / ${inner} / LIST SUBQUERY 1 / SCAN json_each VIRTUAL TABLE INDEX 1: / CREATE BLOOM FILTER / SCAN (subquery-2)`
+  // MCP の Event は、実行から派生した Event のきっかけを、実行と Event の主キーで元までさかのぼる
+  const KNOWN = (n: number) => `LIST SUBQUERY ${n} / SCAN json_each VIRTUAL TABLE INDEX 1: / CREATE BLOOM FILTER`
+  const ROOT_BY_KEYS = (n: number) =>
+    `CORRELATED SCALAR SUBQUERY ${n} / CO-ROUTINE up / SETUP / SCAN CONSTANT ROW / RECURSIVE STEP / SCAN up / SEARCH x USING INDEX sqlite_autoindex_executions_1 (id=?) / SEARCH o USING INTEGER PRIMARY KEY (rowid=?) / SCAN up`
+  const hidingEvents = (inner: string) => `CO-ROUTINE (subquery-6) / ${inner} / ${KNOWN(1)} / ${KNOWN(5)} / ${ROOT_BY_KEYS(4)} / SCAN (subquery-6)`
+  const causedEvents = (inner: string) => `CO-ROUTINE (subquery-5) / ${inner} / ${KNOWN(4)} / ${ROOT_BY_KEYS(3)} / SCAN (subquery-5)`
+  const causedEvent = (one: string) => `${one} / ${KNOWN(4)} / ${ROOT_BY_KEYS(3)}`
   const BY_RESOURCE = "SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=?)"
   const BY_SOURCE = "SEARCH observation_events USING INDEX observation_events_source_received_idx (source=?)"
   const EVENTS_NEWEST = "SCAN observation_events"
@@ -513,12 +625,14 @@ describe("付録BのB-3: 10万行で表を全部読まない", () => {
   const RESOURCES_NEWEST = "SCAN resources USING INDEX resources_observed_idx"
   const EDGES =
     "COMPOUND QUERY / LEFT-MOST SUBQUERY / SEARCH resource_relations USING COVERING INDEX sqlite_autoindex_resource_relations_1 (from_id=?) / LIST SUBQUERY 1 / SCAN json_each VIRTUAL TABLE INDEX 1: / UNION ALL / SEARCH resource_relations USING INDEX resource_relations_to_idx (to_id=?) / LIST SUBQUERY 3 / SCAN json_each VIRTUAL TABLE INDEX 1:"
-  const ONE_RESOURCE = [
+  const ONE_RESOURCE = (events: string) => [
     "SEARCH resources USING INDEX sqlite_autoindex_resources_1 (id=?)",
-    BY_RESOURCE,
+    events,
     "SEARCH resource_relations USING COVERING INDEX sqlite_autoindex_resource_relations_1 (from_id=?)",
     "SEARCH resource_relations USING INDEX resource_relations_to_idx (to_id=?)",
   ]
+  const EVENT_BY_KEY = "SEARCH observation_events USING INTEGER PRIMARY KEY (rowid=?)"
+  const SOURCE_TIME = "SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND received_at<?)"
 
   /** 1ページ目は数えずに読み、カーソルを付けた2ページ目の文だけを見る */
   async function next<T>(exec: Executor, read: (exec: Executor, cursor: { cursor?: string }) => Promise<Read<Page<T>>>) {
@@ -528,36 +642,37 @@ describe("付録BのB-3: 10万行で表を全部読まない", () => {
 
   // 絞らない一覧の「SCAN」は、新しい順に LIMIT の行まで読んで止まる
   const CALLS: [name: string, call: (exec: Executor, deps: ReadDeps) => Promise<unknown>, rest: string[], mcp: string[]][] = [
-    ["Event を resource で", (exec, deps) => listEvents(exec, deps, { resource: "ops:r3" }), [BY_RESOURCE], [hiding(BY_RESOURCE)]],
-    ["Event を resource と type で", (exec, deps) => listEvents(exec, deps, { resource: "ops:r3", type: "x.*" }), [windowed(BY_RESOURCE)], [hiding(BY_RESOURCE)]],
-    ["Event を source と時刻で", (exec, deps) => listEvents(exec, deps, { source: "chat", since: "10", until: "90000" }), ...twice(["SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND received_at<?)"])],
-    ["Event を source と type で", (exec, deps) => listEvents(exec, deps, { source: "chat", type: "x" }), ...twice([windowed(BY_SOURCE)])],
-    ["Event を絞らずに", (exec, deps) => listEvents(exec, deps, {}), [EVENTS_NEWEST], [hiding(EVENTS_NEWEST)]],
-    ["Event を type と since で", (exec, deps) => listEvents(exec, deps, { type: "x", since: "5" }), [windowed(EVENTS_NEWEST)], [hiding(EVENTS_NEWEST)]],
-    ["Event の1件", (exec, deps) => readEvent(exec, deps, 500), ...twice(["SEARCH observation_events USING INTEGER PRIMARY KEY (rowid=?)"])],
+    ["Event を resource で", (exec, deps) => listEvents(exec, deps, { resource: "ops:r3" }), [BY_RESOURCE], [hidingEvents(BY_RESOURCE)]],
+    ["Event を resource と type で", (exec, deps) => listEvents(exec, deps, { resource: "ops:r3", type: "x.*" }), [windowed(BY_RESOURCE)], [hidingEvents(BY_RESOURCE)]],
+    ["Event を source と時刻で", (exec, deps) => listEvents(exec, deps, { source: "chat", since: "10", until: "90000" }), [SOURCE_TIME], [causedEvents(SOURCE_TIME)]],
+    ["Event を source と type で", (exec, deps) => listEvents(exec, deps, { source: "chat", type: "x" }), [windowed(BY_SOURCE)], [causedEvents(BY_SOURCE)]],
+    ["Event を絞らずに", (exec, deps) => listEvents(exec, deps, {}), [EVENTS_NEWEST], [hidingEvents(EVENTS_NEWEST)]],
+    ["Event を type と since で", (exec, deps) => listEvents(exec, deps, { type: "x", since: "5" }), [windowed(EVENTS_NEWEST)], [hidingEvents(EVENTS_NEWEST)]],
+    ["Event の1件", (exec, deps) => readEvent(exec, deps, 500), [EVENT_BY_KEY], [causedEvent(EVENT_BY_KEY)]],
     ["Resource を source で", (exec, deps) => listResources(exec, deps, { source: "chat" }), ...twice([RESOURCES_BY_SOURCE])],
     ["Resource を source と q で", (exec, deps) => listResources(exec, deps, { source: "chat", q: "x", state: "open" }), ...twice([windowed(RESOURCES_BY_SOURCE)])],
     ["Resource を絞らずに", (exec, deps) => listResources(exec, deps, {}), [RESOURCES_NEWEST], [hiding(RESOURCES_NEWEST)]],
     ["Resource を q で", (exec, deps) => listResources(exec, deps, { q: "x", type: "deal" }), [windowed(RESOURCES_NEWEST)], [hiding(RESOURCES_NEWEST)]],
-    ["Resource の1件", (exec, deps) => readResource(exec, deps, "ops:r3"), ...twice(ONE_RESOURCE)],
+    ["Resource の1件", (exec, deps) => readResource(exec, deps, "ops:r3"), ONE_RESOURCE(BY_RESOURCE), ONE_RESOURCE(causedEvent(BY_RESOURCE))],
     ["関連を depth 1 で", (exec, deps) => listRelations(exec, deps, { resource: "ops:r3" }), ...twice([EDGES])],
     ["関連を depth 2 で", (exec, deps) => listRelations(exec, deps, { resource: "ops:r3", depth: "2" }), ...twice([EDGES, EDGES])],
     [
       "Event を resource で、続き",
       (exec, deps) => next(exec, (e, c) => listEvents(e, deps, { resource: "chat:r4", limit: "2", ...c })),
       ["SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=? AND (occurred_at,rowid)<(?,?))"],
-      [hiding("SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=? AND (occurred_at,rowid)<(?,?))")],
+      [hidingEvents("SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=? AND (occurred_at,rowid)<(?,?))")],
     ],
     [
       "Event を source で、続き",
       (exec, deps) => next(exec, (e, c) => listEvents(e, deps, { source: "chat", since: "10", limit: "2", ...c })),
-      ...twice(["SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND (received_at,rowid)<(?,?))"]),
+      ["SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND (received_at,rowid)<(?,?))"],
+      [causedEvents("SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND (received_at,rowid)<(?,?))")],
     ],
     [
       "Event を絞らずに、続き",
       (exec, deps) => next(exec, (e, c) => listEvents(e, deps, { limit: "2", ...c })),
       ["SEARCH observation_events USING INTEGER PRIMARY KEY (rowid<?)"],
-      [hiding("SEARCH observation_events USING INTEGER PRIMARY KEY (rowid<?)")],
+      [hidingEvents("SEARCH observation_events USING INTEGER PRIMARY KEY (rowid<?)")],
     ],
     [
       "Resource を source で、続き",
