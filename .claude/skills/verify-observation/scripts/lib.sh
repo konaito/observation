@@ -124,3 +124,43 @@ await_server() {
   done
   return 1
 }
+
+# export_version <名前> <版>: 版（コミットか git の作業ツリーの dir）を $WORK/<名前> に出し、何を出したかを $OUT/versions.txt に書く。
+# dir は、まだコミットしていない変更と新しいファイルも写す。.env と .void と observation.config.json は gitignore にあるので入らない
+export_version() {
+  local label=$1 arg=$2 dir="$WORK/$1" top rev
+  mkdir -p "$dir"
+  if [ -d "$arg" ]; then
+    top="$(git -C "$arg" rev-parse --show-toplevel 2>/dev/null)" || fail "$label: $arg は git の作業ツリーでない"
+    (cd "$top" && git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
+      if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi
+    done | tar --null -T - -cf -) | tar -xf - -C "$dir"
+    {
+      echo "$label: 作業ツリー（HEAD $(git -C "$top" log -1 --format='%h %s')、まだコミットしていない変更 $(git -C "$top" status --porcelain | wc -l | tr -d ' ') 件）"
+      git -C "$top" status --porcelain | sed 's/^/  /'
+    } >> "$OUT/versions.txt"
+  else
+    rev="$(git -C "$REPO" rev-parse --verify --quiet "$arg^{commit}")" || fail "$label: $arg はコミットでもディレクトリでもない"
+    git -C "$REPO" archive "$rev" | tar -xf - -C "$dir"
+    echo "$label: コミット $(git -C "$REPO" log -1 --format='%h %s' "$rev")" >> "$OUT/versions.txt"
+  fi
+}
+
+# crash_pid <pid>: 自分が立てた pid とその子孫だけを SIGKILL で止め、全部が消えるまで待つ
+crash_pid() {
+  local all="$1" gen="$1" kids p
+  while [ -n "$gen" ]; do
+    kids=""
+    for p in $gen; do kids="$kids $(pgrep -P "$p" | tr '\n' ' ' || true)"; done
+    gen="$(echo $kids)"
+    all="$all $gen"
+  done
+  kill -9 $all 2>/dev/null || true
+  for p in $all; do
+    for _ in $(seq 1 40); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    kill -0 "$p" 2>/dev/null && return 1
+  done
+  kids=""
+  for p in $PIDS; do [ "$p" = "$1" ] || kids="$kids $p"; done
+  PIDS="$kids"
+}

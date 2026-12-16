@@ -1,6 +1,6 @@
 ---
 name: verify-observation
-description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、Cron、/api/hooks、/api/events、watch）を変えたときは hooks-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
 # verify-observation
@@ -14,6 +14,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/local.sh` | `observation.config.example.json` | 署名、追記、一覧、履歴、links、改名した repo、items、統計 |
 | `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける | yonabe ラベルの条件、やり直し、記録、画面 |
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
+| `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、`/api/hooks` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
 | `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
 | `scripts/core-compare.sh` | replay-compare.sh と同じ | replay-compare.sh が残した新しい版の D1 で、Core の表が既存の表と合い、写す台本を流し直しても changes が0になること |
 | `scripts/core-failure.sh` | replay-compare.sh と同じ | Core の書き込みが毎回失敗しても、応答、画面、API、既存の6表、Yonabe への要求が元の版と同じこと |
@@ -24,7 +25,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1（`.void`）を使うので、同じ作業ツリーでは1本ずつ順に流す。走っている間は git の作業ツリーの dir（`git rev-parse --absolute-git-dir`）に `verify-observation.lock` を置き、同じ作業ツリーで2本目を流すと「別の台本が走っている」で止まる
 - 別の作業ツリーで流している台本とは同時に流せる。`.env` と `.void` は作業ツリーごとにあり、証拠の dir は乱数の6文字で分かれる
-- replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
+- hooks-local.sh、replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
 - サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、毎回乱数で決めた所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて0〜2秒待ち、別のポートで8回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
 - 立て直しは、同じポートの取り合い（`Port <N> is already in use`）と、開発サーバーの inspector のポート（9229 から上で空いているもの）の取り合い（`EADDRINUSE`）で起きる。2026-12-17 に replay-compare.sh を同じ作業ツリーから4本同時に1回流した。探し始めを pid でずらしていた版では、取り合いに負けた2本がそろって次の番号へ進み、1つのサーバーで4回まで立て直した。乱数にした版では、どのサーバーも2回目までに立った
 - webhook の delivery と repo の名前に入れる RUN は `<頭の文字><UNIX 秒>-<pid>` なので、同じ秒に始めた2本でも重ならない
@@ -64,6 +65,58 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - 必須の値だけの設定ファイルを証拠のディレクトリに作って使う。`.env` があれば止まる
 - 判定: yonabe ラベルの webhook を積んでも `yonabe_requests` に行が無く、`/item` に Yonabe の表が出ない。`repo=` の無い `/api/links?issue=1` が 400、付ければ PR を返す。PR の本文の `Closes #1` だけを数え、番号だけの行と文の途中の `#N` は数えない。許可していないアカウントの webhook を積まない
+
+## hooks-local.sh
+
+```sh
+.claude/skills/verify-observation/scripts/hooks-local.sh [--only <場面>[,<場面>…]] [版]
+```
+
+- 版の渡し方と写すファイルは replay-compare.sh と同じ。既定はこの台本のある作業ツリーで、まだコミットしていない変更も入る
+- Launch: 版を一時ディレクトリに出し、空の D1 に `bunx void db migrate` を当て、偽の宛先（`scripts/fake-target.ts`）を2つと開発サーバーを立てる。ポートは 5460〜5519 の空きを使う。宛先の `dest` は Hook と watch が使い、`now` はいまの yonabe の経路だけが使う
+- Drive: `scripts/hooks-drive.ts` が、場面ごとに Hook を API で作り、署名つきの webhook を送り、`/__void/scheduled` で tick を呼ぶ。場面の終わりに、その場面の Hook を SQL で止める。起きたことを `facts.json` に書くだけで、良し悪しは決めない
+- 待つ時間があるものは、`due_at`、`paused_until`、`next_run_at`、`next_at`、`lease_until` を SQL で進めてから tick を呼ぶ。実際に待つのは10秒の時間切れだけである
+- 判定: `scripts/hooks-check.ts` が `facts.json` だけを読む。見るのは、偽の宛先が受けた要求、D1 の行、API の応答である。tick の段が失敗しても `/__void/scheduled` は 200 を返すので、開発サーバーのログに `tick <段>: ` の行が無いことも見る
+- 自己試験: 判定が全部合った後、`hooks-check.ts --self-test` が `facts.json` の値を1つずつ変え、どの判定も外れることがあるのを見る。外れない判定が1つでもあれば FAIL にする
+
+| 場面 | 確かめること |
+| --- | --- |
+| `basic` | 1つの Event で1回だけ送る。本文の形、header、秘密の値の伏せ方 |
+| `api` | 作る、断る、`test`、版の食い違い、止めて戻す、`run`、`retry`、一覧、消す |
+| `event-crash` | Event を書いた後、tick の前に落とす |
+| `core-gap` | `events` に書き、Core に書く前に落とした形から、欠けた Event を埋めて送る |
+| `in-flight` | 送っている途中で落とす。持ち時間の間と後 |
+| `copied-first` | 写す SQL が、受け口の `record` より先に Event を書く |
+| `overlap` | webhook 20件と tick 5本を同時に動かし、続けて webhook 3件の後に tick 3本を同時に動かすのを4回くり返す |
+| `limited` | 429 と `Retry-After`、人が止めて戻したとき |
+| `failing`、`late` | 502、転送、秘密の値の無い宛先、差し込む値の無い要求、10秒の時間切れ |
+| `stop` | 401 が続いたときと1時間の上限で止まり、知らせの Hook が1回だけ送る。人が止めたときは知らせない |
+| `old` | 古い Event を5,000件写す。24時間を過ぎた Event |
+| `delay` | `delayMinutes` の待ちと、時刻が来たときの条件 |
+| `schedule` | 時刻の Hook。過ぎた予定は1回にまとめる |
+| `chain` | `POST /api/events` からの連鎖が深さ5で止まる。断る要求 |
+| `watch` | 初めて、無変化、変化、元に戻る、読めない形 |
+| `yonabe` | 設計11.1の Hook の要求が、いまの経路の要求と同じ |
+| `off` | `HOOK_TARGETS` と `WATCHES` を空にすると、tick が D1 を変えず、何も送らない。戻すと続きから送る |
+
+- `yonabe` は、同じ webhook を受けた2つの経路の要求の method、path、header、本文のバイト列を比べる。違ってよい header は `host` と `x-observation-execution` だけで、`hooks-check.ts` の `ALLOWED` に名前で書いてある
+- `event-crash`、`core-gap`、`in-flight` は、開発サーバーとその子のプロセスを SIGKILL で止め、同じ D1 で立て直す
+- `core-gap` は、サーバーが止まっている間に `observation_events` の行を消し、受けた時刻を3分戻して作る。Worker の処理を2つの書き込みの間で止めてはいない
+- `copied-first` は、record が書いた行を消して写す SQL で書き直し、`events` の行を消して同じ delivery を送り直して作る。2つを同時に走らせてはいない
+- 1回にかかる時間は、手元の Mac で、単独なら37〜92秒、2本か3本を同時に流すと1本あたり41〜65秒だった（2026-12-17 に全部の場面を単独で4回、同時に11回流した値。bun install はキャッシュが効いた状態だった。ほかの作業も同時に走っていて、92秒は負荷平均が50を超えていたときの値である）
+- `schedule` は、平日の 9:00 JST をまたいで流すと、本物の予定の時刻が来て外れることがある。流し直す
+
+### 判定が落ちることの確かめ方
+
+- 判定を足したら、実装を1か所壊した版で、その判定が FAIL になるのを見る。作業ツリーの写しを git の作業ツリーにし、写しの中を壊して、`hooks-local.sh --only <場面> <写しの dir>` を流す
+- 実装が同じことを2か所で守っている所は、1か所を壊しても結果が変わらない。止まった Hook への `run` は、先に読む所と書く SQL の両方が断る
+
+### 確かめないもの
+
+- Access のログインとサービストークンの権限。手元では `DEV_NO_AUTH=1` で人として通す。トークンごとの口は `test/access.test.ts` が見る
+- Cloudflare の Cron が毎分動くこと。手元では tick を呼んだときだけ動く
+- 読む行の数と実行計画。`test/core/hooks/` の計画の試験が見る
+- 本物の宛先が `Idempotency-Key` を見て2回目を捨てること
 
 ## replay-compare.sh
 
@@ -152,6 +205,9 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `items.txt` | `/api/items` の判定 |
 | `index.png`、`item.png`、`stats.png` | 一覧、履歴、統計のスクショ |
 | `stats-expected.json`、`browser-stats.json`、`stats-check.txt` | 統計の期待値、ブラウザで読んだ表、突き合わせの結果 |
+| `hooks-local` の `check.txt`、`self-test.txt` | 判定ごとの PASS と FAIL。自己試験で、どの値を変えたら外れたか |
+| `hooks-local` の `facts.json`、`d1.sqlite` | 場面ごとに起きたこと。終わったときの D1 の写し |
+| `hooks-local` の `dest.jsonl`、`now.jsonl`、`api.jsonl`、`webhook.jsonl` | 偽の宛先が受けた要求、API と webhook の応答 |
 | `replay-compare` の `old/`、`new/` | 比べるファイル。`webhooks.txt`、`gets.txt`、`get/<番号>.txt`、`masked-html.txt`、`d1/<表>.jsonl`、`d1/schema.txt`、`d1/masked.txt`、`d1/checks.txt`、`yonabe-calls.jsonl` |
 | `replay-compare` の `diff.txt`、`expect.txt`、`versions.txt`、`seq.txt`、`payloads/` | 違う場所、元の版の期待との突き合わせ、比べた版、送った列（100KB を超える本文は大きさと sha256 だけ） |
 | `replay-compare` の `d1-old.sqlite`、`d1-new.sqlite` | 2つの版の D1 の写し |
@@ -160,7 +216,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - 台本は自分で立てた開発サーバーと偽の Yonabe（pid）と、その子のうち作業ツリーから動いているものと、自分の agent-browser のセッション（`verify-observation-<RUN>`）だけを閉じる。プロセス名では止めない
 - 自分が作った `.env` と `verify-observation.lock` だけを消す。元からあった `.env` は残す
-- replay-compare.sh は、自分で立てた開発サーバーと偽の Yonabe（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
+- hooks-local.sh と replay-compare.sh は、自分で立てた開発サーバーと偽の相手（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
 - 証拠のディレクトリは消さない
 
 ## 機能の地図
