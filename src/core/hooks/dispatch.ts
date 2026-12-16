@@ -1,5 +1,5 @@
 import type { Executor, Json, Statement } from "../types"
-import { conditionPaths, evaluate, needsOf, type Needs } from "./conditions"
+import { conditionPaths, evaluate, groupNeeds, needsOf, type Needs } from "./conditions"
 import { SCHEDULE_SOURCE, scheduleEvent } from "./schedule"
 import { actionPaths, prepare } from "./template"
 import { ACTIVE, type ConditionGroup, type ErrorCode, type ExecutionStatus, type HookDefinition, type HookDeps, type Scope } from "./types"
@@ -95,14 +95,13 @@ const readerOf = (deps: HookDeps, source: string) => (Object.hasOwn(deps.readers
 // filter が全部成り立つ Event だけを visit に渡す
 export type Subject = { event: EventRow; hook: { id: string; name: string }; executionId: string; filter: ConditionGroup[]; needs: Needs }
 
-const holdsSoFar = (subject: Subject, scope: Scope, loaded: Needs) =>
-  evaluate(
-    subject.filter.filter((group) => {
-      const need = needsOf(conditionPaths([group]))
-      return (loaded.payload || !need.payload) && (loaded.resource || !need.resource)
-    }),
-    scope,
-  ).matched
+function holdsSoFar(subject: Subject, scope: Scope, loaded: { payload: boolean; resource: boolean }): boolean {
+  const ready = subject.filter.filter((group) => {
+    const need = groupNeeds(group)
+    return (loaded.payload || !need.payload) && (loaded.resource || !need.resource)
+  })
+  return evaluate(ready, scope).matched
+}
 
 async function readResources(exec: Executor, deps: HookDeps, subjects: Subject[]): Promise<Map<string, JsonObject>> {
   const idsOf = (wanted: (needs: Needs) => boolean) => unique(subjects.flatMap((s) => (wanted(s.needs) && s.event.resource_id !== null ? [s.event.resource_id] : [])))
@@ -157,17 +156,17 @@ export async function visitScopes<T extends Subject>(exec: Executor, deps: HookD
     hook: s.hook,
     execution: { id: s.executionId },
   })
-  const first = subjects.filter((s) => holdsSoFar(s, scopeOf(s, null), { payload: false, resource: false, detail: false }))
+  const first = subjects.filter((s) => holdsSoFar(s, scopeOf(s, null), { payload: false, resource: false }))
   const resources = await readResources(exec, deps, first)
   const resourceOf = (s: T) => (s.event.resource_id === null ? null : (resources.get(s.event.resource_id) ?? null))
-  const second = first.filter((s) => holdsSoFar(s, scopeOf(s, resourceOf(s)), { payload: false, resource: true, detail: true }))
+  const second = first.filter((s) => holdsSoFar(s, scopeOf(s, resourceOf(s)), { payload: false, resource: true }))
   for (const s of second) if (!s.needs.payload) visit(s, scopeOf(s, resourceOf(s)))
   const third = second.filter((s) => s.needs.payload)
   await eachPayload(exec, deps, unique(third.map((s) => s.event)), (event, text) => {
     const payload = text === null ? undefined : parsePayload(text)
     for (const s of third.filter((t) => t.event === event)) {
       const scope = scopeOf(s, resourceOf(s), payload)
-      if (holdsSoFar(s, scope, { payload: true, resource: true, detail: true })) visit(s, scope)
+      if (holdsSoFar(s, scope, { payload: true, resource: true })) visit(s, scope)
     }
   })
 }
@@ -192,12 +191,10 @@ type Firing = Subject & { firing: FiringHook; depth: number; delay: number; expi
 
 const delayOf = ({ trigger }: HookDefinition) => ("event" in trigger ? (trigger.delayMinutes ?? 0) * MINUTE : 0)
 
-const needsResource = (group: ConditionGroup) => needsOf(conditionPaths([group])).resource
-
 function firingOf(hook: FiringHook, event: EventRow): Firing {
   const delay = delayOf(hook.definition)
   const depth = event.depth ?? 0
-  const filter = delay > 0 ? hook.definition.conditions.filter((g) => !needsResource(g)) : hook.definition.conditions
+  const filter = delay > 0 ? hook.definition.conditions.filter((g) => !groupNeeds(g).resource) : hook.definition.conditions
   const assembles = delay === 0 && depth < DEPTH_MAX
   return {
     event,
@@ -334,9 +331,9 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
     .filter((row) => row.enabled === 1)
     .map((row) => {
       const definition = JSON.parse(row.definition) as HookDefinition
-      const filter = definition.conditions.filter(needsResource)
+      const filter = definition.conditions.filter((g) => groupNeeds(g).resource)
       return {
-        event: row as EventRow,
+        event: row,
         hook: { id: row.hook_id, name: definition.name },
         executionId: row.execution_id,
         filter,

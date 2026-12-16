@@ -81,6 +81,8 @@ export function needsOf(paths: string[]): Needs {
 
 export const conditionPaths = (groups: ConditionGroup[]): string[] => groups.flatMap(conditionsOf).map((c) => c.path)
 
+export const groupNeeds = (group: ConditionGroup): Needs => needsOf(conditionPaths([group]))
+
 export function needs(definition: HookDefinition): Needs {
   return needsOf([...conditionPaths(definition.conditions), ...actionPaths(definition.action)])
 }
