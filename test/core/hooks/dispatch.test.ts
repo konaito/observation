@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { dispatch, EVENTS_PER_TICK, PAYLOADS_PER_READ, prepareWaiting, WAITING_PER_TICK, WRITE_BYTES_PER_TICK } from "../../../src/core/hooks/dispatch"
 import { CHECKABLE, type HookDefinition, type HookDeps, type SourceReader } from "../../../src/core/hooks/types"
 import type { Executor, Json, Statement } from "../../../src/core/types"
+import { showAll } from "../../helpers/boundaries"
 import { migratedDatabase, migratedExecutor, sqliteExecutor } from "../../helpers/sqlite"
 
 const NOW = Date.parse("2026-12-17T00:00:00Z")
@@ -65,7 +66,7 @@ function depsOf(stored: Record<string, string | null> = {}, details: Record<stri
       return new Map(externalIds.flatMap((k) => (k in details ? [[k, details[k]] as const] : [])))
     },
   }
-  return { targets: { notify: { origin: "https://notify.example.com" } }, secrets: { notify: { token: "S3CRET" } }, readers: { test: reader }, fetch: () => Promise.reject(new Error("送らない")), now: () => now, log: () => {}, reads }
+  return { targets: { notify: { origin: "https://notify.example.com" } }, secrets: { notify: { token: "S3CRET" } }, readers: { test: reader }, boundaries: showAll(["test", "push", "schedule"]), fetch: () => Promise.reject(new Error("送らない")), now: () => now, log: () => {}, reads }
 }
 
 const executionsOf = (db: Database) => db.query("SELECT * FROM executions ORDER BY event_id, id").all() as Record<string, unknown>[]

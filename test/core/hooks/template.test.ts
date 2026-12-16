@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { fillSecrets, prepare, REQUEST_MAX_BYTES } from "../../../src/core/hooks/template"
+import { fillSecrets, prepare, REQUEST_MAX_BYTES, untrustedHeader } from "../../../src/core/hooks/template"
 import type { HttpAction, Scope } from "../../../src/core/hooks/types"
 import type { Json } from "../../../src/core/types"
 
@@ -175,6 +175,52 @@ describe("大きさ", () => {
   test("深すぎる値は、例外を投げずに組み立てないで終える", () => {
     const x = JSON.parse(`${"[".repeat(200_000)}${"]".repeat(200_000)}`) as Json
     expect(run({ body: { x: "{{event.after.x}}" } }, { x }).ok).toBe(false)
+  })
+})
+
+describe("未信頼の値を差し込んだ位置", () => {
+  const marks = (body: Json, untrusted: string[], after: { [key: string]: Json } = { title: "題", number: 1, user: { login: "a", bio: "b" } }) => {
+    const result = prepare(action({ body, path: "/{{event.after.number}}", headers: { x: "{{event.after.number}}" } }), scopeOf(after), untrusted)
+    if (!result.ok) throw new Error(result.error)
+    return result.request.untrusted
+  }
+
+  test("差し込んだ文字列の位置を JSON Pointer で返す。一部だけの差し込みも、配列の中も入る", () => {
+    const body = { text: "題: {{event.after.title}}", safe: "{{event.after.number}}", list: ["固定", "{{event.after.title}}", { "a/b~c": "{{event.after.title}}" }], n: 1, nil: null }
+    expect(marks(body, ["event.after.title"])).toEqual(["/text", "/list/1", "/list/2/a~1b~0c"])
+  })
+
+  test("未信頼の値を含む木ごとの差し込みも、未信頼の木の中の差し込みも入る", () => {
+    expect(marks({ a: "{{event.after}}", b: "{{event.after.user}}", c: "{{event.after.user.login}}", d: "{{event.after.number}}" }, ["event.after.user.bio"])).toEqual(["/a", "/b"])
+    expect(marks({ a: "{{event.after.user.login}}", b: "{{event.after.number}}" }, ["event.after.user"])).toEqual(["/a"])
+  })
+
+  test("名前の途中までが同じ path には付けない", () => {
+    expect(marks({ a: "{{event.after.title}}", b: "{{event.after.titles}}" }, ["event.after.title"], { title: "x", titles: "y", number: 1 })).toEqual(["/a"])
+  })
+
+  test("body の全体が1つの差し込みなら、全体を指す空の Pointer になる", () => {
+    expect(marks("{{event.after.title}}", ["event.after.title"])).toEqual([""])
+  })
+
+  test("path と headers に差し込んだ値は入れない。1つも無ければキーを作らない", () => {
+    const request = prepare(action({ path: "/{{event.after.title}}", headers: { x: "{{event.after.title}}" }, body: { a: 1 } }), scopeOf({ title: "t" }), ["event.after.title"])
+    expect(request).toEqual({ ok: true, request: { target: "notify", method: "POST", path: "/t", headers: { x: "t" }, body: { a: 1 }, acceptStatus: [] } })
+  })
+
+  test("印の分は、要求の大きさの上限に数えない", () => {
+    const body = { a: "{{event.after.title}}" }
+    const size = JSON.stringify(made({ body }, { title: "" })).length
+    const title = "a".repeat(REQUEST_MAX_BYTES - size)
+    expect(prepare(action({ body }), scopeOf({ title }), ["event.after.title"])).toMatchObject({ ok: true, request: { untrusted: ["/a"] } })
+    expect(prepare(action({ body }), scopeOf({ title: `${title}a` }), [])).toMatchObject({ ok: false })
+  })
+
+  test("header は、段ごとに encodeURIComponent を通してから , でつなぐ。どのキーでも ASCII になる", () => {
+    expect(untrustedHeader(["/text", "/context/transcript"])).toBe("/text,/context/transcript")
+    expect(untrustedHeader(["/a,b/c~1d~0e", "/本文/0", "/a\r\nx: 1"])).toBe("/a%2Cb/c~1d~0e,/%E6%9C%AC%E6%96%87/0,/a%0D%0Ax%3A%201")
+    expect(untrustedHeader(["/\ud800"])).toBe("/%EF%BF%BD")
+    expect(untrustedHeader([""])).toBe("")
   })
 })
 

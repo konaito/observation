@@ -697,7 +697,7 @@ READMEに書く注意。
 | --- | --- | --- |
 | `db/migrations/` | Phase 4の骨組み（#47）の1本は、もうmainにある | その後に、Phase 3の1本を足す。先にほかのマイグレーションがmainに入ったら、自分のファイルを消し、mainを取り込み、`bunx void db generate`を流し直す。触る表は`executions`と新しい表だけで、重ならない |
 | `src/core/hooks/types.ts` | #48が`boundaries`を必須に変える | 触る行が違うので、両方を残す |
-| `src/core/hooks/send.ts`、`dispatch.ts` | #48が、`prepare`の前の境界、`x-observation-untrusted`、`SENDS_PER_TICK`を変える | 触る関数が違う。#48は`assemble`と`deliver`、Phase 3は`fate`、`settle`、`attempt`、`WRITE_RESULT`である |
+| `src/core/hooks/send.ts`、`dispatch.ts` | #48が、`prepare`の前の境界、`x-observation-untrusted`、`SENDS_PER_TICK`を変える | 触る関数が違う。#48は`assemble`と`deliver`を変え、`fate`と`insertExecution`には引数の`deps`だけを足した。Phase 3は`fate`、`settle`、`attempt`、`WRITE_RESULT`である |
 | `src/server/tick.ts`、`src/server/access.ts` | #53が、段の条件と`/webhook/`の道を変える | どちらも1行足すだけ。後に入るほうが直す |
 | データ境界（Phase 4の8.3） | `execution`と`intervention`の決まりが無いと、`{{event.after.runId}}`が「値が無い」になり、次のHookが失敗する | 次の表の行を、`src/sources/boundaries.ts`の`sourceBoundaries`に足す |
 
@@ -705,12 +705,12 @@ READMEに書く注意。
 
 | source | 出す | 未信頼 |
 | --- | --- | --- |
-| `execution` | `**` | `event.payload.**`、`event.after.error`、`event.after.url`、`event.after.artifactUrls.**` |
+| `execution` | `**` | `event.payload`、`event.after.error`、`event.after.url`、`event.after.artifactUrls.**` |
 | `intervention` | `**` | `event.after.question`、`event.after.url`、`event.after.artifactUrls.**` |
 
-人の答え（`event.after.text`）は未信頼にしない。答えられるのは人だけである。
+人の答え（`event.after.text`）は未信頼にしない。答えられるのは人だけである。`event.payload`は、最後に`.**`を付けずに書く。`.**`はその値の下にだけ当たるので、応答がJSONの文字列1つのときに印が付かない。
 
-**`resource.`の値は、Resource自身のsourceの決まりで判定する。** 結果のEventの`resource_id`は、GitHubやGmailのResourceを指す。Phase 4の`exposeScope`はEventのsourceの決まりを1つだけ受け取るので、そのままでは、`execution`の`**`がGmailのResourceの出さない項目まで出してしまう。`exposeScope`が、`event.`にはEventのsource、`resource.`にはResourceのsourceの決まりを使うように直す。いまのEventでは2つのsourceが同じなので、Phase 2とPhase 4の動きは変わらない。
+**`resource.`の値は、Resource自身のsourceの決まりで判定する。** 結果のEventの`resource_id`は、GitHubやGmailのResourceを指す。`event.`と同じ決まりを使うと、`execution`の`**`がGmailのResourceの出さない項目まで出してしまう。`exposeScope`（#48）は、`event.`にはEventのsource、`resource.`にはResourceのsourceの決まりを使う。いまのEventでは2つのsourceが同じなので、Phase 2とPhase 4の動きは変わらない。
 
 ## 14. 実装の分け方
 

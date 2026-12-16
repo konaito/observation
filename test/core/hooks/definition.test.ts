@@ -114,7 +114,7 @@ describe("断る値", () => {
     expect(wrongAt(over)).toContain(path)
   })
 
-  test.each(["type", "event", "event.", "event..type", "event.typo", "event.depth", "event.type.length", "event.constructor", "event.__proto__", "resource", "resource.labels", "hook.id", "execution.id", "secret.token", "event.after.a b", 1])("条件の path が %j", (path) => {
+  test.each(["type", "event", "event.", "event..type", "event.typo", "event.depth", "event.type.length", "event.constructor", "event.__proto__", "resource", "resource.source", "resource.labels", "hook.id", "execution.id", "secret.token", "event.after.a b", 1])("条件の path が %j", (path) => {
     expect(wrongAt(condition({ path }))).toEqual(["conditions.0.path"])
   })
 
@@ -143,6 +143,7 @@ describe("断る値", () => {
     [{ headers: { "x a": "1" } }, "action.headers.x a"],
     [{ headers: { Host: "a" } }, "action.headers.Host"],
     [{ headers: { "content-length": "1" } }, "action.headers.content-length"],
+    [{ headers: { "X-Observation-Untrusted": "" } }, "action.headers.X-Observation-Untrusted"],
     [{ headers: { COOKIE: "a=1" } }, "action.headers.COOKIE"],
     [{ headers: { "x-a": "a\r\nb: c" } }, "action.headers.x-a"],
     [{ headers: { "x-a": "{{secret.a.b}}" } }, "action.headers.x-a"],

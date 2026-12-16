@@ -1,8 +1,9 @@
 import { masker } from "../core/hooks/template"
 import type { HookDeps, SourceReader, Targets } from "../core/hooks/types"
+import { sourceBoundaries } from "../sources/boundaries"
 
-/** HOOK_TARGETS と WATCHES は、設定の targets と watches を lib/settings.ts が JSON にした文字列。設定に無ければ空 */
-export type HookEnv = { DB: D1Database; HOOK_TARGETS?: string; HOOK_SECRETS?: string; WATCHES?: string; DEV_NO_AUTH?: string }
+/** HOOK_SECRETS と DEV_NO_AUTH のほかは、lib/settings.ts が設定から作る文字列。設定に無ければ空 */
+export type HookEnv = { DB: D1Database; HOOK_TARGETS?: string; HOOK_SECRETS?: string; WATCHES?: string; SOURCES?: string; ACCESS_EVENT_CLIENTS?: string; DEV_NO_AUTH?: string }
 
 type Secrets = HookDeps["secrets"]
 
@@ -72,6 +73,7 @@ export function hookDeps(env: HookEnv, readers: Record<string, SourceReader>): H
     targets,
     secrets,
     readers,
+    boundaries: sourceBoundaries(env),
     // workerd の fetch は、deps のメソッドとして呼ぶと this が違うので落ちる
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
