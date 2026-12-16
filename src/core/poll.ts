@@ -1,4 +1,5 @@
-import { assertD1Limits, planRecord, type StoredResource } from "./store"
+import { assertD1Limits, planRecord } from "./store"
+import type { StoredResource } from "./store"
 import type { AdapterIdentity, Executor, Observation, Statement } from "./types"
 
 export class PollError extends Error {
