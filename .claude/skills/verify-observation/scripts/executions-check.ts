@@ -33,9 +33,9 @@ check("review", "policy.review のある Hook の仕事が成功すると、確�
 check("review", "approve した分だけ、次の Hook が動く。reject では動かない", (f) => [f.answers, f.calls], [[ANSWERED, { ...ANSWERED, decision: "reject" }], [{ pr: pull("review-a-done"), text: "見た" }]])
 
 check("recheck", "delayMinutes の間は、承認も頼まずに待つ", (f) => f.delayed, times(2, { ...ASKING, approval: null }))
-check("recheck", "【設計の368行目】待つ処理をした後に状態を見直し、閉じた issue は送らず、開いている issue だけ承認を頼む", (f) => f.rechecked, [ASKING, { status: "skipped", approval: null, error_code: "condition" }])
-check("recheck", "【設計の1023行目】承認待ちのまま1時間後の tick を流しても、行を拾い直さず、介入も増やさず、送らない", (f) => f.hourLater, { unchanged: true, asked: 1, events: 1, calls: 0 })
-check("recheck", "【設計の1023行目】その後に承認すると1回だけ送り、tick をさらに呼んでも増えない", (f) => [f.answer, f.sent, f.later], [ANSWERED, ["開いたまま"], { calls: ["開いたまま"], states: [{ status: "sent", approval: "approved", error_code: null }, { status: "skipped", approval: null, error_code: "condition" }] }])
+check("recheck", "【設計の6.3】待つ処理をした後に状態を見直し、閉じた issue は送らず、開いている issue だけ承認を頼む", (f) => f.rechecked, [ASKING, { status: "skipped", approval: null, error_code: "condition" }])
+check("recheck", "【設計の付録B】承認待ちのまま1時間後の tick を流しても、行を拾い直さず、介入も増やさず、送らない", (f) => f.hourLater, { unchanged: true, asked: 1, events: 1, calls: 0 })
+check("recheck", "【設計の付録B】その後に承認すると1回だけ送り、tick をさらに呼んでも増えない", (f) => [f.answer, f.sent, f.later], [ANSWERED, ["開いたまま"], { calls: ["開いたまま"], states: [{ status: "sent", approval: "approved", error_code: null }, { status: "skipped", approval: null, error_code: "condition" }] }])
 
 check("race", "approve が先に通った回と、reject が先に通った回の両方がある", (f) => [...new Set(f.rounds.map((r: F) => r.winner.decision))].sort(), ["approve", "reject"])
 check("race", "【受け入れ条件4】2人が同時に答えると、200 が1つと 409 が1つで、409 は先の人の答えを返す", (f) => f.rounds.map((r: F) => [r.codes, r.loser]), (f: F) => f.rounds.map((r: F) => [[200, 409], { http: 409, status: "resolved", ...r.winner }]))

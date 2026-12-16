@@ -129,7 +129,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 .claude/skills/verify-observation/scripts/executions-local.sh [--only <場面>[,<場面>…]] [版]
 ```
 
-- #25 の受け入れ条件4つを、Hook の定義に README.ja.md の例をそのまま使って判定する。条件に当たる行には【受け入れ条件N】、設計の場面に当たる行には【設計のN行目】と付く
+- #25 の受け入れ条件4つを、Hook の定義に README.ja.md の例をそのまま使って判定する。条件に当たる行には【受け入れ条件N】、設計の文に当たる行には【設計の6.3】のように付く
 - 版の渡し方は hooks-local.sh と同じ。偽の相手と README は、この台本のある作業ツリーの物を使う
 - Launch: 空の D1、偽の Yonabe（`scripts/fake-yonabe.ts`）、偽の宛先（`scripts/fake-target.ts`）、偽の Cloudflare Access（`scripts/fake-access.ts`）、開発サーバーを立てる。ポートは 5520〜5579 の空きを使う。立てる前に `scripts/readme-check.ts` が、README の英日にある JSON の例を `parseSettings`、`parseDefinition`、`hookDeps` に通す
 - Drive: `scripts/executions-drive.ts`。判定は `scripts/executions-check.ts`。作りと自己試験は hooks-local.sh と同じで、共通の部分は `scripts/drive-lib.ts` と `scripts/check-lib.ts` にある
