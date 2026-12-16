@@ -7,7 +7,8 @@ import { trackingDue, trackRuns } from "../core/hooks/track"
 import type { HookDeps } from "../core/hooks/types"
 import { runPollers } from "../core/poll"
 import type { Executor } from "../core/types"
-import { catchUps, pollers, readers } from "../sources/registry"
+import { sourcesIn } from "../sources/kinds"
+import { catchUps, pollFetch, pollers, readers, type SourceEnv } from "../sources/registry"
 import { hookDeps, type HookEnv } from "./hook-env"
 
 const LAST_ERROR_CHARS = 500
@@ -48,15 +49,16 @@ async function depsOrRecord(env: HookEnv, now: number): Promise<HookDeps> {
 }
 
 /** どの段も D1 の時刻と位置で続きを決めるので、失敗した段の分は次の tick が行う */
-export async function tick(env: HookEnv, now: number): Promise<void> {
+export async function tick(env: HookEnv & SourceEnv, now: number): Promise<void> {
   const deps = await depsOrRecord(env, now)
-  if (Object.keys(deps.targets).length === 0) return
+  const sendsHooks = Object.keys(deps.targets).length > 0
+  if (!sendsHooks && sourcesIn(env).length === 0) return
   const exec = d1Executor(env.DB)
   const { hasHooks, hasDue, lastError } = await markTick(exec, now)
   const stages = [
     ...catchUps.map((catchUp) => ({ name: "catch-up", needsHooks: true, run: () => catchUp(exec, now) })),
     { name: "schedule", needsHooks: true, run: () => emitSchedules(exec, now) },
-    { name: "poll", needsHooks: false, run: () => runPollers(exec, pollers(env, deps), now) },
+    { name: "poll", needsHooks: false, run: async () => runPollers(exec, await pollers(env, deps), now, pollFetch(env)) },
     // 有効な Hook が無くなっても、頼んだ仕事は読み終える
     ...(hasDue ? [{ name: "track", needsHooks: false, run: () => trackRuns(exec, deps) }] : []),
     { name: "dispatch", needsHooks: true, run: () => dispatch(exec, deps) },
@@ -64,7 +66,9 @@ export async function tick(env: HookEnv, now: number): Promise<void> {
     { name: "send", needsHooks: true, run: () => sendDue(exec, deps) },
   ]
   const failures: string[] = []
-  for (const { name, run } of stages.filter((s) => hasHooks || !s.needsHooks)) {
+  // 宛先の無い導入先は、観測だけをする。Hook の段は、宛先を足す前と同じく動かさない
+  const runs = (s: (typeof stages)[number]) => (sendsHooks ? hasHooks || !s.needsHooks : s.name === "poll")
+  for (const { name, run } of stages.filter(runs)) {
     try {
       await run()
     } catch (error) {

@@ -2,9 +2,10 @@
 // 人を通すかは Access のポリシーが決める。サービストークンは、デプロイの readiness（/__void/）と、src/server/access.ts の一覧にある /api/ だけ通す。
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose"
 import { defineMiddleware } from "void"
-import { authorizePerson, authorizeToken, type AccessLists, type Verdict } from "../src/server/access"
+import { authorizePerson, authorizeToken, sourceWebhookId, type AccessLists, type Verdict } from "../src/server/access"
+import { webhookAdapter, type SourceEnv } from "../src/sources/registry"
 
-type AccessEnv = AccessLists & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; DEV_NO_AUTH?: string }
+type AccessEnv = AccessLists & SourceEnv & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; DEV_NO_AUTH?: string }
 
 let jwks: ReturnType<typeof createRemoteJWKSet> | undefined
 let jwksTeam = ""
@@ -21,6 +22,9 @@ export default defineMiddleware(async (c, next) => {
   const url = new URL(c.req.url)
   // GitHub の webhook だけは Access の外（bypass のアプリ）。認証は routes/webhook/github.ts が X-Hub-Signature-256 で行う
   if (url.pathname === "/webhook/github" && c.req.method === "POST") return next()
+  // sources の Webhook の受け口も Access の外。認証は Adapter の accept が署名で行う
+  const hooked = sourceWebhookId(c.req.method, url.pathname)
+  if (hooked !== null && webhookAdapter(env, hooked) !== null) return next()
   const request = {
     method: c.req.method,
     pathname: url.pathname,

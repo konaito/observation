@@ -54,5 +54,5 @@ curl -s -X POST "http://127.0.0.1:<port>/__void/scheduled" \
 - 429 で止まった Hook を進めるときは、`hooks.paused_until` と、待っている実行の `due_at` の両方を過去にする
 - Polling の初めての tick は、いまの値を覚えるだけで Event を作らない。次の tick の前に `jobs` の `poll:watch:<id>` の `next_at` を過去にしないと、読みにも行かない
 - 介入の id は `<実行の id>:approval` で、`:` を含む。path に入れるときは URL エンコードする
-- 手元では、答えた人（`respondedBy`）がいつも null になる
+- `DEV_NO_AUTH=1` で通すと、答えた人（`respondedBy`）がいつも null になる。メールを残すには、executions-local.sh のように JWT を付けて呼ぶ
 - 手元の開発サーバーには1分おきの Cron が無い。tick は呼んだときだけ動く

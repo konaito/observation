@@ -2,7 +2,7 @@
 
 自分の GitHub App が受けた issue と PR の webhook を、自分の Cloudflare の D1 に積んで見る、セルフホストの道具。仕組み、入れ方、設定のキーは README.md（日本語は README.ja.md）にある。
 
-いま動くのは、GitHub の観測、URL の定期の読み取り、`POST /api/events` の受け口と、Event をきっかけに HTTP の要求を送る Hook である。Hook の判定と送信は、毎分の Cron（`crons/tick.ts`）が行う。状態の変化から仕事を始める基盤にするための要件は docs/requirements.md にあり、まだ作っていない分を含む。
+いま動くのは、GitHub の観測、URL の定期の読み取り、`POST /api/events` の受け口、設定の `sources` に書いた外部サービス（Gmail、Google Calendar、議事録、Slack、freee）の観測と、Event をきっかけに HTTP の要求を送る Hook と、Hook が頼んだ仕事の結果を読み、人の承認と答えを待つ処理である。Hook の判定と送信、頼んだ仕事の結果の読み取り、Source の読み取りは、毎分の Cron（`crons/tick.ts`）が行う。状態の変化から仕事を始める基盤にするための要件は docs/requirements.md にあり、まだ作っていない分を含む。
 
 ## 正本と、書かないもの
 
@@ -14,7 +14,8 @@
 
 ## 変えるとき
 
-- Source を問わない処理（Core）は `src/core/` に、Source ごとの処理は `src/sources/<id>/` に置く。`src/core/` には Source の名前を書かず、`src/sources/` と `src/server/` を import しない。設計は docs/design/phase-1-core.md と docs/design/phase-2-hooks.md にある
+- Source を問わない処理（Core）は `src/core/` に、Source ごとの処理は `src/sources/<id>/` に置く。`src/core/` には Source の名前を書かず、`src/sources/` と `src/server/` を import しない。設計は docs/design/phase-1-core.md、docs/design/phase-2-hooks.md、docs/design/phase-3-executions.md、docs/design/phase-4-sources.md にある
+- Source を足すときは docs/adding-a-source.ja.md に従う。登録は `src/sources/registry.ts` の `POLLING` か `WEBHOOKS` の表に1行足す
 - 表を変えたら `bunx void db generate` で作ったマイグレーションを同じ PR でコミットする。`db/migrations/` の既存のファイルは、導入先の D1 に適用済みなので、名前も中身も変えない
 - Worker の vars、secret、D1 の binding（`DB`）の名前は、導入先が使っているので変えない
 - 画面の色は `src/server/layout.tsx` の `:root` のトークンだけを使う
