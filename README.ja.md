@@ -21,7 +21,7 @@ English: [README.md](README.md)
 - 同じデータを[`/api/items`](#apiitems)からJSONで返します。リポジトリ、状態、ラベル、担当者で絞れます
 - どのPRがissueを指しているか、PRがどのissueを指しているかを[`/api/links`](#apilinks)で返します
 - issueに`yonabe`ラベルを付けると、[Yonabe](https://github.com/konaito/yonabe)にPRを頼めます。使わなくてもかまいません。[設定](#yonabeにprを頼む)
-- イベントが届いたとき、決めたURLの中身が変わったとき、決めた時刻に、自分の選んだ相手へHTTPの要求を送れます。使わなくてもかまいません。[Hook](#hook)
+- イベントが届いたとき、決めたURLの中身が変わったとき、決めた時刻に、自分の選んだ相手へHTTPの要求を送れます。頼んだ仕事が終わるまで状態を読み、人の承認や答えを待つこともできます。使わなくてもかまいません。[Hook](#hook)
 - Gmail、Googleカレンダー、議事録、Slack、freeeを観測できます。使わなくてもかまいません。[Source](#source)
 
 GitHubとほかのサービスからは読むだけです。Appに書き込みの権限は付けません。
@@ -361,6 +361,148 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 
 結果はissueの画面に出ます。受け付けたか、断られた理由、run、PRが並びます。Yonabeにつながらないときと5xxが返ったときは、3回まで試します。ほかのエラーでは試し直しません。
 
+### ラベルをHookに任せる
+
+ここまでの設定では、ラベルのwebhookを受けたWorkerが、その場でYonabeを呼びます。同じことを[Hook](#hook)でもできます。いまの形で困っていなければ、移さなくてかまいません。移すと、次のことができます。
+
+- Yonabeが429で断ったとき、時刻を待って送り直します。ラベルを付け直さずに済みます
+- runが終わるまで、Workerが状態を読みます。PRができた、失敗した、質問があるといった結果がイベントになり、別のHookを動かせます
+- 頼む前に、人の承認を待てます
+
+その代わり、ラベルを付けてから頼むまでの時間は、数秒から1分ほどに延びます。
+
+移す間は、いまの形とHookの両方を動かします。どちらも、webhookの配送のIDを`Idempotency-Key`に入れて送ります。Yonabeは、同じ値の2つ目には前と同じrunを返すので、runは1つです。次の順に進めれば、ラベルを付けても頼まれない時間はできません。
+
+始める前に、[最初のHookを動かす](#最初のhookを動かす)を通してください。そこで作ったトークンと、`api`の関数を使います。
+
+1. **送る相手を足します。** `observation.config.json`の`targets`に、自分のYonabeと、知らせを受け取る相手を足します。いまある`yonabe`のキーはそのまま残します。`notify`は、鍵をheaderで受け取る自分の相手です
+
+   ```json
+   "targets": {
+     "yonabe": { "origin": "https://yonabe.example.com" },
+     "notify": { "origin": "https://notify.example.com" }
+   }
+   ```
+
+2. **鍵を入れて、出し直します。** `bunx void secret put HOOK_SECRETS`を流し、次の形で入れます。`yonabe`の3つは、`YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN`に入れたものと同じ値です。ほかの宛先の値があれば、一緒に入れます。その後で[デプロイし直します](#更新)
+
+   ```json
+   {
+     "yonabe": { "clientId": "自分のClient ID", "clientSecret": "自分のClient Secret", "token": "YonabeのAPIトークン" },
+     "notify": { "token": "自分のトークン" }
+   }
+   ```
+
+   1行にして入れてください。`YONABE_`で始まる3つは、移した後も消しません。issueの画面がrunとPRを読むときと、元に戻すときに使います
+3. **失敗を知らせるHookを作ります。** [止まったことを知らせるHook](#止まるときと止まったことの知らせ)と、[人の番を知らせるHook](#人の番を知らせる)を、有効にして作ります。頼めなかったことに、画面を開かなくても気づけるようにするためです
+4. **ラベルを受け持つHookを書きます。** 次の中身で`yonabe.json`を作ります
+
+   ```json
+   {
+     "definition": {
+       "name": "yonabeラベルでPRを頼む",
+       "trigger": { "event": "github.issue.labeled" },
+       "conditions": [
+         { "path": "event.payload.label.name", "op": "eq", "value": "yonabe", "ignoreCase": true },
+         { "path": "event.payload.sender.login", "op": "in", "value": ["example"], "ignoreCase": true },
+         { "path": "event.payload.issue.state", "op": "eq", "value": "open" },
+         { "path": "event.payload.issue.pull_request", "op": "exists", "not": true }
+       ],
+       "action": {
+         "type": "http",
+         "target": "yonabe",
+         "method": "POST",
+         "path": "/api/runs",
+         "headers": {
+           "cf-access-client-id": "{{secret.clientId}}",
+           "cf-access-client-secret": "{{secret.clientSecret}}",
+           "authorization": "Bearer {{secret.token}}",
+           "accept-language": "ja",
+           "idempotency-key": "{{event.deduplicationKey}}"
+         },
+         "body": {
+           "repo": "{{event.payload.repository.full_name}}",
+           "issue": "{{event.payload.issue.number}}",
+           "source": "observation"
+         },
+         "acceptStatus": [403, 404, 409, 422],
+         "track": {
+           "id": "run.id",
+           "path": "/api/runs/{{run.id}}",
+           "state": ["run.error.kind", "run.state"],
+           "states": {
+             "queued": ["queued"],
+             "running": ["starting", "running"],
+             "needs_input": ["needs-input", "needs-env"],
+             "succeeded": ["done"],
+             "failed": ["failed"],
+             "cancelled": ["cancelled"]
+           },
+           "url": "run.threadUrl",
+           "artifactUrls": ["run.prUrl"],
+           "question": "run.error.message",
+           "error": "run.error.message"
+         }
+       },
+       "policy": { "maxPerHour": 20 }
+     }
+   }
+   ```
+
+   - `["example"]`は、`yonabe.senders`と同じ一覧にします
+   - `YONABE_MODEL`を使っているなら、`body`に`"model": "claude-haiku-5-5"`のように足します
+   - `acceptStatus`の4つは、閉じたissueや、Yonabeにトークンの無いリポジトリで返ります。1つのissueの失敗として扱い、Hookは止めません。トークンの誤りで返る401は入れないので、3件続くとHookが止まります
+   - `maxPerHour`は、1時間に付けるラベルの数より大きくします。超えるとHookが止まり、残りのラベルは頼まれません
+5. **止めたまま作り、過去のラベルで試します。** 自分がラベルを付けた開いているissueで`"matched":true`、ほかの人が付けたものや閉じたissueで`false`なら、条件は合っています。まだ何も送りません
+
+   ```sh
+   api hooks --data @yonabe.json
+   HOOK=h_0123456789ab   # 返ったid
+   api "hooks/$HOOK/test" --data '{}'
+   ```
+
+6. **有効にします。** ここから、1つのラベルで2つの要求がYonabeに届きます
+
+   ```sh
+   api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":true}'
+   ```
+
+   小さいissueに1回ラベルを付け、2分ほど待って、次の3つを見ます
+
+   | 見る所 | 期待する値 |
+   | --- | --- |
+   | `api "executions?hook=$HOOK"` | `status`が`sent`、`responseStatus`が200、`runId`がある |
+   | issueの画面 | 「受け付けた」。runのIDが、上の`runId`と同じ |
+   | Yonabe | そのissueのrunが1つ |
+
+7. **Hookだけにします。** `yonabe`に`hook`を足して、[デプロイし直します](#更新)。Workerはwebhookを受けたときにYonabeを呼ばなくなり、Hookだけが頼みます。もう1回ラベルで試すと、`responseStatus`は202になります
+
+   ```json
+   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
+   ```
+
+移した後も、結果は同じissueの画面に出ます。Hookが送り終えるまでは「Hook に任せた」と出て、理由の欄に「Hook の判定を待っている」「承認待ち」などが並びます。
+
+元の形に戻すときは、次の順に進めます。
+
+1. Hookは有効のまま、`yonabe.hook`を消して[デプロイし直します](#更新)。ここから、また両方が頼みます
+2. 2分ほど待ってから、送る前の実行が残っていないのを見ます
+
+   ```sh
+   api hooks                                    # tickのlastRunAtが、出し直した時刻より後
+   api "executions?hook=$HOOK&status=pending"   # {"executions":[]}
+   api "executions?hook=$HOOK&status=waiting"   # {"executions":[]}
+   ```
+
+   `lastRunAt`は世界標準時です。残っていれば、空になるまで待ちます。承認を待っているものには、先に答えます。確かめずにHookを止めると、出し直す直前に付けたラベルが、どちらからも頼まれずに終わります
+3. Hookを止めます。`version`には、いまの版の番号を書きます
+
+   ```sh
+   api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
+   ```
+
+Hookだけにしていた間にラベルを付け、画面を一度も開かなかったissueでは、戻した後の表が「送信中」のまま残ります。Yonabeにはもう頼んであるので、ラベルを付け直す必要はありません。実際の結果は`api "executions?hook=$HOOK"`で読めます。表も直したいときは、戻す前にそのissueの画面を1回ずつ開いてください。戻した後に気づいたときは、`yonabe.hook`をもう一度書いて出し直し、画面を開いてから、同じ順で戻します。その間もラベルが頼まれるよう、先にHookを有効にしてください。
+
 ## Hook
 
 Hookは、選んだイベントが届いたときに、決めた相手へHTTPの要求を送る仕組みです。たとえば、`bug`ラベルが付いたらチャットに知らせる、外のサービスの状態が変わったら自分の道具を呼ぶ、といったことに使います。決まった時刻に送ることもできます。
@@ -482,9 +624,13 @@ api "hooks/$HOOK" -X DELETE
 | `trigger` | 必須 | 動かすきっかけ。`{ "event": "github.issue.labeled" }`か、`{ "schedule": { "cron": "0 9 * * 1-5", "timezone": "Asia/Tokyo" } }`。`event`は10個までの配列にもできます。`schedule`の間隔は5分以上です |
 | `trigger.delayMinutes` | 待たない | `event`と一緒に書くと、その分（30日まで）だけ待ってから送ります。`resource.`の条件は、待った後の値で確かめます。「3日たってもissueが開いていたら知らせる」といったことに使います |
 | `conditions` | 必須 | 条件の配列。全部が成り立つと送ります。無条件なら`[]`。`{ "any": [ ... ] }`と書くと、その中の1つが成り立てばよい形になります |
-| `action` | 必須 | 送る要求。`type`はいつも`http`です。`target`、`method`、`path`は必須で、`headers`、`body`、`acceptStatus`は省けます。`headers`に`x-observation-untrusted`は書けません。`acceptStatus`は、2xxのほかに成功とみなす応答の一覧です |
+| `action` | 必須 | 送る要求。`type`はいつも`http`です。`target`、`method`、`path`は必須で、`headers`、`body`、`acceptStatus`、`track`は省けます。`headers`に`x-observation-untrusted`は書けません。`acceptStatus`は、2xxのほかに成功とみなす応答の一覧です |
 | `policy.maxPerHour` | `20` | 1時間に始められる実行の数。最大は300です |
 | `policy.maxAttempts` | `3` | 1回の実行で送る回数の上限 |
+| `action.track` | 追わない | 頼んだ仕事が終わるまで、相手のAPIで状態を読みます。[頼んだ仕事の結果を読む](#頼んだ仕事の結果を読む)を見てください |
+| `policy.approval` | `false` | `true`にすると、送る前に人の承認を待ちます。[人の承認、確認、答えを待つ](#人の承認確認答えを待つ)を見てください |
+| `policy.review` | `false` | `true`にすると、頼んだ仕事が成功した後に、人の確認を待ちます。`action.track`が要ります |
+| `policy.cooldownMinutes` | なし | 1から1440までの分数。同じissueなどの同じ対象でこのHookが動いてから、この時間の中に起きた次のイベントでは送りません。後の分は`skipped`として残ります。自分で呼ぶ`run`には当てはめません |
 
 イベントの名前は、次の形です。
 
@@ -496,6 +642,8 @@ api "hooks/$HOOK" -X DELETE
 | `github.issue.comment_created`、`github.pr.comment_created`、`github.pr.review_submitted`など | コメントとレビュー |
 | `watch.changed` | [`watches`](#hookのためのキー)のURLの中身が変わったとき |
 | `hook.stopped` | Hookが[自動で止まった](#止まるときと止まったことの知らせ)とき |
+| `execution.succeeded`、`execution.failed`、`execution.cancelled`、`execution.needs_input`、`execution.unknown` | `track`のあるHookが頼んだ[仕事が終わったか、止まった](#頼んだ仕事の結果を読む)とき |
+| `intervention.requested`、`intervention.resolved`、`intervention.expired` | [人の番](#人の承認確認答えを待つ)が来たとき、人が答えたとき、答えの無いまま7日たったとき |
 | 自分で決めた名前 | [`/api/events`](#自分の道具からイベントを送る)に送ったとき |
 
 1つの条件は`{ "path": ..., "op": ..., "value": ... }`です。
@@ -510,6 +658,192 @@ api "hooks/$HOOK" -X DELETE
 - 差し込む値が無ければ、送らずに失敗にします
 - `path`に差し込む値は、URLの1つの区切りに収まる形に直します。`example/app`の`/`も`%2F`になるので、持ち主と名前を分けて差し込みます
 
+### 頼んだ仕事の結果を読む
+
+相手が、要求を受け付けたとだけ応答し、仕事は後で終わらせることがあります。そのときは`action`に`track`を書きます。毎分の処理が相手のAPIで状態を読み、仕事が終わるとイベントにします。書かなければ、相手が受け付けたところで終わりです。
+
+次は、`POST /jobs`に`{"job":{"id":"42"}}`と応答し、`GET /jobs/42`で状態を返す相手の例です。Yonabeの例は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります。
+
+```json
+"track": {
+  "id": "job.id",
+  "path": "/jobs/{{run.id}}",
+  "state": "job.status",
+  "states": { "running": ["queued", "running"], "succeeded": ["success"], "failed": ["failure", "error"] },
+  "url": "job.url",
+  "error": "job.message"
+}
+```
+
+| キー | 意味 |
+| --- | --- |
+| `id` | 必須。送った要求への応答の中で、仕事のIDがある場所 |
+| `path` | 必須。状態を読むパス。`{{run.id}}`が、上で読んだIDになります。送った要求と同じ相手に、同じheaderを付けて`GET`で送ります |
+| `state` | 必須。状態を読んだ応答の中で、状態がある場所。5つまでの配列にすると、前から順に、`states`に当たる値を探します |
+| `states` | 必須。左に`queued`、`running`、`needs_input`、`succeeded`、`failed`、`cancelled`、右に相手の値を並べます。`succeeded`と`failed`は必ず書きます |
+| `url` | 人が開くURLがある場所 |
+| `artifactUrls` | できあがった物のURLがある場所の配列。10個まで |
+| `question` | `needs_input`のときに、質問の文がある場所 |
+| `error` | 失敗の理由がある場所 |
+
+- 最初に読むのは、相手が受け付けてから約1分後です。その後は、受け付けてからの時間の1割だけ間を空けます。間隔は1分から60分です。30分で終わる仕事なら、終わってから3分ほどで気づきます
+- 24時間たっても終わらなければ、読むのをやめて`execution.unknown`にします。相手が404か410を返したときも同じです
+- 仕事が終わると、`execution.`で始まるイベントを1つ書きます。送れなかった要求も`execution.failed`になります。きっかけのissueなどを引き継ぐので、次のHookでも`resource.url`などを使えます
+- `event.after`には、`hookId`、`hookName`、`runState`、`runId`、`url`、`artifactUrls`、`error`などが入ります。`event.payload`は、最後に読んだ応答です
+- 相手が`POST /api/events`に`causedBy`を付けて知らせると、次の毎分の処理で状態を読みます。間隔を待たずに気づけます
+
+結果は`GET /api/executions`の`runState`、`runUrl`、`artifactUrls`、`runError`でも読めます。読めなかったときの理由は`checkError`にあります。
+
+終わった仕事の結果で、次のHookを動かせます。次は、上のYonabeのHookがPRを作ったら知らせる例です。`h_0123456789ab`は、仕事を頼んだHookの`id`に書き換えます。
+
+```json
+{
+  "definition": {
+    "name": "PRができたら知らせる",
+    "trigger": { "event": "execution.succeeded" },
+    "conditions": [
+      { "path": "event.after.hookId", "op": "eq", "value": "h_0123456789ab" },
+      { "path": "event.after.artifactUrls", "op": "empty", "not": true }
+    ],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "text": "PRができた: {{event.after.artifactUrls.0}}", "issue": "{{resource.url}}" }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+### 人の承認、確認、答えを待つ
+
+Hookが人の答えを待つのは、次の3つのときです。どれも、答えの無いまま7日たつと期限が切れます。
+
+| `kind` | いつ | 答え（`decision`） |
+| --- | --- | --- |
+| `approval` | 要求を送る前。`policy.approval`か、`targets`の`approval`が`true`のとき | `approve`なら次の毎分の処理で送ります。`reject`なら送りません |
+| `review` | 頼んだ仕事が成功した後。`policy.review`が`true`のとき | `approve`か`reject` |
+| `question` | 頼んだ仕事が`needs_input`で止まったとき。いつも作ります | `answer`か`dismiss`。`answer`には`text`が要ります |
+
+`review`と`question`の答えは`intervention.resolved`のイベントになるだけで、答えの後に何をするかは別のHookに書きます。`trigger`を`intervention.resolved`にし、条件で`event.after.kind`と`event.after.decision`を絞ります。
+
+**必ず承認が要る相手は、`targets`に`approval`を書きます。** その相手へ送る全部のHookが承認を待ち、外せるのは設定を変えてデプロイする人だけです。Hookの`policy.approval`は、そのHookだけに付ける印です。Hookを書けるトークンは、承認の要らない別のHookを同じ相手に作れます。
+
+```json
+"targets": { "deploy": { "origin": "https://deploy.example.com", "approval": true } }
+```
+
+#### 端末から答える
+
+答えられるのは、ログインした人だけです。サービストークンでは403になります。画面はまだ無いので、[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/)で自分としてログインし、端末から答えます。`login`はブラウザを開きます。
+
+```sh
+export OBSERVATION=https://observation.example.com
+cloudflared access login "$OBSERVATION"
+me() { curl -sS "$OBSERVATION/api/$1" -H "cf-access-token: $(cloudflared access token --app="$OBSERVATION")" \
+  -H 'content-type: application/json' "${@:2}"; echo; }
+
+me interventions
+me "interventions/h_0123456789ab:123:approval/respond" --data '{"decision":"approve"}'
+```
+
+1つめが、答えを待っているものの一覧です。`title`、`resource.url`、`request`（送ろうとしている要求）を見て決めます。2つめの`h_0123456789ab:123:approval`は、一覧の`id`に書き換えます。承認すると、一覧で見た要求をそのまま送ります。ほかの人が先に答えていれば、409と、その人の答えが返ります。
+
+ログインした端末やブラウザを、AIに使わせないでください。AIの答えと人の答えを区別できません。
+
+#### 人の番を知らせる
+
+次のHookを有効にしておくと、人の番が来たことと、仕事が失敗したことを知らせます。
+
+```json
+{
+  "definition": {
+    "name": "人の番を知らせる",
+    "trigger": { "event": ["intervention.requested", "intervention.expired", "execution.failed", "execution.unknown"] },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "text": "{{event.type}}: {{event.after.hookName}}（{{event.resourceId}}）", "detail": "{{event.after}}" }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+- 知らせる相手には`approval`を付けません。付けると、承認を頼む知らせにも承認が要り、届きません
+- 知らせるHookには`track`を書きません
+- 使えるのは、鍵をheaderで受け取る相手だけです。URLに鍵が入るWebhookの住所を`path`に書くと、鍵がデータベースと`GET /api/hooks`に残ります
+
+#### 質問に答えて続きを頼む
+
+Yonabeのrunが質問で止まると、`question`が1つできます。その答えをYonabeへ送れば、同じスレッドで続きを頼めます。まず`targets`に、`origin`が`yonabe`と同じ宛先をもう1つ足します。
+
+```json
+"targets": { "yonabe-answer": { "origin": "https://yonabe.example.com" } }
+```
+
+次の中身でHookを作ります。
+
+```json
+{
+  "definition": {
+    "name": "質問への答えで続きを頼む",
+    "trigger": { "event": "intervention.resolved" },
+    "conditions": [
+      { "path": "event.after.kind", "op": "eq", "value": "question" },
+      { "path": "event.after.decision", "op": "eq", "value": "answer" }
+    ],
+    "action": {
+      "type": "http",
+      "target": "yonabe-answer",
+      "method": "POST",
+      "path": "/api/runs/{{event.after.runId}}/messages",
+      "headers": {
+        "cf-access-client-id": "{{secret.clientId}}",
+        "cf-access-client-secret": "{{secret.clientSecret}}",
+        "authorization": "Bearer {{secret.token}}",
+        "accept-language": "ja"
+      },
+      "body": { "text": "{{event.after.text}}" },
+      "acceptStatus": [403, 404, 409, 422],
+      "track": {
+        "id": "run.id",
+        "path": "/api/runs/{{run.id}}",
+        "state": ["run.error.kind", "run.state"],
+        "states": {
+          "queued": ["queued"],
+          "running": ["starting", "running"],
+          "needs_input": ["needs-input", "needs-env"],
+          "succeeded": ["done"],
+          "failed": ["failed"],
+          "cancelled": ["cancelled"]
+        },
+        "url": "run.threadUrl",
+        "artifactUrls": ["run.prUrl"],
+        "question": "run.error.message",
+        "error": "run.error.message"
+      }
+    },
+    "policy": { "maxPerHour": 20 }
+  },
+  "enabled": true
+}
+```
+
+- `HOOK_SECRETS`の`yonabe-answer`には、Yonabeの側で文を受けることを許したAPIトークンを入れます。ラベルのHookのトークンには許しません。Hookを書けるトークンを持つ人は、この宛先へ好きな文を送れます
+- 続きのrunが終わると、このHookの結果として`execution.succeeded`などのイベントができます。また質問で止まれば、`question`がもう1つできます
+- Yonabeのほかにも`track`で追う相手があれば、条件で`event.after.hookId`を絞ります
+- スレッドを開いて直接答えたときは、`dismiss`で閉じます
+
 ### HookのAPI
 
 | 要求 | すること |
@@ -521,14 +855,17 @@ api "hooks/$HOOK" -X DELETE
 | `DELETE /api/hooks/<id>` | 消します。待っている実行は取り消し、済んだ記録は残します |
 | `POST /api/hooks/<id>/test` | 送らずに試します。`{"eventId": 12}`で1つのイベントを選べます |
 | `POST /api/hooks/<id>/run` | `{"eventId": 12}`のイベントで、条件を見ずに1回送ります |
-| `GET /api/executions` | 実行の一覧。新しい順です。`hook`、`status`、`limit`（既定は50、最大は200）で絞れます |
+| `GET /api/executions` | 実行の一覧。新しい順です。`hook`、`status`、`runState`、`limit`（既定は50、最大は200）で絞れます |
 | `GET /api/executions/<id>` | 1つの実行と、送った要求、応答の先頭 |
 | `POST /api/executions/<id>/retry` | `failed`、`cancelled`、`expired`の実行を、同じ要求でもう一度送ります |
+| `GET /api/interventions` | 人の答えを待っているもの。期限の近い順です。`status`（`pending`、`resolved`、`expired`、`cancelled`、`all`）と`limit`で絞れます。`pending`のほかは新しい順です |
+| `GET /api/interventions/<id>` | そのうちの1つ |
+| `POST /api/interventions/<id>/respond` | [答えます](#端末から答える)。本文は`{"decision": "approve", "text": "省けます"}` |
 
 - `version`には、読んだときの版の番号を書きます。ほかの人や台本が先に変えていると409が返るので、読み直してから変えてください。版が上がるのは、`definition`を変えたときだけです
-- `status`で絞るときは、直近の1,000件の中から探します
-- `run`と`retry`も、送るのは次の毎分の処理です。止まっているHookでは409が返ります
-- `apiClientIds`のトークンは読むだけです。変えられるのは、ログインした自分と`hookClientIds`のトークンです
+- `status`か`runState`で絞るときは、直近の1,000件の中から探します
+- `run`と`retry`も、送るのは次の毎分の処理です。止まっているHookでは409が返ります。承認が要るHookでは、どちらも人の承認を待ちます
+- `apiClientIds`のトークンは読むだけです。変えられるのは、ログインした自分と`hookClientIds`のトークンです。人の答えを待つものに答えられるのと、Hookの`policy.approval`を外せるのは、ログインした自分だけです
 
 ### 止まるときと、止まったことの知らせ
 
@@ -668,7 +1005,7 @@ bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote
 | `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
-| `yonabe.hook` | なし | `yonabe`ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[設計](docs/design/phase-3-executions.md)の7.4にあります |
+| `yonabe.hook` | なし | `yonabe`ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
@@ -755,7 +1092,8 @@ bunx void secret put HOOK_SECRETS
 | `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |
 | `resource_relations` | 観測した対象の間のつながり。共通の形の表です。いまは、どのPRがどのissueを指すかです |
 | `hooks`、`hook_versions` | Hookのいまの状態と、定義の全部の版 |
-| `executions` | Hookが送った要求、その結果、応答の先頭の2,000文字。1回の実行が1行です |
+| `executions` | Hookが送った要求、その結果、応答の先頭の2,000文字、頼んだ仕事の状態。1回の実行が1行です |
+| `interventions` | 人に頼んだ承認、確認、質問と、その答え、答えた人のメールアドレス |
 | `jobs` | 毎分の処理がどこまで進んだか。手で消すと、`watches`の変化を見落とすことがあります |
 
 - privateのリポジトリの題、本文、コメントも入ります。Hookに差し込んだ値は、`executions`にも残ります
@@ -844,6 +1182,7 @@ bun scripts/backfill-core.ts --remote --apply
   - 1つ上の手順でCron Triggerの無いコードを出し直すと、どちらの場合もCron Triggerは消えます
 - Cron Triggerが消えた後も、数分の間はCloudflareが予定どおりにWorkerを呼びます。Cloudflareの文書では、最大15分かかります。Cron Triggerの無い版は、何もせずにエラー無しで終わります。2026-12-17にVoid 1.14.0で3回試すと、3分半から8分続きました。Cron Triggerが残っていれば、消すまで続きます
 - 戻している間に届いたwebhookは、既存の表にだけ入ります。新しい版に戻したら、`scripts/backfill-core.ts`を流し直します
+- `policy.approval`を使えない版に戻すときは、承認の要るHookを先に止めます。その版は、新しく届いたイベントの要求を承認なしで送ります。`retry`では、人が断った要求も送ります
 - `void db restore`は使いません。戻した時点より後に届いた行が消えます
 
 ## 片付け
@@ -862,7 +1201,8 @@ Yonabeを使っていたなら、そちらのAPIトークンとサービスト�
 - 5MBを超える配送は断ります。900KBを超える配送では、状態は更新しますが、本文は残しません
 - 失敗した配送は、3日のうちに**Redeliver**を押さないと失われます
 - 画面は日本語で、時刻は日本時間です。どちらも設定では変えられません
-- 試していないこと: 新しいCloudflareアカウント、Workersの無料プラン、独自ドメインの代わりのworkers.dev、手順2と[片付け](#片付け)をCloudflareのダッシュボードで行うこと。2026-12-16から17に、WorkersとZero Trustを使っているアカウントで、[導入](#導入)を最初から最後まで通し、[更新](#更新)のとおりにデプロイし直し、[片付け](#片付け)のとおりに消しました。手順2と片付けのCloudflareの操作は、ダッシュボードの代わりに`cf`で行いました
+- 人の承認、確認、質問に答える画面はまだ無く、[端末から答えます](#端末から答える)。スマホからは答えられません
+- 試していないこと: `cloudflared`でログインした端末から、デプロイしたWorkerの承認に答えること、新しいCloudflareアカウント、Workersの無料プラン、独自ドメインの代わりのworkers.dev、手順2と[片付け](#片付け)をCloudflareのダッシュボードで行うこと。2026-12-16から17に、WorkersとZero Trustを使っているアカウントで、[導入](#導入)を最初から最後まで通し、[更新](#更新)のとおりにデプロイし直し、[片付け](#片付け)のとおりに消しました。手順2と片付けのCloudflareの操作は、ダッシュボードの代わりに`cf`で行いました
 
 ## 開発
 

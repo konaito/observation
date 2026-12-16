@@ -1,0 +1,32 @@
+# 頼んだ仕事の結果を読み、人の答えを待つ
+
+Hook が要求を送った後、相手の仕事が終わるまで状態を読み、結果を Event にする。途中で人の承認、確認、答えが要るときは介入を1つ作り、答えを待つ。決まりは `docs/design/phase-3-executions.md`。処理は `src/core/hooks/track.ts` と `src/core/interventions.ts`、API は `src/server/intervention-api.ts`、表は `executions` の `run_*` と `check_at`、`interventions`。
+
+## Sub-features
+
+- 受け付け: `action.track` のある Hook が送ると、応答の `track.id` から仕事の id を読み、`run_state` を `queued` にする。`acceptStatus` の応答で id が無ければ `failed`、2xx で id が無ければ `unknown`
+- 読み取り: 毎分の tick が、`check_at` の来た実行を `CHECKS_PER_TICK` 件まで取り、`track.path` を GET する。間隔は、受け付けられてからの時間の1割で、1分から60分。24時間でやめる
+- 結果の Event: 仕事が終わると `execution.<状態>` を1行書く。`after` に `hookId`、`runId`、`artifactUrls`、`error` が入り、元の Event の Resource を引き継ぐ。深さは実行の深さに1を足す
+- 介入: `approval`（送る前）、`review`（`policy.review` の仕事が成功した後）、`question`（`needs_input` で止まったとき）。id は `<実行の id>:<kind>`。`intervention.requested`、`resolved`、`expired` の Event を書く。7日で期限が切れる
+- 答え: `POST /api/interventions/:id/respond` は人だけ。先の1人が 200、後の人は 409 と先の答え。人の答えの Event は深さが0に戻る
+- 見直し: `delayMinutes` の待ちが終わったときに `resource.` の条件を見直し、合えば承認を頼む。承認待ちの間は、後の tick が拾わない
+- yonabe ラベル: `yonabe.hook` に Hook の id を書くと、受け口は Yonabe を呼ばない。詳しくは [yonabe.md](yonabe.md)
+
+## How to get to it (user POV)
+
+README.ja.md の「頼んだ仕事の結果を読む」「人の承認、確認、答えを待つ」「ラベルをHookに任せる」の手順で使う。状態は `GET /api/executions/:id` の `runState`、人の番は `GET /api/interventions` で読む。画面は無く、yonabe ラベルの結果だけが `/item` に出る。
+
+## Driving it
+
+- `scripts/executions-local.sh`。場面は `--only <場面>` で選ぶ。判定の一覧は `scripts/executions-check.ts`
+- 状態をすぐ読ませるには、`UPDATE executions SET check_at = <いま> WHERE check_at IS NOT NULL AND status = 'sent'` の後に tick を呼ぶ。tick の呼び方は [hooks.md](hooks.md)
+- 偽の Yonabe は、repo の名前の最後で進み方を選ぶ。`-step` は Hook が読むたびに running、done と進む。`-ask` は質問で止まる。`-done` は1回目の読み取りで終わる
+- サービストークンや別の人として呼ぶには、`scripts/fake-access.ts` を立てて `.env` の `CF_ACCESS_TEAM_DOMAIN` を向け、`Host: observation.localhost` と `cf-access-jwt-assertion` を付ける
+- README の JSON の例だけを見るには、`bun scripts/readme-check.ts <作業ツリー>`
+
+## Gotchas
+
+- `track` の無い Hook は、相手が受け付けた所で終わる。`execution.*` の Event も `question` もできない
+- 同じ宛先の同じ path と状態の結果は、Event が1つになる。2つの実行が同じ run を受け取ると、後の実行の結果は Event にならない
+- 使い終わった Hook を SQL で止めるときは、`check_at` も消す。止めた Hook の実行も読み続けるので、次の tick の枠を使う
+- `execution.*` を受ける Hook は、条件で `event.after.hookId` を絞る。絞らないと、`track` のある別の Hook の結果でも動く

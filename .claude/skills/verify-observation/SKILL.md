@@ -1,6 +1,6 @@
 ---
 name: verify-observation
-description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。仕事の結果の読み取り（track）、人の答え、yonabe.hook、README の JSON の例を変えたときは executions-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
 # verify-observation
@@ -15,6 +15,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける | yonabe ラベルの条件、やり直し、記録、画面 |
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
 | `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、承認とクールダウン、`/api/hooks` と `/api/interventions` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
+| `scripts/executions-local.sh` | 台本が作る設定。`HOOK_TARGETS`、`YONABE_URL`、`CF_ACCESS_TEAM_DOMAIN` は偽の相手に向ける | 実行の状態と結果の Event、Hook の連鎖、人とトークンの答え、yonabe ラベルを Hook に移す手順と戻す手順、README の JSON の例 |
 | `scripts/sources-local.sh` | 台本が作る設定。`.env` の `DEV_SOURCE_ORIGIN` で Poller の要求を偽の Google と freee に向ける | Gmail、Calendar、議事録、freee、Slack の初めて、変化、変化なし、429、認証の失効と入れ直し、取りこぼしを埋める道。場面と手順は [features/sources.md](features/sources.md)。作業ツリーの `.env` と `.void` に触らない |
 | `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
 | `scripts/core-compare.sh` | replay-compare.sh と同じ | replay-compare.sh が残した新しい版の D1 で、Core の表が既存の表と合い、写す台本を流し直しても changes が0になること |
@@ -26,7 +27,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1（`.void`）を使うので、同じ作業ツリーでは1本ずつ順に流す。走っている間は git の作業ツリーの dir（`git rev-parse --absolute-git-dir`）に `verify-observation.lock` を置き、同じ作業ツリーで2本目を流すと「別の台本が走っている」で止まる
 - 別の作業ツリーで流している台本とは同時に流せる。`.env` と `.void` は作業ツリーごとにあり、証拠の dir は乱数の6文字で分かれる
-- hooks-local.sh、replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
+- hooks-local.sh、executions-local.sh、replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
 - サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、毎回乱数で決めた所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて0〜2秒待ち、別のポートで8回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
 - 立て直しは、同じポートの取り合い（`Port <N> is already in use`）と、開発サーバーの inspector のポート（9229 から上で空いているもの）の取り合い（`EADDRINUSE`）で起きる。2026-12-17 に replay-compare.sh を同じ作業ツリーから4本同時に1回流した。探し始めを pid でずらしていた版では、取り合いに負けた2本がそろって次の番号へ進み、1つのサーバーで4回まで立て直した。乱数にした版では、どのサーバーも2回目までに立った
 - webhook の delivery と repo の名前に入れる RUN は `<頭の文字><UNIX 秒>-<pid>` なので、同じ秒に始めた2本でも重ならない
@@ -116,13 +117,49 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 ### 確かめないもの
 
-- Access のログインとサービストークンの権限。手元では `DEV_NO_AUTH=1` で人として通す。トークンごとの口は `test/access.test.ts` が見る
-- 介入に答えた人のメールが残ること。手元では `respondedBy` がいつも null になる
-- 承認の期限切れ、`policy.approval` の Hook、`delayMinutes` の後の承認、2人が同時に答えたとき、介入の Event の行。`test/` の試験が見る
+- Access の JWT の検査、サービストークンの権限、答えた人のメール、`policy.approval` の Hook、`delayMinutes` の後の承認、2人が同時に答えたとき。executions-local.sh が見る。この台本は `DEV_NO_AUTH=1` で人として通すので、`respondedBy` がいつも null になる
+- 承認の期限切れ。`test/core/` の試験が見る
 - 同じ tick に入った2件と、時間を過ぎた後のクールダウン。`test/core/hooks/cooldown.test.ts` が見る
 - Cloudflare の Cron が毎分動くこと。手元では tick を呼んだときだけ動く
 - 読む行の数と実行計画。`test/core/hooks/` の計画の試験が見る
 - 本物の宛先が `Idempotency-Key` を見て2回目を捨てること
+
+## executions-local.sh
+
+```sh
+.claude/skills/verify-observation/scripts/executions-local.sh [--only <場面>[,<場面>…]] [版]
+```
+
+- #25 の受け入れ条件4つを、Hook の定義に README.ja.md の例をそのまま使って判定する。条件に当たる行には【受け入れ条件N】、設計の文に当たる行には【設計の6.3】のように付く
+- 版の渡し方は hooks-local.sh と同じ。偽の相手と README は、この台本のある作業ツリーの物を使う
+- Launch: 空の D1、偽の Yonabe（`scripts/fake-yonabe.ts`）、偽の宛先（`scripts/fake-target.ts`）、偽の Cloudflare Access（`scripts/fake-access.ts`）、開発サーバーを立てる。ポートは 5520〜5579 の空きを使う。立てる前に `scripts/readme-check.ts` が、README の英日にある JSON の例を `parseSettings`、`parseDefinition`、`hookDeps` に通す
+- Drive: `scripts/executions-drive.ts`。判定は `scripts/executions-check.ts`。作りと自己試験は hooks-local.sh と同じで、共通の部分は `scripts/drive-lib.ts` と `scripts/check-lib.ts` にある
+- 人とサービストークンは、Host を `observation.localhost` にして呼ぶ。この Host では `DEV_NO_AUTH` が効かないので、middleware が偽の Access の公開鍵で JWT を確かめる。鍵と JWT は証拠に残さず、残っていないことも判定する
+- 状態を読む間隔は待たず、`executions.check_at` を SQL でいまにしてから tick を呼ぶ
+- 1回の tick で送る数と読む数は、`SENDS_PER_TICK` と `CHECKS_PER_TICK` を版のコードから読む
+
+| 場面 | 確かめること |
+| --- | --- |
+| `result` | 状態が queued、running、succeeded と進み、`execution.succeeded` が1つできる。PR の URL が API と Event にある |
+| `chain` | 終わった仕事の結果で、次の Hook が1回だけ動く |
+| `question` | 質問で止まり、人が答え、`/messages` へ1回送り、続きが succeeded まで進む |
+| `review` | 成功した後の確認。approve した分だけ次の Hook が動く |
+| `recheck` | `delayMinutes` の待ちの後に Resource の状態を見直す。承認待ちのまま1時間後の tick を流しても拾い直さない |
+| `race` | 2人が同時に答える。両方の勝ちが出るまで繰り返す。3人目の答えも断る |
+| `access` | JWT の無い要求、読むだけのトークン、Hook のトークン、一覧に無いトークン、人 |
+| `limits` | 1回の tick の枠を超える数のラベル |
+| `move` | README の手順で yonabe ラベルを Hook に移し、戻す。`.env` の `YONABE_HOOK` を変えて、開発サーバーを5回立てる |
+
+- `move` は、ラベルごとに Yonabe に届いた POST と run の数を数える。切り替えの直前に付けたラベルと、いまの経路が応答を待つ間に開発サーバーを SIGKILL で止めたラベルを含む。`fake-yonabe.ts` の応え方の `slow` と `cut` は、この2つの要求を重ねるためにある
+- `race` の2人は同じプロセスから同時に送る。手元の D1 は書き込みを順に流すので、Cloudflare の D1 で重なったときの動きまでは見ていない
+- `recheck` の1時間後は、承認待ちの行と介入の時刻を1時間戻して作る
+- 1回にかかる時間は、手元の Mac で40〜50秒だった（2026-12-17 に全部の場面を3回流した値。1回はほかの台本と同時に流した。bun install はキャッシュが効いた状態だった）
+
+### 確かめないもの
+
+- 本物の Cloudflare Access のログインと、`cloudflared` の `cf-access-token` の header
+- 本物の Yonabe が同じ鍵の2つ目に同じ run を返すこと。手順は設計の7.5にある
+- 実際に時間を空けた読み取り、24時間でやめること、承認の期限切れ、クールダウンの数え方。`test/core/hooks/` と `test/core/` の試験が見る
 
 ## replay-compare.sh
 
@@ -214,6 +251,8 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `hooks-local` の `check.txt`、`self-test.txt` | 判定ごとの PASS と FAIL。自己試験で、どの値を変えたら外れたか |
 | `hooks-local` の `facts.json`、`d1.sqlite` | 場面ごとに起きたこと。終わったときの D1 の写し |
 | `hooks-local` の `dest.jsonl`、`now.jsonl`、`api.jsonl`、`webhook.jsonl` | 偽の宛先が受けた要求、API と webhook の応答 |
+| `executions-local` の `check.txt`、`self-test.txt`、`facts.json`、`d1.sqlite`、`api.jsonl`、`webhook.jsonl` | hooks-local と同じ |
+| `executions-local` の `yonabe.jsonl`、`dest.jsonl`、`readme.txt` | 偽の Yonabe と偽の宛先が受けた要求、README の JSON の例の検査 |
 | `replay-compare` の `old/`、`new/` | 比べるファイル。`webhooks.txt`、`gets.txt`、`get/<番号>.txt`、`masked-html.txt`、`d1/<表>.jsonl`、`d1/schema.txt`、`d1/masked.txt`、`d1/checks.txt`、`yonabe-calls.jsonl` |
 | `replay-compare` の `diff.txt`、`expect.txt`、`versions.txt`、`seq.txt`、`payloads/` | 違う場所、元の版の期待との突き合わせ、比べた版、送った列（100KB を超える本文は大きさと sha256 だけ） |
 | `replay-compare` の `d1-old.sqlite`、`d1-new.sqlite` | 2つの版の D1 の写し |
@@ -222,7 +261,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - 台本は自分で立てた開発サーバーと偽の Yonabe（pid）と、その子のうち作業ツリーから動いているものと、自分の agent-browser のセッション（`verify-observation-<RUN>`）だけを閉じる。プロセス名では止めない
 - 自分が作った `.env` と `verify-observation.lock` だけを消す。元からあった `.env` は残す
-- hooks-local.sh と replay-compare.sh は、自分で立てた開発サーバーと偽の相手（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
+- hooks-local.sh、executions-local.sh、replay-compare.sh は、自分で立てた開発サーバーと偽の相手（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
 - 証拠のディレクトリは消さない
 
 ## 機能の地図
