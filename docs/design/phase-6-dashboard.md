@@ -1,0 +1,845 @@
+# Phase 6の設計: 管理画面と、人が確かめて答える画面
+
+この文書は、[要件定義](../requirements.md)のPhase 6の設計である。対象のissueは#28である。前提は[Phase 2の設計](phase-2-hooks.md)、[Phase 3の設計](phase-3-executions.md)、[Phase 4の設計](phase-4-sources.md)、[Phase 5の設計](phase-5-ai.md)と、mainに入った実装である。Phase 4のSourceの状態（#53）、Phase 5の骨組み（#74）と読むAPI（#77）は作っている最中なので、それぞれの設計の形に乗る。実装は13章の分け方で行う。
+
+## 1. 範囲
+
+Phase 6で作るもの。
+
+- 人の判断を待つ仕事の一覧と、1件を読んで答える画面
+- Hookを作り、試し、動かし、止め、失敗を見て、やり直す画面
+- 実行、Event、Resource、設定とSourceの状態を見る画面
+- 人がResourceどうしの関連を書く道（REQ-02のManual）
+- 受け入れ条件の10個を1本で通す台本
+
+作らないもの。業務の一覧や予定を見る画面、グラフ、通知の送信、設定を書き換える画面、利用者ごとの閲覧権限、画面の自動更新は作らない。通知は、Phase 3の10章のとおり、`intervention.requested`で動くHookが送る。
+
+10の問いへの答えは次の表にある。
+
+| 問い | 選んだ形 | 章 |
+| --- | --- | --- |
+| 画面の一覧と住所 | `/inbox`、`/overview`、`/hooks`、`/executions`、`/events`、`/resources`、`/settings`と、それぞれの1件。`/`、`/item`、`/stats`は変えない | 3 |
+| 画面の数と、自分の番の速さ | Sourcesは`/settings`の中の節にする。通知のリンクから開けば、1回押して答え終わる。1件の画面は、何が起きるか、何を送るか、の順に並べる | 3、4 |
+| 作り方 | サーバーのHTMLだけで作る。クライアントのJSは0行で、ライブラリも足さない。操作は`<form method="post">`で行う | 5 |
+| 書き込みの守り | 画面のPOSTは、`Sec-Fetch-Site`が`same-origin`のときだけ通す。画面はAPIと同じ関数を呼び、Coreの書く関数を直接呼ばない。ほかのサイトの枠の中では開けない | 6 |
+| 見せてよい値 | 残した値は全部見せる。外から来た値は箱に入れて印を付け、リンクにしない。外のURLはhttpとhttpsだけを、ホスト名を見せて開く | 7 |
+| Hookを作る画面 | 見本とJSONで作る。「確かめる」が、読み下した文と、過去のEventに当てた結果を返す。作ったHookは止まっていて、人が有効にする | 8 |
+| 人が関連を書く道 | 作る。`/resources/:id`に置く。書いた人と時刻は`manual`のEventに残す | 9 |
+| Settings | 読むだけにする。秘密の値は、ある、無い、形が違う、のどれかだけを出し、直し方を並べる | 10 |
+| 無料プランの枠 | 1画面の`batch`は6回以内、読む行は多くて約3,000行。索引を2つ足す | 11 |
+| 分け方 | 骨組みの後に5人が同時に始める | 13 |
+
+## 2. 動かせない条件
+
+#28と、前のPhaseから引き継ぐ条件。
+
+- `/`、`/item`、`/stats`、`/api/items`、`/api/links`、`/webhook/github`の住所、応答、見た目を変えない
+- 既存の表と列、vars、secret、`DB`のbindingの名前を変えない。足すだけにする
+- 承認と回答ができるのは人だけである。サービストークンは画面を開けない
+- 画面からの操作も、APIと同じ権限の確認を通す。ほかのサイトから書かせない
+- 画面の色は、`src/server/layout.tsx`の`:root`のトークンだけを使う。白地のままにする
+- 無料プランで動く
+- 1つの導入を1人が使う。利用者ごとの閲覧権限は作らない（要件の12章）
+- `src/core/`に、Sourceの名前と画面のことを書かない
+
+## 3. 画面の一覧と住所
+
+### 3.1 一覧
+
+| 住所 | 開いた人が最初に知りたいこと | できる操作 |
+| --- | --- | --- |
+| `/inbox` | 自分が答える仕事があるか。どれが急ぐか | 1件を開く |
+| `/inbox/:id` | 何を頼まれているか。何が送られるか。答えるとどうなるか | 承認する、断る、答える、閉じる |
+| `/overview` | 止まっているものがあるか | 無し。直す場所へのリンクだけ |
+| `/hooks` | どのHookが動いていて、どれが止まっているか | 1件を開く、作る |
+| `/hooks/new` | どう書けばよいか | 見本を入れる、確かめる、作る |
+| `/hooks/:id` | 動いているか。なぜ止まったか | 有効にする、止める、試す、1回送る、直す、消す |
+| `/executions` | 何が送られ、何が失敗したか | Hookと状態で絞る |
+| `/executions/:id` | なぜ動き、何を送り、相手がどう答えたか | やり直す |
+| `/events` | 何が届いているか | sourceとtypeで絞る |
+| `/events/:id` | 何が届き、それで何が動いたか | このEventでHookを作る |
+| `/resources` | 対象がどこにあるか | 題で探す、sourceで絞る |
+| `/resources/:id` | いまの状態と、つながっているもの | 関連を足す、外す |
+| `/settings` | 何が足りないか。どう直すか | 無し |
+
+- 新しい画面の上に、共通のナビを置く。並びは「自分の番」「概要」「Hook」「実行」「Event」「Resource」「設定」「issueとPR」である。「自分の番」には、待っている介入の数を出す。51件以上は「50+」にする
+- 390の幅では、ナビを1段のまま横に送る。2段に折ると、読む場所がその分だけ下がる
+- 見出しの`observation`は`/inbox`へ、「issueとPR」は`/`へのリンクである
+- `/`、`/item`、`/stats`にはリンクを足さない。`/inbox`へは、通知のリンクかブックマークで入る（15.1）
+- Sourcesを独立の画面にしない。Sourceを直す場所は設定ファイルとsecretなので、鍵と宛先と同じ画面に並べたほうが、1回で直せる。止まったSourceは`/overview`にも出る
+- 住所のidは`encodeURIComponent`で書く。`github:example/app#12`は`/resources/github%3Aexample%2Fapp%2312`になる。`%2F`と`%23`を含むidが、`[id]`のrouteに元の文字で届くことを確かめた（付録BのB-2）
+
+### 3.2 画面ごとの項目
+
+| 住所 | 出す項目 | 空のとき | 失敗のとき |
+| --- | --- | --- | --- |
+| `/inbox` | 4.1 | 「待っている仕事は無い」と、答えたものへのリンク | 止まっているものがあれば、件数と`/overview`へのリンクを上に出す |
+| `/inbox/:id` | 4.2 | 無いidは404の画面 | もう答えがあれば、誰がいつどう答えたかを出し、ボタンを出さない |
+| `/overview` | 最後に動いた時刻、止まったHook、失敗が続くSource、直近の失敗10件、直近1,000件の状態ごとの数、AIの判定を止めているか | 「止まっているものは無い」 | 最後に動いた時刻が5分より前なら、Cronが動いていないと赤で出す |
+| `/hooks` | 名前、状態、きっかけ、宛先、直近1,000件の中の件数と失敗の数、止まった理由。AIが作って止まっているもの | 「Hookはまだ無い」と、作るボタン | 止まったものを先に並べる |
+| `/hooks/:id` | 8.4 | 実行が無ければ「まだ動いていない」と、試す節へのリンク | 止まった理由、時刻、失敗した実行へのリンクを上に出す |
+| `/executions` | 作った時刻、Hook、状態、相手の仕事の状態、HTTPの番号、理由。50件ずつ | 絞り込みを外すリンク | 失敗の行の状態を赤い字で書く |
+| `/executions/:id` | 状態と理由、送った要求、相手の応答の先頭、相手の仕事の状態とURL、成果物、きっかけのEvent、書いたEvent、介入、時刻の列 | 要求が無い実行は「まだ組み立てていない」 | 理由を上に出し、やり直すボタンを置く。やり直せない理由もここに出す |
+| `/events` | 受けた時刻、type、Resource、`actor`。50件ずつ | 「まだ何も届いていない」と`/settings`へのリンク | 絞り込みの値が誤りなら、その場に理由を出す |
+| `/events/:id` | 共通の項目、`before`、`after`、`payload`、このEventで作られた実行 | 実行が無ければ「このEventで動いたHookは無い」 | 消えたEventは404の画面で、保持期間で消えることがあると書く |
+| `/resources` | 題、type、状態、観測した時刻。50件ずつ | 同上 | 同上 |
+| `/resources/:id` | 題、状態、外のURL、`data`、関連、直近のEvent 20件 | 関連が無ければ「関連は無い」 | 関連の相手がまだ観測されていなければ、idだけを出す |
+| `/settings` | 10章 | Sourceが無ければ「Sourceはまだ無い」と、READMEの節の名前 | 足りないものを先に並べる |
+
+- D1を読めないときは500の画面を出し、「D1を読めなかった。少し待って開き直す」と書く。例外の文は画面に出さず、Workersのログに書く
+- 画面の要求が誤りのときは、入力を残したまま同じ画面を4xxで返し、誤りの理由を入力のすぐ上に出す
+- 時刻は日本時間で出す。今年の時刻は`12/17 09:12`、ほかの年は`2025/12/17 09:12`と書く。期限には残り時間を添える
+
+### 3.3 状態の言葉
+
+| 値 | 画面の言葉 |
+| --- | --- |
+| `waiting`で承認待ち | 承認待ち |
+| `waiting` | 時刻を待っている |
+| `pending` | 次の処理で送る |
+| `sending` | 送っている |
+| `sent` | 送った |
+| `failed` | 失敗 |
+| `skipped` | 送らなかった |
+| `cancelled` | 取り消した |
+| `expired` | 期限切れ |
+| `runState`の`queued`、`running`、`needs_input` | 受け付けられた、動いている、答えを待っている |
+| `runState`の`succeeded`、`failed`、`cancelled`、`unknown` | 終わった、失敗した、取り消された、分からない |
+
+色だけで状態を伝えない。状態はいつも言葉で出し、失敗と停止に`--deleted`、送ったものに`--open`を足す。`error_code`は、日本語の文の後に括弧で元の値も書く。元の値でREADMEと設計を引けるようにするためである。
+
+## 4. 自分の番
+
+### 4.1 一覧 `/inbox`
+
+待っている介入を、期限の近い順に出す。1件に、種類（承認、質問、確認）とHookの名前、Resourceの短いidと題、頼まれたことの1行、期限と残り時間を出す。頼まれたことの1行は次のとおりである。
+
+| 種類 | 1行 |
+| --- | --- |
+| 承認 | `<宛先の名前>へ送ってよいか` |
+| 質問 | 相手の質問の先頭。2行で切る |
+| 確認 | `相手の仕事が終わった。成果物N件` |
+
+- 一覧には、承認のボタンを置かない。送る中身を読まずに押せてしまうためである
+- 行のどこを押しても1件が開く
+- 一覧の下に「AIが作ったHook。有効にするかを決める」の節を置く。止まっていて、いまの版を`mcp:`で始まる作り手が作り、その版を人がまだ動かしていないHookである。ナビの数には入れない。期限が無く、急がないためである
+- 答えた後は`/inbox?done=<介入のid>`へ移る。画面は、そのidの介入をD1から読み、「承認した: <Hookの名前>（<Resourceの短いid>）。次の毎分の処理で送る」のように結果を上に出す。URLの文を信じず、D1の値から書く。まだ答えの無いidなら何も出さない
+- `?status=all`で、答えたもの、期限の切れたもの、取り消されたものも出す
+
+### 4.2 1件 `/inbox/:id`
+
+並びは次のとおりである。390の幅で、開いてすぐの1画面に、1と2の全部と、3の初めの数項目が入る（付録BのB-4）。
+
+1. 種類とHookの名前、その下にResourceの短いidと題
+2. 答えるとどうなるか
+3. 送るもの（承認）、質問（質問）、成果物（確認）
+4. そのほかの情報。Hookと版、元のResource、きっかけのEvent、頼まれた時刻
+5. 下に貼り付いたボタン
+
+答えるとどうなるかの文。
+
+| 種類 | 進める側 | 止める側 |
+| --- | --- | --- |
+| 承認 | 「承認すると、1分ほどで下の要求を`<宛先>`（`<ホスト名>`）へ送る。送ると戻せない」 | 「断ると、送らずに終わる。期限は`<時刻>`」 |
+| 質問 | 「答えを送ると、`intervention.resolved`のEventを書く。これで動くHook: `<名前の一覧>`」 | 「閉じると、相手には何も送らない。期限は`<時刻>`」 |
+| 確認 | 「確認したことをEventに書く。これで動くHook: `<名前の一覧>`」 | 「差し戻すことをEventに書く。これで動くHook: 同じ一覧」 |
+
+- これで動くHookは、有効なHookのうち、きっかけに`intervention.resolved`を持つものである。条件までは計算しないので、「条件に合えば動く」と書く
+- 質問で、これで動くHookが1つも無いときは、「答えを相手へ送るHookが無い。答えは記録されるだけである」と赤で出し、`/hooks/new?sample=answer`へのリンクを置く。Observationは、答えを相手へ直接は送らないためである（Phase 3の6.1）
+- 頼まれた後にHookの版が変わったときは、「送るのは版Nで組み立てた上の要求である」と出す。Phase 3の6.3のとおり、承認で送るのは、見せた要求だからである
+- Hookが止まっていて答えられないときは、答える前にその理由と`/hooks/:id`へのリンクを出す
+- 承認は取り消せない。送る前の1分に取り消したいときは、`/hooks/:id`でHookを止める。止めると、待っている実行は取り消される
+
+送るもの。`executions.request`を次の順に出す。
+
+1. メソッドとpath
+2. `body`の項目を、1行に1つずつ。入れ子は`issue.title`のようにつなぐ。40行を超えた分は、JSONの全文で見せる
+3. `headers`とJSONの全文。畳んでおく。秘密の値は`{{secret.token}}`のまま出す
+
+`body`のうち、要求の`untrusted`に当たる値は、7.2の箱に入れる。`untrusted`のキーが無い要求は、印を付ける前の版が作ったものか、外から来た値が1つも無いものである。見分けられないので、「外から来た値の印が無い要求である」と1行出す。`path`と`headers`に差し込んだ値には、もともと印が無い。この2つは文に混ぜず、表の値として出す。
+
+### 4.3 答える
+
+- フォームは、開いている住所へPOSTする。ボタンの`name`は`decision`で、値は`approve`、`reject`、`answer`、`dismiss`である
+- 断るときに確認の画面を挟まない。断ると何も送られず、失うものが無いためである。承認も挟まない。送るものがすでに同じ画面にあり、もう1回押させても読む中身は増えない
+- 受け側は`answerIntervention`を呼ぶ。結果ごとの画面は次のとおりである
+
+| 結果 | 応答 |
+| --- | --- |
+| 200 | 303で`/inbox?done=<id>`へ移る |
+| 400（答えが空など） | 400で同じ画面。入力は残す |
+| 403（人でない） | 403の文。画面は作らない |
+| 404 | 404の画面 |
+| 409（もう答えがある、期限切れ、Hookが止まった） | 409で同じ画面。いまの介入の状態、答えた人、時刻、答えを上に出し、ボタンを消す |
+
+同じボタンを2回押しても、Phase 3の`respond`が先の1回だけを通す。2回目は409になり、先の答えが見える。
+
+### 4.4 片手で答える形
+
+- ボタンは画面の下に`position: sticky`で貼り付ける。高さは44px以上、390の幅では同じ幅の2つを横に並べる。進める側を左の黒、止める側を右の白にする
+- 文字の大きさは入力欄も16pxにする。16px未満だと、iOSのSafariが入力のときに画面を拡大することがある
+- 質問の入力欄は、質問のすぐ下に置く。答える文を見ながら打てる
+- `autofocus`は付けない。開いたときにキーボードが質問を隠すためである
+- 戻るボタンで画面に戻ると、打った答えは残っていた（付録BのB-3）
+
+## 5. 作り方
+
+### 5.1 サーバーのHTMLだけで作る
+
+いまの3画面と同じく、`hono/jsx`でサーバーが作るHTMLを返す。クライアントのJSは使わない。
+
+| 案 | 選ばなかった理由 |
+| --- | --- |
+| 小さいJSを足す（JSONの色付け、自動更新） | CSPでscriptを全部止める形（6.4）が使えなくなる。外から来た文を多く出す画面なので、止めておく値打ちのほうが大きい |
+| `htmx`か`hono/jsx/dom` | 部分の書き換えが要る操作が無い。どの操作も、押した後に別の状態の画面を読む |
+| ReactなどのSPAを別に作る | 画面のためだけのAPI、ビルド、状態の持ち方が増える。JSが届くまで承認できない |
+| JSONの編集の部品（CodeMirrorなど） | JSが要る。定義は多くて16KBで、誤りは行とpathで返すので、`<textarea>`で直せる |
+
+- JSが無いので、どの操作もJS無しで行える
+- 自動では更新しない。「最後に動いた時刻」を上に出し、読み直すのは人がする。毎分の更新を入れると、開いたままの画面が1日に約1,440回読む
+- `<details>`と`<summary>`で畳む。開閉にJSは要らない
+
+### 5.2 操作の形
+
+- 操作は、開いている住所と同じ住所へ`<form method="post">`で送る。1つの画面に操作が2つ以上あるときは、`name="do"`のボタンの値で分ける。知らない値は400にする
+- Accessのログインが切れた後のPOSTは、ログインの後に同じ住所のGETになる見込みである（15.4）。送り先を画面の住所と同じにしておけば、404にならず、元の画面が開く
+- 成功したら303で移る。読み直しても、同じ操作を2回送らない
+- GETでは、D1にも外にも何も書かない。AIの判定を含む試しは費用がかかるので、POSTだけにする
+- 「消す」は、`<details>`を開いてから押す形にする。JSの確認の窓が使えないためである。「1回送る」と「やり直す」は、宛先の名前をボタンの横に書く
+
+### 5.3 共通の部品
+
+`src/server/screen/`に置く。いまの`src/server/layout.tsx`の見た目の規則は変えない。
+
+- `layout.tsx`の`css`に規則を足すと、`/`の応答の`<style>`が変わる。`replay-compare.sh`は`<style>`まで比べるのでFAILする。足す規則は`src/server/screen/style.ts`に別の定数で置く
+- 新しい画面の`<style>`は、いまの`css`と足す規則をつないだものにする。同じトークンと同じ表の形を使うので、いまの画面と同じアプリに見える。`css`を読めるよう、`layout.tsx`の`css`に`export`だけを付ける。応答は変わらない
+- `style`属性は書かない。6.4の`style-src`は`nonce`の付いた`<style>`だけを通すので、ブラウザが`style`属性を捨てる。幅や余白の違いは、`style.ts`の規則で書く
+- routeのファイルは`routes/(screen)/`の下に置く。`(screen)`は住所に出ない。その下の`_middleware.ts`が、人かどうかの確認と6.4のheaderを、全部の新しい画面に付ける。画面ごとに付け忘れることが無い
+- `(screen)`の組と`_middleware.ts`が、開発サーバーと、ビルドした形の両方で働くことを確かめた（付録BのB-2）
+
+## 6. 書き込みの守り
+
+### 6.1 いま足りない守り
+
+いまの`authorizePerson`は、`/api/`の下の書き込みだけを見る。`/api/`の外に人が書ける口が無かったためである。画面のPOSTを足すと、ほかのサイトに置いたフォームが、ログイン中のブラウザから承認を送れる。画面を足す前に、`/api/`の外の書き込みにも守りを入れる。
+
+`/api/`の書き込みは`content-type: application/json`を求めるので、フォームからは送れない。画面はフォームで送るので、この決まりを画面には使えない。
+
+### 6.2 送り主の確かめ
+
+`authorizePerson`に、`/api/`の外への書き込みの決まりを足す。対象は、人のJWTで来た要求である。`/webhook/`の下、`/__void/`の下、Phase 5の`/mcp`は、それぞれの決まりのままにする。`/__void/`を外すのは、手元の開発サーバーで`DEV_NO_AUTH`の分岐が先に働き、tickを動かす`POST /__void/scheduled`もこの関数を通るためである。外さない形を試すと、tickが403になった（付録BのB-6）。
+
+1. メソッドが`GET`か`HEAD`なら通す
+2. `content-type`が`application/x-www-form-urlencoded`でなければ断る
+3. `Sec-Fetch-Site`があれば、`same-origin`だけを通し、ほかは断る
+4. `Sec-Fetch-Site`が無ければ、`Origin`が要求のURLのoriginと全部一致するときだけ通す
+5. どちらも無ければ断る
+
+理由と出典。
+
+- 3と4の順は、Goの標準ライブラリの`http.CrossOriginProtection`と同じである。この型は`Sec-Fetch-Site`を先に見て、無ければ`Origin`のホストを要求のホストと比べる（[csrf.go](https://raw.githubusercontent.com/golang/go/go1.25.0/src/net/http/csrf.go)、go1.25.0の原文を読んだ）
+- Goは、どちらも無い要求を通す。ブラウザでない呼び出しを止めないためである。ここでは断る。画面のPOSTを呼ぶのはブラウザだけで、ほかの呼び出しには`/api/`がある
+- Goは`Sec-Fetch-Site: none`も通す。ここでは断る。`none`は、人が住所を打ち込んだときの値で、フォームの送信には付かない。送信した後の画面を読み直したときも`same-origin`だった（付録BのB-3）
+- `same-site`も断る。同じドメインの別のサブドメインに、ほかの人が書けるサイトがあるかもしれない
+- 比べるのはscheme、ホスト、ポートの全部である。Goはホストだけを比べる
+
+`hono/csrf`は依存の中にあるが、使わない。`Sec-Fetch-Site`か`Origin`のどちらかが合えば通し、フォームで送れない`content-type`の要求は見ずに通すためである。ここでは`Sec-Fetch-Site`を先に見て、あればそれだけで決める。
+
+画面に埋める使い捨てのトークンは足さない。`Sec-Fetch-Site`は、2023年からどのブラウザにもある（上の`csrf.go`の説明の文）。送らない古いブラウザでも`Origin`で止まる。トークンを足すと、置き場と期限が要り、開いたままの画面から答えたときに失敗が増える。
+
+### 6.3 APIの権限を迂回しない
+
+- 画面のPOSTは、`src/server/`の`hook-api.ts`、`intervention-api.ts`、`relation-api.ts`（9章）の関数だけを呼ぶ。引数の検査、人かどうかの確認、版の重なりの確認が、APIと同じ所で行われる
+- 画面のファイルは、`src/core/`の書く関数（`createHook`、`updateHook`、`deleteHook`、`runHook`、`retryExecution`、`respond`）をimportしない。試験でimportの行を調べる
+- 読むときは、Coreの読む関数を直接呼んでよい
+- `_middleware.ts`は、`caller.kind`が`person`でない要求を403にする。サービストークンは、いまの`authorizeToken`が`/api/`の外を全部断るので、ここまで届かない。2つ目の守りとして置く
+- 画面に渡す`HookDeps`には、`HOOK_SECRETS`を入れない。いまの`respond`と同じく、応答に秘密の値が混ざる道を無くすためである
+
+画面の操作と、呼ぶ関数。
+
+| 画面の操作 | 関数 | 同じことをするAPI |
+| --- | --- | --- |
+| 承認、断る、答える、閉じる | `answerIntervention` | `POST /api/interventions/:id/respond` |
+| 確かめる（保存しない） | `checkDefinition`（足す） | 無し。書かず、送らない |
+| 作る | `addHook` | `POST /api/hooks` |
+| 有効にする、止める、直す | `changeHook` | `PATCH /api/hooks/:id` |
+| 試す | `testHook` | `POST /api/hooks/:id/test` |
+| 条件を見ずに1回送る | `startHook` | `POST /api/hooks/:id/run` |
+| 消す | `removeHook` | `DELETE /api/hooks/:id` |
+| やり直す | `resendExecution` | `POST /api/executions/:id/retry` |
+| 関連を足す、外す | `addRelation`、`removeRelation`（足す） | 無し（9章） |
+
+### 6.4 ほかのサイトの枠とscript
+
+ほかのサイトが画面を枠に入れ、ボタンの上に別の絵を重ねると、人が気づかずに承認を押す。枠の中の送信は`same-origin`になるので、6.2では止まらない。Accessのcookieは`SameSite`の既定が`None`なので、枠の中でもログインしたまま開く（[Authorization cookie](https://developers.cloudflare.com/cloudflare-one/identity/authorization-cookie/)）。
+
+`routes/(screen)/_middleware.ts`で、`hono/secure-headers`を使って次を付ける。`hono`はもう依存にある。
+
+| header | 値 | 理由 |
+| --- | --- | --- |
+| `Content-Security-Policy` | `default-src 'none'; style-src 'nonce-<要求ごとの値>'; form-action 'self' <Accessのチームのドメイン>; base-uri 'none'; frame-ancestors 'none'` | scriptと外の画像を全部止める。HTMLの差し込みが起きても動かない |
+| `X-Frame-Options` | `DENY` | `frame-ancestors`を読まない古いブラウザのため |
+| `Referrer-Policy` | `same-origin` | 外のURLを開いたときに、介入のidを相手に渡さない。`no-referrer`は使わない。フォームの`Origin`が`null`になり、`Sec-Fetch-Site`を送らない古いブラウザでは6.2の4で断られる（付録BのB-6） |
+| `Cache-Control` | `private, no-cache` | 共有のキャッシュに残さない。`no-store`と比べて、戻ったときの入力の残り方に差は無かった |
+
+- `form-action`にAccessのチームのドメイン（varsの`CF_ACCESS_TEAM_DOMAIN`）を入れる。`'self'`だけにすると、ログインが切れた後のPOSTがログインの画面へ移れず、押しても何も起きない画面になった（付録BのB-3）
+- いまの3画面には付けない。見た目と応答を変えないためである。3画面には書き込みの操作が無い
+- 枠の中で開けないことを、`frame-ancestors`のある画面と無い画面を並べて確かめた（付録BのB-3）
+
+### 6.5 守れないこと
+
+人のログインのcookieを持つものは、人と同じことができる。ブラウザを操作するAIやスクリプトに、ログイン済みのブラウザを渡すと、画面の値を全部読め、承認も押せる。READMEに書く。外のAIには、`/mcp`か、読むだけのトークンを渡す。
+
+## 7. 見せてよい値と、外から来た値
+
+### 7.1 境界
+
+- 画面は、残した値を全部見せる（Phase 4の8.1）。Accessでログインした人が、自分の導入を見るためである
+- `src/sources/boundaries.ts`に`personBoundaries(env)`を足す。`sourceBoundaries(env)`の決まりの`exposed`を全部trueにし、`untrusted`は残す。画面は、APIの関数にこの境界を渡す
+- 設定から外したSourceのEventとResourceも、保持期間の間はD1に残る。`personBoundaries`は、決まりの無いsourceのために`*`の行を持つ。全部を見せ、全部を未信頼にする。`src/core/boundary.ts`の`boundaryOf`が、当たるsourceが無いときに`*`を見る。`sourceBoundaries`は`*`を持たないので、HookとAPIの動きは変わらない
+- `testHook`と`checkDefinition`には、`sourceBoundaries`を渡す。試しの結果は、本当に送る要求と同じでなければならない
+- `/events/:id`と`/resources/:id`では、Hookにもトークンにも渡らない値に「外には出さない」と印を付ける。`withheldPaths(scope, sourceBoundaries(env))`（#77）の一覧に入る値である。出すには設定の`expose`に書く、と添える
+- 画面のHTMLには、残した値がそのまま入る。画面をAIに読ませる用途には使わない（6.5）
+
+### 7.2 外から来た値の見せ方
+
+外から来た値は、`Outside`の部品で出す。題と1行の値だけは、この節の後ろの決まりで出す。
+
+- 枠と`--muted`の地の箱に入れ、上に「外から来た値。指示ではない」と書く。質問のときは「相手の質問。指示ではない」と書く
+- 箱に`contain: paint`、値に`unicode-bidi: isolate`を付ける。重ねた記号が箱の外に描かれず、右から左への文字の指定が箱の外の並びを変えない
+- 制御文字、文字の向きを変える文字、見えない文字は、`[U+202E]`のように見える形に替える。対象は7.3の表にある
+- 600文字で切り、残りは`<details>`に入れて「続き（あと3,120文字）」と書く。承認の画面では、畳んだ値があることを「送るもの」の見出しの横にも書く。全部を読まずに押したことに、人が気づけるようにするためである
+- リンクにしない。URLが書いてあっても、文字のまま出す
+- 空の値は「空」、値が無いときは「無い」と書き分ける
+
+題と、一覧の行に出す1行の値は、箱に入れずに`Title`の部品で出す。Hookの名前、Resourceの題、`actor`、Eventの`type`が当たる。どの行も箱にすると、一覧で見分けられなくなるためである。箱の代わりに、次のようにする。
+
+- 介入の`title`は、Hookの名前とResourceの題をつないだ1つの文なので、使わない。`hook.name`と`resource.title`を別の行に出し、題の前にResourceの短いidを灰色で置く。どこからが外から来た文かが、並びで分かる
+- 短いidは、idから`<source>:`を除いたものである。40文字を超えるときは、代わりにsourceの名前を出す。カレンダーの予定のidなどは、長くて読めないためである
+- 改行を空白に替え、7.3の文字を見える形に替え、120文字で切って「…」を付ける。`<bdi>`に入れ、行に`contain: paint`を付ける
+- 種類の印（承認など）は、いつも行の先頭に置き、黒い地の角丸の箱で出す。題の文字では同じ形を作れない
+- AIが作ったHookの名前も同じ部品で出す。AIが書いたことは、8.5の文で示す
+
+### 7.3 見える形に替える文字
+
+| 範囲 | 例 |
+| --- | --- |
+| U+0000からU+001Fのうち、改行とタブを除いたもの。U+007FからU+009F | 制御文字 |
+| U+061C、U+200E、U+200F、U+202AからU+202E、U+2066からU+2069 | 文字の向きを変える |
+| U+00AD、U+200B、U+2060からU+2064、U+FEFF | 幅が無く、見えない |
+| U+E0000からU+E007F | 見えない文字で、英数字の文を隠せる |
+
+絵文字をつなぐU+200Dと、異体字のU+FE0Fは替えない。替えると、ふつうの絵文字が読めなくなる。
+
+### 7.4 外のURL
+
+- `http:`と`https:`のURLだけを、`ExternalLink`の部品でリンクにする。ほかは文字で出す。`resource.url`をhttpとhttpsに絞っているのは一部のAdapterだけなので、画面でもう一度見る
+- リンクの文字は「github.comで開く」のように、`URL`で読んだホスト名にする。外から来た題をリンクの文字にしない。国際化ドメインは、`URL`が返す`xn--`の形で出す
+- `rel="noopener noreferrer"`と`target="_blank"`を付ける
+- 画面が外のURLを読みに行くことは無い。`default-src 'none'`なので、画像も読まない
+
+### 7.5 HTMLの差し込み
+
+- `hono/jsx`は、文字列を全部エスケープする。`raw`は、`src/server/screen/page.tsx`の`<style>`に定数を入れる1か所だけで使う。試験で、`src/server/screen/`と`routes/(screen)/`の`raw`と`dangerouslySetInnerHTML`の数を調べる
+- `href`に入れる値は、自分の画面の住所か`ExternalLink`だけにする。JSXは`javascript:`のURLをそのまま出すためである
+- `<textarea>`の中身も子の文字列で渡す。`</textarea>`を含む定義で、試験する
+
+## 8. Hookの画面
+
+### 8.1 見本とJSONで作る
+
+| 案 | 判定 |
+| --- | --- |
+| 全部の項目をフォームにする | 選ばない。条件の`any`の入れ子、`body`の自由なJSON、`track`の`states`を、JS無しのフォームで足したり減らしたりできない。検査も`parseDefinition`と2つになる |
+| JSONだけ | 選ばない。白紙から書くには、typeの名前と差し込める値を別の画面で探す必要がある |
+| 見本とJSON | 選ぶ。見本、きっかけ、宛先の3つを選ぶと、動く定義が入る。直すのは違う所だけで済む |
+
+`/hooks/new`の上に、GETのフォームで`select`を3つ置く。
+
+- 見本。8.2の7つと、いまあるHookの写し
+- きっかけ。直近1,000件のEventに出たtypeと、その件数
+- 宛先。設定の`targets`の名前と、承認が要るか
+
+「見本を入れる」を押すと、選んだ値の入った定義が下の`<textarea>`に入る。`?event=<Eventのid>`で開くと、そのEventのtypeときっかけのResourceの値で埋める。
+
+宛先が設定に1つも無いときは、作れない理由と、設定の`targets`の書き方を出す。
+
+### 8.2 見本
+
+`src/server/screen/samples.ts`に置く。どの見本も、例の宛先とつなぐと`parseDefinition`を通ることを試験する。
+
+| 見本 | もとになる設計 |
+| --- | --- |
+| Eventが来たら送る | Phase 2の4.2 |
+| 決まった時刻に送る | Phase 2の9.2（`schedule`） |
+| しばらく変わらなければ送る | Phase 2の4.4（`delayMinutes`） |
+| 人が承認してから送る | Phase 3の6章（`policy.approval`） |
+| 仕事を頼み、終わりまで追う | Phase 3の3.2（`track`） |
+| 質問の答えを相手に送る（`answer`） | Phase 3の10章の後ろの例 |
+| 人の番を知らせる（`notify`） | Phase 3の10章。きっかけは`intervention.requested`だけにし、本文に`https://observation.example.com/inbox/{{event.after.interventionId}}`を入れる |
+
+AIの判定を含む見本は、#75の後に足す。設定の`ai`か鍵が無ければ、`select`に出さない。
+
+### 8.3 確かめる
+
+「確かめる」は`do=check`で送り、保存しない。`checkDefinition(exec, deps, body)`を`hook-api.ts`に足す。`parseDefinition`で検査し、通れば`tryHook`を直近のEventに当てる。どちらも今ある関数で、保存していない定義にも使える。
+
+返す画面は、打った定義を残したまま、横に次を出す。390の幅では下に並べる。
+
+1. 誤りがあれば、`path`と理由の一覧。JSONとして読めないときは、行の番号
+2. 読み下し。きっかけ、条件、すること（宛先の名前とホスト名、メソッドとpath）、外へ出る値のpath、承認が要るか、終わりまで追うか、上限
+3. 直近1,000件のうち、きっかけに合う新しい20件に当てた結果。Eventごとに、条件の1つずつの当たり外れ、送るか送らないか、組み立てた要求
+
+読み下しは、定義だけから決まる文である。`name`と条件の値はHookを書いた人の文字なので、読み下しの文の中では引用符で囲む。
+
+「作る」は`do=create`で、止めた状態で作り、303で`/hooks/:id`へ移る。作るときに有効にする道は置かない。画面で作る人は、作った後の1件の画面で試してから有効にする。押す回数は1回増えるが、誤った定義がすぐに送り始めない。
+
+### 8.4 1件の画面
+
+並びは次のとおりである。
+
+1. 名前と状態。「動いている」「止まっている」「止まっている（3回続けて失敗）」「429で`<時刻>`まで待っている」
+2. 止まった理由。自動で止まったときは、時刻、最後の失敗のHTTPの番号、失敗した実行へのリンク、直す場所へのリンク
+3. ボタン。「有効にする」か「止める」、「試す」、「定義を直す」
+4. 読み下し、いまの版と作った人、直近1,000件の状態ごとの数
+5. 直近の実行10件
+6. 試す。Eventの番号を空にすると、直近の20件に当てる。番号を入れて「条件を見ずに1回送る」を押すと、`startHook`で本当に送る
+7. 定義の`<textarea>`。「確かめる」と「保存する（版4）」
+8. 前の版。定義と作った人を畳んで並べる
+9. 消す
+
+決まり。
+
+- 有効にする、止める、保存するのフォームは、開いたときの版を`version`で送る。`changeHook`が版の違いを409にする。画面は、打った定義を残したまま、いまの版の定義を横に出す。見た後に変わったHookを、知らずに有効にすることが無い
+- 有効にすると、有効にした後に届くEventだけが対象になる（Phase 2の12.1）。ボタンの下に書く
+- 止めると、待っている実行は取り消される。止める前の待ちの数をボタンの下に書く
+- 消すと、待っている実行は取り消され、終わった実行と版は残る
+- 「条件を見ずに1回送る」の横に、宛先の名前とホスト名を書く。承認の要るHookなら「承認待ちになる」と書く
+- AIの判定を持つHookを試すときだけ、「AIの判定も試す。費用がかかり、きょうの残りはN回」のチェックを出す（#75の後）。チェックの無い試しは、AIを呼ばない
+
+### 8.5 AIが作ったHookを有効にする
+
+AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効にするのは人で、その場所は`/hooks/:id`である。
+
+- いまの版の作り手が`mcp:`で始まるとき、ボタンの上に「AIが作った版である。人はまだ有効にしていない。名前と条件の文もAIが書いた。下の『すること』と『外へ出る値』を見て決める」と出す
+- 人が作ったHookをAIが直した版では、前の版との違いも出す。変わった`path`と、前の値、いまの値の表である。行の差ではなく値の差にするのは、キーの並びが変わっただけの違いを出さないためである
+- 読み下しの「外へ出る値」に、未信頼のpathと、宛先のホスト名が必ず入る。名前の説明と中身が違うときに、ここで気づける
+- 人が定義を保存すると、作り手は人になり、この印は消える
+
+## 9. 人が関連を書く道
+
+作る。会議と案件、請求書とissueのように、両方のデータに同じidが無いつながりは、Adapterも書けない（Phase 4の10章）。分かるのは人だけである。
+
+### 9.1 画面
+
+`/resources/:id`の関連の節に、「関連を足す」のフォームを置く。
+
+- 相手のid。`/resources`の一覧と1件の画面に、写せる形でidを出す
+- type。既定は`related`。`^[a-z][a-z0-9_]{0,39}$`に合う文字だけにする。このResourceの関連にもう使われているtypeを、`<datalist>`で候補に出す
+- 向きは選ばせない。いつも、開いているResourceから相手へ書く。逆にしたいときは、相手の画面で足す。関連は両方の画面に出るので、読む人に向きの差は小さい
+- `?to=<id>&type=<type>`で開くと、2つの欄を埋めておく。外のAIが見つけた関連は、AIがこの住所を人に見せ、人が押して書く。AIは自分では書けない（Phase 5の10章）。埋めた値は、URLを作った人が決めた値なので、相手の題と状態を出してから押させる
+
+人が書いた関連だけに「外す」のボタンを出す。Adapterが書いた関連は、次の観測で書き直されるので外せない。
+
+### 9.2 書き方
+
+`src/server/relation-api.ts`に`addRelation`と`removeRelation`を置く。
+
+- `origin`は`manual.person`にする。`resource_relations`の主キーに`origin`が入るので、Adapterの入れ直しは人の行を消さない
+- 表に列を足さない。誰がいつ書いたかは、`manual`の`manual.relation.added`と`manual.relation.removed`のEventに残す。`resource_id`は開いているResource、`actor`は人のメール、`after`は`{"toId": "...", "type": "..."}`である。`depth`は0にする
+- 関連とEventを1つの`batch`で書く。もうある関連を足したときと、無い関連を外したときは、Eventも書かない（付録AのA-5）
+- このEventはHookのきっかけにもなる。「関連が足されたら知らせる」が作れる
+- 断るもの。人でない呼び手（403）、`resources`に無い相手（400）、自分自身（400）、同じResourceから50件を超える人の関連（409）。相手があるかを見るのは、idの打ち間違いに気づくためである
+- RESTの口は足さない。書けるのは人だけで、人には画面がある
+- Resourceが保持期間で消えると、そこから出る人の関連も消える（Phase 4の9.3）。`manual`のEventは消えないので、書いたことは残る
+
+## 10. 設定の画面
+
+`/settings`は読むだけにする。設定の値の正本は、導入する人の`observation.config.json`と`void secret put`にある。画面から変えられるようにすると、正本が2つになり、次のデプロイで画面の変更が消える。
+
+節は、足りないものを先に、次の順に並べる。
+
+| 節 | 出すもの | 直し方として出すもの |
+| --- | --- | --- |
+| 足りないもの | 下の節の「無い」「形が違う」「止まった」を集めた一覧 | それぞれの行の直し方 |
+| Source | `GET /api/sources`（#53）と同じ値。id、種類、状態、取得範囲、保持の日数、最後に受けた時刻、最後の失敗 | 止まったSourceは、設定か認証の値を直してデプロイすると、次の処理で動き直す（Phase 4の11章） |
+| 宛先 | `targets`の名前、origin、承認が要るか、その宛先を使う有効なHook、Hookが使う秘密の値の名前と有無 | 設定の`targets`、`bunx void secret put HOOK_SECRETS` |
+| 秘密の値 | secretの名前、使う所、ある／無い／形が違う | `bunx void secret put <名前>` |
+| AI | モデル、きょうの回数と額、上限、止めているか（#75） | 設定の`ai`、`AI_API_KEY` |
+| Access | チームのドメインと`aud`があるか、トークンの種類ごとの数 | 設定の`access` |
+
+- 秘密の値の有無は、`src/server/screen/secrets.ts`の`secretPresence(env)`が、名前と状態だけを返す。値、長さ、先頭の文字は返さない。画面の部品は`env`を受け取らず、この関数の結果だけを受け取る
+- 形が違うかは、いまの`readCredential`と`hook-env.ts`の検査で見る。どちらの誤りの文も値を含まない
+- 使う所が無いsecretは、無くても「足りないもの」に入れない。Sourceを設定していない導入で、`SOURCE_GOOGLE`が無いと言わないためである
+- 有効なHookの定義にある`{{secret.<名前>}}`を集め、`HOOK_SECRETS`に無い名前を「足りないもの」に出す。送るときに初めて分かる失敗を、先に見せる
+- サービストークンのclient idは出さない。数だけを出す。設定ファイルで読めば足りる
+
+## 11. 無料プランの枠
+
+### 11.1 画面ごとの上限
+
+無料プランのD1は、1回の呼び出しで問い合わせが50回まで、1日に読む行が500万、書く行が10万である（Phase 2の2章と8.2）。`batch`は、文の数にかかわらず1回と数える。
+
+| 画面 | `batch` | 文 | 読む行の見積もり |
+| --- | --- | --- | --- |
+| `/inbox` | 4 | 7 | 約1,000 |
+| `/inbox/:id` | 3 | 4 | 約200 |
+| `/overview` | 2 | 6 | 約2,300 |
+| `/hooks` | 3 | 5 | 約2,000 |
+| `/hooks/new`（開く、確かめる） | 5 | 8 | 約2,500 |
+| `/hooks/:id` | 4 | 6 | 約2,200 |
+| `/executions` | 3 | 4 | 絞らないとき約600、状態で絞ると約1,600 |
+| `/executions/:id` | 3 | 7 | 約60 |
+| `/events` | 3 | 5 | 約2,100 |
+| `/events/:id` | 5 | 7 | 約150 |
+| `/resources` | 3 | 4 | 約1,200。題で探すと約2,200 |
+| `/resources/:id` | 5 | 8 | 約300 |
+| `/settings` | 5 | 8とSourceの数 | 約700 |
+
+- どの画面の数にも、ナビの数と最後に動いた時刻を読む1回の`batch`（2文、約100行）を含む
+- 上限は、`batch`が6回、文が20（`/settings`は20とSourceの数）である。50回の枠には余裕がある。上限を置くのは、後から足した問い合わせで開くのが遅くなるのに気づくためである。試験で、数えるExecutorを渡して見る
+- 読む行は、付録Bの計画と件数からの見積もりである。1画面を2,500行として、1日に300回開くと75万行で、枠の15%になる
+- 画面を開いても、D1に1行も書かない
+
+### 11.2 足す索引
+
+2つ足す。
+
+| 索引 | 使う画面 | 無いとき |
+| --- | --- | --- |
+| `executions_event_idx`（`executions(event_id)`） | `/events/:id`の「このEventで作られた実行」 | 10万行を全部読む |
+| `observation_events_cause_idx`（`observation_events(cause_execution_id)`、`WHERE cause_execution_id IS NOT NULL`） | `/executions/:id`の「書いたEvent」 | 同上 |
+
+- 実行を1つ作るたびに書く行が1つ、因果のあるEventを1つ書くたびに1つ増える。どちらの列も後から変わらないので、更新では増えない
+- 索引を作るマイグレーションは、いまある行の数だけ書く。`executions`が9万行を超える導入で流すと、無料プランの1日の書く行を1回で使い切る。READMEに、流す前に`SELECT count(*) FROM executions`で数えることと、超えるときは日を分けるか有料プランにすることを書く
+
+### 11.3 問い合わせの書き方
+
+- Hookごとの件数は、`NOT INDEXED`を付けて主キーの範囲で読む。付けないと、`GROUP BY hook_id`のために`executions_hook_idx`を最初から最後まで読む（付録BのB-1）
+- 実行の続きは、`readExecutions`に`before`（実行のid）を足して読む。`status`か`runState`で絞るときは、`before`より古い1,000件の中から絞る。窓の中に当たりが無くても、「もっと古い実行」のリンクを出す（付録AのA-3）
+- 絞り込みの値は、いまの`listExecutions`と同じ検査を通す
+
+## 12. 表、設定、Event
+
+- 表と列は足さない。索引を2つ足す（11.2）
+- 設定のキー、vars、secretは足さない
+- Eventは`manual.relation.added`と`manual.relation.removed`を足す。`POST /api/events`で同じtypeを書けるのは、いまの決まりで人だけである
+- 前の版に戻すとき。索引と、`origin`が`manual.person`の行が残る。前の版はどちらも読むだけで、止まらない。前の版の画面には、新しい住所が無い
+
+## 13. 実装の分け方
+
+### 13.1 分け方
+
+骨組み（A）の後に、B、C、D、E、Fの5人が同時に始める。
+
+| | 仕事 | 触るファイル | 依存 |
+| --- | --- | --- | --- |
+| A | 骨組み | `db/schema.ts`、`db/migrations/`（11.2の索引2つ）、`src/core/boundary.ts`（`*`の行）、`src/sources/boundaries.ts`（`personBoundaries`）、`src/server/access.ts`と`middleware/01.access.ts`（6.2）、`src/server/layout.tsx`（`css`の`export`）、`routes/(screen)/_middleware.ts`、`src/server/screen/`の`context.ts`、`page.tsx`、`style.ts`、`nav.ts`、`parts.tsx`、`form.ts`、`shell.ts`、`words.ts`（3.3の言葉）、`test/access.test.ts`、`test/screen/` | #74と#53の後。マイグレーションの番号と`access.ts`が重なるため |
+| B | 自分の番 | `routes/(screen)/inbox/index.tsx`、`routes/(screen)/inbox/[id].tsx`、`src/server/screen/inbox.ts`、`test/screen/inbox.test.ts` | A |
+| C | Hookの3画面 | `routes/(screen)/hooks/index.tsx`、`new.tsx`、`[id].tsx`、`src/server/screen/hooks.ts`、`samples.ts`、`reading.ts`（読み下し）、`src/server/hook-api.ts`（`checkDefinition`）、`test/screen/hooks.test.ts`、`test/hook-api.test.ts` | A。AIの判定の試しだけ#75 |
+| D | 実行と概要 | `routes/(screen)/overview.tsx`、`routes/(screen)/executions/index.tsx`、`[id].tsx`、`src/server/screen/executions.ts`、`overview.ts`、`src/core/hooks/store.ts`（`before`）、`test/screen/executions.test.ts` | A。概要の「AIの判定を止めているか」だけ#75 |
+| E | Event、Resource、関連 | `routes/(screen)/events/index.tsx`、`[id].tsx`、`routes/(screen)/resources/index.tsx`、`[id].tsx`、`src/server/screen/observed.ts`、`src/server/relation-api.ts`、`test/screen/observed.test.ts`、`test/relation-api.test.ts` | A、#77（`src/core/read.ts`と`withheldPaths`） |
+| F | 設定、台本、文書 | `routes/(screen)/settings.tsx`、`src/server/screen/settings.ts`、`secrets.ts`、`.claude/skills/verify-observation/`（`screens-local.sh`、`screens-drive.ts`、`screens-check.ts`、`acceptance-local.sh`、`SKILL.md`）、READMEの2つ、`docs/requirements.md`の14章、`test/screen/settings.test.ts` | A。AIの節は#75。最後の確かめはBからEと#64、#54の後 |
+
+型と関数の形。Aが置く。
+
+```ts
+// src/server/screen/context.ts
+export type Screen = {
+  exec: Executor
+  deps: HookDeps              // HOOK_SECRETS は入れない。boundaries は sourceBoundaries
+  shown: Boundaries           // personBoundaries。介入と Event と Resource を見せるときに使う
+  caller: Caller              // kind は person だけ
+  now: number
+}
+export function screenOf(c: Context): Screen
+
+// src/server/screen/form.ts
+export const FORM_MAX_BYTES = 128 * 1024
+export type Form = { get(name: string): string | undefined }
+export function readForm(c: Context): Promise<{ ok: true; form: Form } | { ok: false; status: 400 | 413 }>
+
+// src/server/screen/page.tsx
+export type ScreenName = "inbox" | "overview" | "hooks" | "executions" | "events" | "resources" | "settings"
+export function renderScreen(c: Context, page: { title: string; screen: ScreenName; status?: 200 | 400 | 404 | 409 | 413 | 500 }, body: Child): Promise<Response>
+export function seeOther(c: Context, path: string): Response   // 303。path は / で始まるものだけ
+
+// src/server/screen/nav.ts
+export const SCREENS: { name: ScreenName; path: string; label: string; ready: boolean }[]
+export const pathTo: { inbox(id: string): string; hook(id: string): string; execution(id: string): string; event(id: number): string; resource(id: string): string }
+
+// src/server/screen/shell.ts
+export type Shell = { waiting: number; tickAt: number | null }
+export function readShell(exec: Executor, now: number): Promise<Shell>
+
+// src/server/screen/parts.tsx
+export const Outside: FC<{ value: string; label?: string }>                 // 7.2
+export const Title: FC<{ text: string }>                                    // 7.2 の題と1行の値
+export const Subject: FC<{ resource: { id: string; source: string; title: string | null } | null }>  // 短い id と題
+export const ExternalLink: FC<{ url: string | null }>                       // 7.4
+export const RequestTable: FC<{ request: PreparedRequest }>                 // 4.2 の「送るもの」。B、C、D が使う
+export const Values: FC<{ value: Json; root: string; untrusted: string[]; withheld?: string[] }>  // before、after、payload、data
+export const Notice: FC<{ tone?: "good" | "bad"; children: Child }>
+export const Problems: FC<{ problems: Problem[] }>
+export const Time: FC<{ at: number | string | null }>
+export const Deadline: FC<{ at: number; now: number }>
+export function visibleText(text: string): string                           // 7.3
+```
+
+| 関数 | 置き場 | 役割 | 書く人 |
+| --- | --- | --- | --- |
+| `personBoundaries(env)` | `src/sources/boundaries.ts` | 7.1 | A |
+| `authorizePerson(r, email)` | `src/server/access.ts` | 6.2。`AccessRequest`に`origin`と`ownOrigin`を足す | A |
+| `checkDefinition(exec, deps, body)` | `src/server/hook-api.ts` | 8.3 | C |
+| `readDefinition(definition, targets)` | `src/server/screen/reading.ts` | 読み下しの行を返す。D1に触らない | C |
+| `differences(before, after)` | 同上 | 8.5の値の差 | C |
+| `proposals(exec)` | `src/server/screen/inbox.ts` | 付録AのA-2 | B |
+| `addRelation(exec, caller, input, now)`、`removeRelation` | `src/server/relation-api.ts` | 9.2 | E |
+| `secretPresence(env)` | `src/server/screen/secrets.ts` | 10章 | F |
+
+- `readForm`は、`src/core/body.ts`の`readTextWithin`で大きさを見てから`URLSearchParams`で読む。128KBにするのは、答えの上限の1万文字が、日本語だと約90KBの文字列になるためである
+- ブラウザは、`<textarea>`の改行を`\r\n`で送る。`readForm`で`\n`に直す。直さないと、相手に送る答えと定義の中の文に`\r`が混ざり、文字数の上限の数え方もずれる
+- `nav.ts`は画面の一覧を持ち、行ごとに`ready`を持つ。Aは全部の行をfalseで置き、担当が自分の行をtrueにする。trueの画面だけをナビに出す。途中の版を使う人に、開けないリンクを見せないためである。隣の行を2人が変えるので、後に入る人が直す
+- AとPhase 5のDとE（#77、#78）は、`src/server/access.ts`と`test/access.test.ts`を触る。Aは`authorizePerson`だけを触る。`/mcp`の要求は、#78の決まりが先に受け、6.2には来ない
+- Cと#75は、`src/server/hook-api.ts`の`testHook`のまわりを触る。Cは関数を1つ足すだけにし、`testHook`の引数は#75が決める
+- `db/migrations/`はAだけが作る
+
+### 13.2 完了条件
+
+どの画面も、`bun run typecheck`、`bun test`、`bun run build`が通り、1280と390の幅で画像を撮って見る。390で横にはみ出さない。11.1の`batch`と文の上限を試験で見る。
+
+| | 完了条件 |
+| --- | --- |
+| A | 6.2の5つの決まりの全部の組を試験で見る。`Sec-Fetch-Site`の4つの値、`Origin`だけ、どちらも無い、`Origin`が`null`、ポートだけ違う、`content-type`が違う、を含む。`/api/`の書き込みの判定が変わらない。サービストークンが新しい画面を開けない。`replay-compare.sh`がPASSし、いまの3画面の応答が1バイトも変わらない。`hooks-local.sh`がPASSし、手元のtickが動く。`sourceBoundaries`を渡した`exposeScope`の結果が変わらない。7.3の文字と`</textarea>`と`<script>`と`javascript:`のURLを入れた値が、HTMLとして働かない。付録AのA-3とA-4の文が、10万行で表を全部読まない。`void db generate`を流し直しても差分が出ない |
+| B | 4.3の表の全部の行を見る。2つの答えを同時に送ると、303が1つと409が1つで、409の画面に先の答えが出る。きっかけのEventが保持期間で消えた介入も開ける。答えを待つHookの無い質問で、その知らせが出る。`?done=`に、ほかの文字列と、まだ答えの無いidを入れても何も出ない |
+| C | 画面の操作だけで、作る、確かめる、試す、有効にする、止める、直す、消す、ができる。7つの見本が`parseDefinition`を通る。誤りのある定義で、打った文字が残る。版が進んだ後の保存と有効化が409になり、打った定義が残る。`mcp:`の作り手の版で、印と値の差が出る。「確かめる」がD1に1行も書かず、外へ送らない |
+| D | 3.2の2つの実行の画面と概要を、3.3の全部の状態で見る。`before`で、1,200件の実行を重なりも抜けも無く最後まで読む。やり直しが、承認の要るHookで承認待ちになる。tickが5分より前なら、概要に赤で出る |
+| E | 出さない値に「外には出さない」の印が付き、値も見える。設定から外したSourceのEventが開け、全部の値が未信頼になる。`%`、`/`、`#`、`?`、日本語を含むidのResourceが開ける。9.2の断る4つを見る。同じ関連を2回足しても、行とEventが1つである。Adapterの入れ直しの後も、人の関連が残る |
+| F | 秘密の値を入れた環境で`/settings`を開き、HTMLにどの値の一部も出ない。有効なHookが使う、設定に無い秘密の名前が「足りないもの」に出る。13.4の2本の台本がPASSし、判定を1か所変えた版でFAILになる |
+
+### 13.3 マージの順
+
+1. #74と#53
+2. A
+3. B、C、D。互いに同じファイルを触らないので、順番は問わない
+4. #77の後に、E
+5. F。設定の画面は先に入れてよい。台本は最後に、全部を通してから入れる
+
+`nav.ts`の行と`SKILL.md`のほかに、BからFが同じファイルを触る所は無い。画面を1つずつ入れても、途中の版は動く。
+
+### 13.4 受け入れの台本
+
+2本を`.claude/skills/verify-observation/scripts/`に足す。どちらも`lib.sh`の立て方と、#64の`drive-lib.ts`、`check-lib.ts`を使い、作業ツリーの`.env`と`.void`に触らない。
+
+`screens-local.sh`。画面だけで操作する。JSが無いので、フォームはHTTPで開いて、書いてある`action`と`name`のとおりに送る。ブラウザでないので、`Sec-Fetch-Site: same-origin`と`Origin`を台本が自分で付ける。付けないPOSTは403になる。判定は、`data-testid`と`data-`の値、D1の行、偽の宛先が受けた要求で行う。文言では判定しない。
+
+| 場面 | 判定 |
+| --- | --- |
+| `make` | `/hooks/new`で見本を選び、確かめ、作り、有効にする。Eventを送り、tickを動かすと、偽の宛先が1回受ける。`/executions/:id`に送った要求と201が出る |
+| `fail` | 偽の宛先が401を3回返すと、Hookが止まる。`/overview`と`/hooks/:id`に理由が出る。直した後に有効にし、失敗した実行をやり直すと送られる |
+| `approve` | 承認待ちを`/inbox/:id`で承認すると、見せた要求と同じものが1回送られる。断ると0回。同時に送ると303と409が1つずつ |
+| `question` | 偽の相手の質問に画面で答えると、`/messages`へ答えの文が送られ、相手の仕事が終わりまで進む |
+| `forge` | 別のサイトの`Sec-Fetch-Site`、別の`Origin`、どちらも無いPOSTが403で、D1の全部の表が変わらない |
+| `token` | 偽のAccessに向けて立て直す。人のJWTでは画面が開き、承認した人のメールが介入に残る。読むトークンとHookのトークンは、画面のGETもPOSTも403。読むトークンでHookを作れず、どのトークンでも介入に答えられない |
+| `hostile` | `<script>`、`</textarea>`、向きを変える文字、`javascript:`のURLを入れたEventとResourceで、どの画面のHTMLにも要素と実行できるURLが増えない |
+| `relate` | 関連を足し、外す。Eventが1つずつ増える |
+| `phone` | 390の幅の本物のブラウザで、`/inbox`から1件を開いて承認する。ボタンが画面の中にあり、横にはみ出さない |
+
+`token`の場面の偽のAccessは、台本が作った鍵でJWTを署名し、公開鍵を`/cdn-cgi/access/certs`で返す小さいサーバーである。`.env`の`CF_ACCESS_TEAM_DOMAIN`と`CF_ACCESS_AUD`をそこへ向け、`DEV_NO_AUTH`を書かない。Workerの確かめは本物と同じ道を通る。いまの台本は`DEV_NO_AUTH`で確かめを飛ばすので、トークンの権限を通しで見るのはこれが初めてである。この形で動くことを確かめた（付録BのB-5）。
+
+`acceptance-local.sh`。受け入れ条件の10個を1本で通す。いまある台本を順に呼び、条件ごとに`PASS`か`FAIL`を1行で出し、証拠のdirを並べる。1つでも落ちたら、終了コードを1にする。途中で落ちても、残りの条件を最後まで判定する。
+
+| 受け入れ条件 | 使う台本と場面 |
+| --- | --- |
+| 既存のGitHub観測機能がそのまま動作する | `replay-compare.sh`（Phase 1の前の版と比べる）、`local.sh` |
+| yonabeラベルによる起動が汎用Hookとして動作する | `executions-local.sh`（#64）の、ラベルの場面 |
+| 任意の外部イベントをAPIから登録できる | `hooks-local.sh`の`chain`（`POST /api/events`と、断る要求） |
+| Webhook以外にPolling・Cronで観測できる | `hooks-local.sh`の`watch`と`schedule`、#54の台本 |
+| 再デプロイせずにHookを追加・変更できる | `screens-local.sh`の`make`。サーバーのpidが始めと終わりで同じ |
+| Yonabe以外の任意のHTTP APIをActionとして呼び出せる | `hooks-local.sh`の`basic` |
+| 実行結果を新たなEventとして受信できる | `executions-local.sh`の、結果のEventの場面 |
+| 複数のHookを連鎖させられる | `executions-local.sh`の、連鎖の場面と、`hooks-local.sh`の`chain` |
+| 人間の介入要求と実行状態をAPIから取得できる | `executions-local.sh`の、介入の場面 |
+| 重複イベント・無限ループ・権限外実行を防止できる | `hooks-local.sh`の`overlap`（重なったtickと再送）、`chain`（深さ5で止まる）、`approval`（承認の無い送信）、`screens-local.sh`の`forge`と`token` |
+
+- 条件ごとに、どの証拠のファイルで判定したかを`acceptance.txt`に書く
+- `local.sh`は作業ツリーの`.env`と`.void`を使うので、先に1本だけ流す。残りは互いに別の場所で動くので、2本ずつ同時に流す
+- 通ったら、`docs/requirements.md`の14章の`0 / 10`を実際の数に書き換え、通った条件に印を付け、流した日と版のコミットを1行足す。通らなかった条件は印を付けず、理由を書く
+
+### 13.5 #28の完了条件との対応
+
+| #28の完了条件 | 確かめる所 |
+| --- | --- |
+| 設計がmainに入る | この文書 |
+| 画面だけで、Hookを作り、試し、動かし、止め、失敗を見て、やり直せる | `screens-local.sh`の`make`と`fail` |
+| 画面だけで、質問と承認に答えられ、その答えで仕事が続く | `screens-local.sh`の`approve`と`question` |
+| 受け入れ条件の10個を1本の台本で通し、結果を要件定義の14章に書く | `acceptance-local.sh`、F |
+
+## 14. 要件との対応
+
+| 要件 | Phase 6で作るもの | 章 |
+| --- | --- | --- |
+| REQ-02のManual | 人が関連を書く道 | 9 |
+| REQ-25 | Source、Hook、宛先の管理画面。Sourceと宛先は読むだけで、変えるのは設定ファイルである | 3、8、10 |
+| REQ-26 | 試す、履歴、エラー、止める、やり直す | 3.2、8.4 |
+| 11章の管理画面 | Overview、Sources、Hooks、Resources、Events、Executions、Settings。Sourcesは`/settings`の節にした | 3 |
+| 12章の権限 | 承認は人だけ。画面はAPIと同じ関数を通る | 6 |
+| 12章の監査性 | Event、実行、介入、書いたEventを、互いのリンクでたどれる | 3.2 |
+| 14章 | 10個の条件を1本で通す台本 | 13.4 |
+
+## 15. 決めた点と、導入する人が決める点
+
+### 15.1 仮に決めた点
+
+| 点 | 仮の答え | 理由 |
+| --- | --- | --- |
+| いまの3画面から新しい画面へのリンク | 足さない | 見た目を変えない決まりに従う。足すなら、`/`のナビに「自分の番」を1つ足すだけで済む。そのときは`replay-compare.sh`が比べる版を、足した後の版に進める |
+| `/`を開いたときの画面 | いまのまま、issueとPRの一覧 | 同上 |
+| 承認の前の確認の画面 | 置かない | 4.3 |
+| Hookを作るときに有効にする道 | 置かない | 8.3 |
+| 1画面の件数 | 50件 | APIの既定と同じ |
+| 外から来た値を切る長さ | 600文字 | 390の幅で、1つの値が1画面を超えない長さ |
+| 画面の言葉 | 日本語だけ | いまの3画面と同じ |
+
+### 15.2 決めた点
+
+| 点 | 答え |
+| --- | --- |
+| クライアントのJS | 使わない。CSPでscriptを全部止める |
+| ライブラリ | 足さない。`hono/secure-headers`は、いまの依存の中にある |
+| CSRFの守り | `Sec-Fetch-Site`と`Origin`。トークンは使わない |
+| Sourcesの画面 | `/settings`の節にする |
+| 設定を画面から変えること | できない |
+| AIが見つけた関連 | 人が押して書く。AIは書けない |
+| 13章の6つの仕事 | 6つのissueに分ける |
+
+### 15.3 導入する人が決める点
+
+| 点 | 仮の答え | 選ぶための材料 |
+| --- | --- | --- |
+| 人の番をどこへ知らせるか | 知らせない。8.2の`notify`の見本でHookを作ると、知らせる | 題とリンクだけを送る形にする。質問の文を入れると、相手の文がその宛先に残る |
+| Accessのログインの長さ | Accessの設定のまま | 短いと、通知から開くたびにログインの画面が挟まる。長いと、端末を失くしたときに開かれている時間が長い |
+
+お金に当たる点。
+
+| 点 | 仮の答え | 選ぶための材料 |
+| --- | --- | --- |
+| 画面からAIの判定を試せるようにするか | 設定の`ai`と鍵がある導入でだけ、チェックを出す | Phase 5の`testCallsPerDay`（仮の値は1日20回）と1日の額の上限に数える。上限を超えて使うことは無い |
+| D1のプラン | 無料プランで足りる見積もりである | 11.1。索引を足すときだけ、いまある実行の数を先に数える（11.2） |
+
+規約に当たる点は無い。画面は外部のサービスを新しく呼ばず、Sourceの値を人のブラウザのほかへ送らない。
+
+### 15.4 確かめていないこと
+
+- ログインが切れた後のPOSTに、Accessが302を返すか。返す先が、チームのドメインを通らずに、ログインの提供元へ直接移る設定のとき、6.4の`form-action`で止まらないか。手元では、別のoriginへの302を自分で作って試した。Aの後に、捨てのAccessのアプリか導入先で1回見る。止まるときは、`form-action`を外す。HTMLの差し込みは、エスケープと`default-src 'none'`で止まっている
+- 本番のAccessの裏で、`Sec-Fetch-Site`が変わらずにWorkerへ届くか。手元の開発サーバーで見た
+- `%2F`と`%23`の入ったpathが、本番のCloudflareとAccessの裏で変わらずに届くか。手元でしか見ていない。GitHubのResourceのidは必ず`/`を含むので、Aを入れた後に1回見る。届かないときは、`/resources/one?id=<id>`のように、idを問い合わせの値に移す。住所を作る関数を1つ（`nav.ts`の`pathTo.resource`）にまとめておけば、直すのは1か所で済む
+- ChromeのほかのブラウザでのPOSTのheader、戻ったときの入力の残り方、読み直したときの値
+- iOSのSafariで、キーボードを出したときに、貼り付いたボタンがどこに出るか。390の幅のChromeだけで見た
+- 画面を作るCPU時間が、無料プランの1回10ミリ秒に収まるか。64KBの要求や大きい`payload`を出す画面でとくに分からない。Aの後に、導入先のWorkersの記録で見る
+- 本物のD1で読む行の数。11.1は計画と件数からの見積もりで、`meta.rows_read`は見ていない
+- `/hooks/new`が`/hooks/:id`より先に選ばれることは、同じ形の捨てのrouteで確かめた。実物のrouteでは見ていない
+- #53、#74、#75、#77の関数の名前と形。設計の文書に合わせた。違っていたら、実装のほうに合わせる
+- #64と#54の台本の場面の名前。13.4の表は、場面の中身で書いた
+
+## 付録A SQL
+
+`?1`などは、上から順に渡す値である。
+
+### A-1 ナビの数
+
+```sql
+SELECT count(*) AS n FROM (
+  SELECT 1 FROM interventions i JOIN executions e ON e.id = i.execution_id
+  WHERE i.status = 'pending' AND i.expires_at > ?1 AND (i.kind <> 'approval' OR e.status = 'waiting')
+  LIMIT 51
+)
+```
+
+`i.status = 'pending'`は、`interventions_pending_idx`の`WHERE`と同じ式にする。コードでは定数の`PENDING`をつなぐ。
+
+### A-2 AIが作って止まっているHook
+
+```sql
+SELECT h.id, v.version, json_extract(v.definition, '$.name') AS name, v.created_by, v.created_at
+FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
+WHERE h.enabled = 0 AND v.created_by LIKE 'mcp:%' AND v.created_at >= h.active_since
+ORDER BY v.created_at DESC LIMIT 20
+```
+
+`active_since`は、作ったときと有効にしたときに書かれる。いまの版がそれより後に作られていれば、その版を人が動かしたことは無い。作ったときの2つの時刻は同じ値なので、`>=`にする。
+
+### A-3 実行の続き
+
+```sql
+-- Hookで絞らない
+SELECT <列> FROM executions
+WHERE rowid < (SELECT rowid FROM executions WHERE id = ?1)
+  AND rowid >= (SELECT rowid FROM executions WHERE id = ?1) - ?2
+  AND status = ?3
+ORDER BY rowid DESC LIMIT ?4
+
+-- Hookで絞る
+SELECT <列> FROM executions WHERE rowid IN (
+  SELECT rowid FROM executions
+  WHERE hook_id = ?2 AND (created_at, rowid) < (SELECT created_at, rowid FROM executions WHERE id = ?1)
+  ORDER BY created_at DESC, rowid DESC LIMIT ?3
+)
+ORDER BY created_at DESC, rowid DESC LIMIT ?4
+```
+
+いまの1ページ目は`created_at`、`rowid`の順に並ぶ。Hookで絞らない文は`rowid`の順に読むので、ページの境目で順が変わらないよう、Dは1ページ目も`rowid`の順にそろえる。`created_at`は作った時刻で、`rowid`と同じ向きに増える。
+
+### A-4 因果をたどる
+
+```sql
+SELECT id, hook_id, hook_version, status, approval, error_code, created_at FROM executions WHERE event_id = ?1 ORDER BY rowid LIMIT 50;
+SELECT id, source, type, received_at FROM observation_events WHERE cause_execution_id = ?1 ORDER BY id LIMIT 20;
+SELECT id, kind, status FROM interventions WHERE id IN (?1 || ':approval', ?1 || ':review', ?1 || ':question');
+```
+
+### A-5 関連を足す、外す
+
+1つの`batch`で、Eventを先に書く。Eventの文は、関連がまだ無いとき（外すときは、あるとき）だけ1行を書く。
+
+```sql
+-- 足す。?1 from、?2 to、?3 type、?4 乱数の入った dedup_key、?5 人、?6 now、?7 after の JSON
+INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)
+SELECT 'manual', 'manual.relation.added', ?4, ?1, ?5, ?6, ?6, NULL, ?7, NULL, NULL, 0
+WHERE EXISTS (SELECT 1 FROM resources WHERE id = ?1) AND EXISTS (SELECT 1 FROM resources WHERE id = ?2)
+  AND NOT EXISTS (SELECT 1 FROM resource_relations WHERE from_id = ?1 AND origin = 'manual.person' AND to_id = ?2 AND type = ?3);
+INSERT INTO resource_relations (from_id, origin, to_id, type)
+SELECT ?1, 'manual.person', ?2, ?3
+WHERE EXISTS (SELECT 1 FROM resources WHERE id = ?1) AND EXISTS (SELECT 1 FROM resources WHERE id = ?2)
+ON CONFLICT DO NOTHING;
+```
+
+外すときは、2つの文の条件を「あるとき」に変え、2つ目を`DELETE`にする。上限の50件は、書く前に同じ`from_id`と`origin`の行を51件まで数えて見る。2つの画面から同時に足すと50件を少し超えるが、害は無い。
+
+### A-6 画面の数と一覧
+
+```sql
+-- Hookごとの件数。NOT INDEXED の理由は11.3
+SELECT hook_id, count(*) AS runs, sum(status = 'failed') AS failed, sum(status IN ('waiting', 'pending', 'sending')) AS active
+FROM executions NOT INDEXED WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY hook_id;
+-- 最近のEventの種類
+SELECT source, type, count(*) AS n, max(id) AS last FROM observation_events
+WHERE id > (SELECT max(id) FROM observation_events) - 1000 GROUP BY source, type ORDER BY n DESC LIMIT 100;
+-- 概要
+SELECT status, count(*) AS n FROM executions WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY status;
+SELECT id, hook_id, error_code, response_status, created_at FROM executions
+WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 AND status IN ('failed', 'expired') ORDER BY created_at DESC, rowid DESC LIMIT 10;
+```
+
+## 付録B 手元で確かめた結果
+
+捨ての試作と画像は、本体のcheckoutの`artifacts/28/`に置いた。repoには入れない。
+
+| | 確かめたこと | 方法 | 結果 |
+| --- | --- | --- | --- |
+| B-1 | 付録Aの文が表を全部読まないか | bun:sqliteに、いまのマイグレーションと11.2の索引を当て、実行10万行、Event 10万行、介入1万行、Resource 5万行、関連3万行、Hook 200個を入れて`EXPLAIN QUERY PLAN`を見た | `executions`、`observation_events`、`interventions`、`resources`、`resource_relations`を全部読む文は無かった。`SCAN`になるのは`hooks`と`jobs`だけで、どちらも小さい表である。`GROUP BY hook_id`の文は、`NOT INDEXED`が無いと`executions_hook_idx`を全部読んで4.67から6.96ミリ秒、付けると0.35ミリ秒だった。A-4の1つ目と2つ目は、索引が無いと2.94と4.41ミリ秒で表を全部読み、足すと0.05と0.01ミリ秒になった。時間は1回ずつ測った値である |
+| B-2 | 住所とheader | 捨てのrouteを`routes/(screen)/`に置き、開発サーバーとビルドした形で`curl`を送った | `github:example/app#12`、`h_0123:123:approval`、`%`と日本語を含むid、`a%2Fb`という文字のidが、どれも元の文字で届いた。同じ段に置いた`new.tsx`が`[id].tsx`より先に選ばれた。`_middleware.ts`の付けたCSPと`X-Frame-Options`が、開発サーバーと`vite preview`の両方で返った。要求ごとに`nonce`が変わった |
+| B-3 | 送り主の確かめ、枠、戻る動き | Chrome 159で、2つのポートに置いた画面とページを操作した | 同じ画面のフォームは`Sec-Fetch-Site: same-origin`と自分の`Origin`を送った。別のサイトのフォームは`cross-site`と相手の`Origin`を送った。送った後の画面を読み直しても`same-origin`だった。`frame-ancestors`のある画面は別のサイトの枠で開かず、無い画面は開いた。`form-action 'self'`のとき、別のoriginへ302するPOSTは移らずに元の画面に残り、そのoriginを足すと移った。戻ると、`no-cache`でも`no-store`でも、打った文字が残っていた |
+| B-4 | 見た目 | いまの`css`に規則を足したHTMLを書き、自分の番の一覧、1件（承認、質問、敵対的な本文）、Hookの1件（人、AI）、Hookを作る、実行の一覧を、1280と390の幅で撮った。4つの画面（自分の番の一覧、承認の1件、Hookの1件、実行の一覧）は両方の幅で見た。ほかは片方の幅で見た。いまの`/`を1280、`/item`を390で見て比べた。横のはみ出しは、全部の画像を撮るときに`scrollWidth`で測った | 同じ字、同じ表、同じ余白で、同じアプリに見えた。390で横にはみ出す画面は無かった（いまの`/`と`/item`は、表がはみ出す）。最初の版は、承認の1件で送るものが最初の1画面に入らなかったので、Hookなどの情報を送るものの下へ移した。ナビが2段になったので、1段で横に送る形にした。題はHookの名前とResourceの題をつないだ1行だったが、外から来た文との境が読めないので2行に分けた。重ねた記号は箱の外に出なかった |
+| B-5 | 偽のAccessで、人とトークンの権限を通しで見られるか | 捨ての写しで、`.env`の`CF_ACCESS_TEAM_DOMAIN`を手元の小さいサーバーに向け、`DEV_NO_AUTH`を外して開発サーバーを立てた。自分の鍵で署名したJWTを`cf-access-jwt-assertion`に付けて`curl`で送った | JWTの無い要求は403だった。人は`GET /api/hooks`と捨ての画面が200だった。読むトークンは`GET /api/hooks`が200、`POST /api/hooks`が403だった。Hookのトークンは`POST /api/hooks`が400（中身の検査まで届いた）、`POST /api/interventions/:id/respond`と画面のGETが403だった |
+| B-6 | 6.2の決まりと、`/__void/`、`no-referrer` | 捨ての写しの`authorizePerson`に6.2の5つの決まりを入れ、`curl`とChromeで送った | `same-origin`と、`Sec-Fetch-Site`の無い自分の`Origin`は200。`same-site`、`cross-site`、`none`、ポートの違う`Origin`、`null`、どちらも無い、JSONは403だった。`/__void/`を外さないと`POST /__void/scheduled`が403になり、外すと200になった。`no-referrer`の画面のフォームは、`Origin: null`と`Sec-Fetch-Site: same-origin`を送った |
