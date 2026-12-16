@@ -373,6 +373,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `database` | same as `name` | D1 database name |
 | `access.teamDomain`, `access.aud` | none | Your Access team and application. Without `access`, the Worker gets no public address at all |
 | `access.apiClientIds` | none | Client IDs of the service tokens that may read `/api/` |
+| `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For hooks, which are not finished yet. See [Keys for hooks](#keys-for-hooks) |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
@@ -389,6 +390,56 @@ Secrets are not in this file. They are stored in the Worker with `bunx void secr
 | `GITHUB_WEBHOOK_SECRET` | Always |
 | `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET`, `YONABE_API_TOKEN` | For Yonabe |
 | `YONABE_MODEL` | Optional, for Yonabe |
+| `HOOK_SECRETS` | For hooks that send a token or a key. See [Keys for hooks](#keys-for-hooks) |
+
+### Keys for hooks
+
+A hook sends an HTTP request when an event you chose arrives. Hooks are still being built ([#18](../../issues/18)). You can write these keys now, but nothing uses them yet. If you leave them out, nothing changes.
+
+```json
+"access": {
+  "teamDomain": "https://example.cloudflareaccess.com",
+  "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+  "apiClientIds": [],
+  "hookClientIds": ["00000000000000000000000000000000.access"],
+  "eventClients": [{ "clientId": "00000000000000000000000000000000.access", "source": "ci" }]
+},
+"targets": { "notify": { "origin": "https://notify.example.com" } },
+"watches": [{ "id": "status", "target": "notify", "path": "/status.json" }]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `access.hookClientIds` | Client IDs of the service tokens that may read and change hooks |
+| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual` or `hook` |
+| `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused |
+| `watches` | URLs to read regularly. A change becomes an event |
+
+- Without `hookClientIds` and `eventClients`, only you can change hooks and send events, from a browser where you are logged in
+- A token in `apiClientIds` can read hooks but cannot change them. The tokens you already gave out get no new right to write
+- If a target is in the same Cloudflare zone as this Worker, requests reach it without passing through its Access login or its WAF rules
+
+Each entry of `watches` has these keys:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `id` | required | A name you choose |
+| `target` | required | A name in `targets` |
+| `path` | required | The path to read, starting with `/` |
+| `everyMinutes` | `15` | How often to read it. At least 5 |
+| `select` | all of it | The part of the JSON to compare, such as `incidents` or `page.status`. Use it to leave out values that change every time, such as a clock |
+| `headers` | none | Headers to send. Write a secret as `{{secret.<name>}}`, not the value itself |
+
+The secrets go into one Worker secret, `HOOK_SECRETS`, as JSON on one line. The outer key is the name in `targets`, and the inner key is the name used in `{{secret.<name>}}`. A request gets only the secrets of its own target.
+
+```sh
+bunx void secret put HOOK_SECRETS
+```
+
+The command asks for the value. Enter, for example, `{"notify":{"token":"your token"}}`. Headers can then use `"authorization": "Bearer {{secret.token}}"`.
+
+- Each value must be printable ASCII text. The whole JSON can be up to 5 KB
+- Running the command again replaces all of it, and Cloudflare does not show the old value. Keep your own copy in a safe place, and enter the whole JSON when you add one
 
 ## What is stored
 
