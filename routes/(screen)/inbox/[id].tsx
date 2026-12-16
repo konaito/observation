@@ -320,7 +320,9 @@ async function page(c: Context, screen: Screen, id: string, shown: Shown): Promi
             <Title text={hook.name} />
           </h2>
         </div>
-        <Subject resource={resource} />
+        <p>
+          <Subject resource={resource} />
+        </p>
         {shown.notRecorded && open && (
           <Notice tone="bad">
             <span data-testid="not-recorded">答えは記録されていない。ログインが切れていたかもしれない。もう一度押す</span>

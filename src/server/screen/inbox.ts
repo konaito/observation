@@ -20,13 +20,11 @@ export const STATUS_WORD: Record<InterventionStatus, string> = { pending: "待�
 export const decisionWord = (kind: InterventionKind, decision: Decision): string =>
   ({ approve: kind === "review" ? "確認した" : "承認した", reject: kind === "review" ? "差し戻した" : "断った", answer: "答えた", dismiss: "閉じた" })[decision]
 
-/** 答えた後に /inbox の上に出す文の後半 */
 export const afterWord = (kind: InterventionKind, decision: Decision): string => {
   if (kind === "approval") return decision === "approve" ? "次の毎分の処理で送る" : "送らずに終わる"
   return "intervention.resolvedのEventに書いた"
 }
 
-/** 題と URL も、見せる境界で絞ってから使う */
 export function shownIntervention(intervention: Intervention, shown: Boundaries): Intervention {
   const { resource } = intervention
   if (resource === null) return intervention
@@ -84,7 +82,6 @@ export async function readInbox(screen: Screen, env: StoppedEnv, query: { status
   return { interventions, done, proposals: await proposals(exec), stopped: await stoppedCounts(exec, env) }
 }
 
-/** 一覧の行の1行。質問は呼ぶ側が2行で切る */
 export function requestLine(intervention: Intervention): string {
   if (intervention.kind === "approval") return `${intervention.request?.target ?? "宛先"}へ送ってよいか`
   if (intervention.kind === "review") return `相手の仕事が終わった。成果物${intervention.artifactUrls.length}件`
