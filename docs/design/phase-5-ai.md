@@ -694,7 +694,7 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 
 ## 12. 1回のtickの枠
 
-いまのmainの数は、`test/tick.test.ts`の「全部の段が上限まで動くtick」で数えた46回である（付録BのB-5）。Phase 3の結果の読み取り（#61）は、読むものがあるtickだけ2回を足す。同じ試験で、全部の段が上限まで動くtickは48回だった。外への要求は、Phase 3の4.3の表で48回である。
+#61を入れる前のmainの数は、`test/tick.test.ts`の「全部の段が上限まで動くtick」で数えた46回である（付録BのB-5）。Phase 3の結果の読み取り（#61）は、読むものがあるtickだけ2回を足す。#61を入れたmainでは、同じ試験で48回だった。判定の段を足した後の計算は次の表である。外への要求は、Phase 3の4.3の表で48回である。
 
 | 段 | D1の問い合わせ | 外への要求 |
 | --- | --- | --- |
@@ -882,7 +882,7 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 - Workersから呼んだときの時間。試作は手元のMacから直列で呼び、中央値989ミリ秒だった
 - 本物のD1で、予約の文が重なったtickでも上限を守るか。D1の`batch`がトランザクションで、要求を順に流すという文書に頼っている。手元はbun:sqliteで確かめた
 - 読む行の数の実数。bun:sqliteの計画と件数から見積もった。本物のD1の`meta.rows_read`は見ていない
-- Phase 5の判定の段を足した後の、1回のtickのD1の問い合わせの数。12章の46回は、#61までの実装で測った48回からの計算である。Bが`test/tick.test.ts`で数える
+- Phase 5の判定の段を足した後の、1回のtickのD1の問い合わせの数。12章の表の合計の46回は、#61を入れたmainで測った48回からの計算である。Bが`test/tick.test.ts`で数える
 - `count_tokens`の値が、いつも実際の入力トークン数と一致するか。14件では一致した
 - Managed OAuthで来た要求のJWTの中身。9.2の作りは、emailがあっても無くても`agent`にするので、答えに頼らない
 - 根のアプリにManaged OAuthが無い形で、ChatGPTとclaude.aiが実際につながるか。つながらなくても、根のアプリにManaged OAuthを付けて直さない（9.2）
@@ -1001,3 +1001,4 @@ WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3;
 | B-5 | いまのtickの問い合わせの数 | `bun test test/tick.test.ts`（mainのまま） | 全部の段が上限まで動くtickで46回。内訳は、印1、埋める2、時刻のEvent 2、Polling 8、dispatch 9、`waiting` 5、送信18、失敗の理由1 |
 | B-6 | MCPのライブラリが、両方の版と`GET`にどう答えるか | 最小のサーバーを4つのライブラリで書き、bun 1.4.4の上で同じ要求を送った。`bun build --target=browser --minify`で大きさを測った | `@modelcontextprotocol/server` 2.5.0だけが、2026-07-28と2025年の両方に答え、`GET`と`DELETE`に405を返した。1版の`@modelcontextprotocol/sdk` 1.32.2と`@hono/mcp`は2026-07-28の要求を断り、`GET`で閉じないSSEを開いた。2版は`Origin`を見なかった。`listChanged`を既定のままにすると、`subscriptions/listen`が5秒を過ぎても閉じず、falseにするとすぐ閉じた。`isLegacyRequest`で2025年の版をJSONで返す分け道は動いた。大きさは約317KB（gzipで約84KB）だった。workerdでは動かしていない |
 | B-7 | AccessのManaged OAuthで、MCPのクライアントがメタデータをたどれるか | Managed OAuthを付けたself-hostedのアプリに、認証なしで`curl`を送り、401の`WWW-Authenticate`と、標準の場所のメタデータを読んだ | 401の`WWW-Authenticate`は、Accessがいつも返す`/.well-known/cloudflare-access-protected-resource/<path>`を指した。標準の場所（`/.well-known/oauth-protected-resource`）は、そのpathを受け持つアプリにManaged OAuthがあるときだけ200を返し、無ければ302だった。認可サーバーはチームのドメインに1つで、登録はDynamic Client Registrationだけを宣言していた。Managed OAuthで来たJWTの中身は見ていない |
+| B-8 | 付録Aの文が、#74のマイグレーションの表で索引を使うか | この文書から付録Aの文を取り出し、判定と台帳が10万行ずつの表に当てて`EXPLAIN QUERY PLAN`を見た（`ANALYZE`のある表と無い表）。同じ文を空の表に順に流し、行の変化を見た | どの文も、表を全部読む段は無かった。A-5は`request`と費用を写した後に`judgments.request`をNULLにし、費用はやり直した回も足した合計になった。`bun test`で流れた文の計画を索引を足す前と後で比べると、変わったのは試験だけが使う4つの文だった |
