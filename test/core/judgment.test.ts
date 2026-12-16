@@ -32,6 +32,7 @@ const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
 const PRICE = { inputPerMTok: 0.1, outputPerMTok: 0.5 }
 const USAGE = { inputTokens: 500, outputTokens: 40 }
+const costly: JudgeAnswer = { kind: "answer", match: true, reason: "高い", stopReason: "end_turn", usage: { inputTokens: 1e7, outputTokens: 0 } }
 const yes = (reason = "見積もりを求めている"): JudgeAnswer => ({ kind: "answer", match: true, reason, stopReason: "end_turn", usage: USAGE })
 const no = (reason = "請求書の受け取りだけ"): JudgeAnswer => ({ kind: "answer", match: false, reason, stopReason: "end_turn", usage: USAGE })
 
@@ -191,7 +192,7 @@ const settingsOf = (judge: Judge, limits: Partial<JudgeLimits> = {}, fingerprint
   fingerprint: async () => fingerprint.value,
 })
 
-const JUDGE_CONDITION = { path: "judgment.match", op: "eq", value: true, judge: { question: "追加の見積もりを求めているか", fields: ["event.after.title", "event.payload.body"] } } as const
+const JUDGE_CONDITION = { path: "judgment.match", op: "eq" as const, value: true, judge: { question: "追加の見積もりを求めているか", fields: ["event.after.title", "event.payload.body"] } }
 
 const definitionOf = (over: Partial<HookDefinition> = {}, policy?: Policy): HookDefinition => ({
   name: "見積もりの依頼を知らせる",
@@ -833,7 +834,7 @@ describe("重なった tick（5.3）", () => {
         ticks.push(w.judge())
         await new Promise((r) => setTimeout(r, 0))
         const permutation = [...slow.held].sort((a, b) => ((order >> slow.held.indexOf(a)) & 1) - ((order >> slow.held.indexOf(b)) & 1))
-        for (const held of permutation) held.resolve(order % 3 === 0 ? { ...yes(), usage: { inputTokens: 1e7, outputTokens: 0 } } : yes())
+        for (const held of permutation) held.resolve(order % 3 === 0 ? costly : yes())
         await Promise.all(ticks)
         const rows = w.calls()
         const reservedOrSpent = rows.reduce((sum, r) => sum + r.cost_nusd, 0)
