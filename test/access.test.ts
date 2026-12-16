@@ -3,7 +3,7 @@ import { Hono } from "hono"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { readFileSync } from "node:fs"
 import now from "../middleware/01.access"
-import { authorizeAgent, isApiClient, sourceWebhookId, type Caller } from "../src/server/access"
+import { authorizeAgent, isApiClient, sourceWebhookId, type AccessRequest, type Caller } from "../src/server/access"
 import before from "./fixtures/access-before"
 
 describe("isApiClient", () => {
@@ -446,7 +446,9 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
     const local = (path: string, vars: Record<string, string>) => ask(now, "POST", path, JSON_BODY, { DEV_NO_AUTH: "1", ...vars }, "http://127.0.0.1:5317")
     expect((await local("/mcp", { CF_ACCESS_MCP_AUD: MCP_AUD })).caller).toEqual({ kind: "agent", id: null, source: null, role: "propose" })
     expect((await local("/api/hooks", { CF_ACCESS_MCP_AUD: MCP_AUD })).caller).toEqual({ kind: "person", id: null, source: "manual" })
-    expect((await local("/mcp", {})).caller).toEqual({ kind: "person", id: null, source: "manual" })
+    // access.mcp が無ければ、/mcp も route の無い path と同じ人の決まりで判定する
+    const gate = ({ passed, caller }: Answer) => ({ passed, caller })
+    expect(gate(await local("/mcp", {}))).toEqual(gate(await local("/nothing", {})))
     expect((await ask(now, "POST", "/mcp", JSON_BODY, { DEV_NO_AUTH: "1", CF_ACCESS_MCP_AUD: MCP_AUD })).status).toBe(403)
   })
 
@@ -459,7 +461,7 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
   })
 
   test("authorizeAgent は、届いた path と router の path の両方が /mcp のときだけ通す", () => {
-    const request = (pathname: string, path: string) => ({ method: "POST", pathname, path, contentType: "application/json", fetchSite: undefined })
+    const request = (pathname: string, path: string) => ({ method: "POST", pathname, path, contentType: "application/json", fetchSite: undefined }) as AccessRequest
     expect(authorizeAgent(request("/mcp", "/mcp"), { email: "a@example.com" }, {}).ok).toBe(true)
     for (const [pathname, path] of [
       ["/%6dcp", "/mcp"],
