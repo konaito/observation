@@ -54,10 +54,11 @@ function addEvent(db: Database, { resourceId = null, depth = 0, title = "例" }:
   )
 }
 
-function api() {
+function api(more: Record<string, string> = {}) {
   const db = migratedDatabase()
   const { binding, batches } = sqliteD1(db)
   const bindings = {
+    ...more,
     DB: binding,
     HOOK_TARGETS: JSON.stringify({ guarded: { origin: "https://guarded.example.com", approval: true }, open: { origin: "https://open.example.com" } }),
     HOOK_SECRETS: JSON.stringify({ guarded: { token: SECRET }, open: { token: SECRET } }),
@@ -172,7 +173,7 @@ describe("GET /api/interventions/:id", () => {
       question: null,
       executionId,
       hook: { id: hookId, name: "example", version: 1, currentVersion: 1 },
-      resource: { id: "test:acme/app#12", title: "例の題", url: "https://example.com/12" },
+      resource: { id: "test:acme/app#12", source: "test", title: "例の題", url: "https://example.com/12" },
       request: { target: "guarded", method: "POST", path: "/runs", headers: { authorization: "Bearer {{secret.token}}" }, body: { text: "例の中身" }, acceptStatus: [], untrusted: ["/text"] },
       runId: null,
       runState: null,
@@ -571,4 +572,45 @@ test("POST /api/hooks/:id/test は、宛先か policy.approval が承認を求�
     expect(body.results.map((r: any) => [r.evaluation.matched, r.needsApproval])).toEqual([[false, needsApproval], [true, needsApproval]])
   }
   expect(rowsOf(db)).toMatchObject({ executions: [], interventions: [] })
+})
+
+describe("Source の境界", () => {
+  const SUBJECT = "ひみつの件名-7c1f"
+  const URL = "https://mail.google.com/mail/u/0/#all/t-7c1f"
+  const sources = (expose: string[]) => JSON.stringify([{ id: "gmail", kind: "gmail", credential: "default", retentionDays: 90, everyMinutes: 5, labels: ["INBOX"], expose }])
+  const gmailApproval = async (expose: string[]) => {
+    const a = api({ SOURCES: sources(expose) })
+    a.db
+      .prepare("INSERT INTO resources (id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at) VALUES ('gmail:t-7c1f', 'gmail', 'thread', 't-7c1f', ?, ?, NULL, '{}', 0, 0, 0)")
+      .run(SUBJECT, URL)
+    const eventId = Number(
+      a.db
+        .prepare("INSERT INTO observation_events (source, type, dedup_key, resource_id, occurred_at, received_at, after, depth) VALUES ('gmail', 'gmail.thread.received', 'm-7c1f', 'gmail:t-7c1f', 0, ?, ?, 0)")
+        .run(Date.now(), JSON.stringify({ subject: SUBJECT, direction: "incoming" })).lastInsertRowid,
+    )
+    const hookId = await a.makeHook({ trigger: { event: "gmail.thread.received" }, action: { ...guarded, body: { text: "確認して" } } })
+    const ran = await a.call("POST", `/hooks/${hookId}/run`, { eventId })
+    expect([ran.status, ran.body.execution.approval]).toEqual([201, "pending"])
+    return { ...a, id: `${ran.body.execution.id}:approval` }
+  }
+
+  test("Gmail の Resource の題は、一覧、1件、答え、後の人の409のどれにも出ない。URL は Gmail の決まりどおり出す", async () => {
+    const { call, respond, id } = await gmailApproval([])
+    const replies = [
+      await call("GET", "/interventions"),
+      await call("GET", `/interventions/${id}`),
+      await call("GET", `/interventions/${id}`, undefined, TOKEN),
+      await respond(id, { decision: "approve" }, FIRST),
+      await respond(id, { decision: "reject" }, SECOND),
+      await call("GET", "/interventions?status=all"),
+    ]
+    expect(replies.map((r) => r.status)).toEqual([200, 200, 200, 200, 409, 200])
+    for (const reply of replies) expect(JSON.stringify(reply.body)).not.toContain(SUBJECT)
+    expect(replies[1].body.intervention).toMatchObject({ title: "example", resource: { id: "gmail:t-7c1f", title: null, url: URL } })
+  })
+
+  test("設定の expose に resource.title を書けば、題を出す", async () => {
+    const { call, id } = await gmailApproval(["resource.title"])
+    expect((await call("GET", `/interventions/${id}`)).body.intervention).toMatchObject({ title: `example: ${SUBJECT}`, resource: { title: SUBJECT, url: URL } })
+  })
 })

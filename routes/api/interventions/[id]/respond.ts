@@ -3,4 +3,4 @@ import { defineHandler } from "void"
 import { respond } from "../../../../src/server/hook-api"
 import { answerIntervention } from "../../../../src/server/intervention-api"
 
-export const POST = defineHandler((c) => respond(c, ({ exec, deps, caller, id, body }) => answerIntervention(exec, caller, id, body, deps.now())))
+export const POST = defineHandler((c) => respond(c, ({ exec, deps, caller, id, body }) => answerIntervention(exec, deps.boundaries, caller, id, body, deps.now())))

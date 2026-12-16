@@ -217,7 +217,8 @@ async function attempt(claimed: Claimed, deps: HookDeps, mask: (text: string) =>
 
 function resultStatements(claimed: Claimed, outcome: Outcome, now: number): { statements: Statement[]; stoppedEventAt: number | null } {
   const attempts = claimed.attempts - outcome.refund
-  const isFailed = outcome.status === "failed" ? 1 : 0
+  // 宛先を承認必須にした設定を出し直しただけで Hook を止めない（docs/design/phase-3-executions.md の6.2）
+  const countsAsFailure = outcome.status === "failed" && outcome.errorCode !== "approval_required" ? 1 : 0
   const statements: Statement[] = [
     {
       sql: WRITE_RESULT,
@@ -236,11 +237,11 @@ function resultStatements(claimed: Claimed, outcome: Outcome, now: number): { st
         claimed.lease_until,
       ],
     },
-    { sql: AFTER_RESULT, params: [outcome.status, isFailed, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts] },
+    { sql: AFTER_RESULT, params: [outcome.status, countsAsFailure, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts] },
   ]
   // 取り消しの文は Hook が有効でもその Hook の動いている行を全部たどるので、失敗のときだけ入れる（15.6）
-  const stoppedEventAt = isFailed ? statements.length : null
-  if (isFailed) statements.push(...stopStatements(claimed.hook_id, now, { executionId: claimed.id, errorCode: outcome.errorCode ?? "rejected" }, "hook_stopped"))
+  const stoppedEventAt = countsAsFailure ? statements.length : null
+  if (countsAsFailure) statements.push(...stopStatements(claimed.hook_id, now, { executionId: claimed.id, errorCode: outcome.errorCode ?? "rejected" }, "hook_stopped"))
   if (outcome.pausedUntil !== null) statements.push({ sql: SHIFT_PAUSED, params: [outcome.pausedUntil, now, claimed.hook_id, claimed.id, attempts] })
   return { statements, stoppedEventAt }
 }

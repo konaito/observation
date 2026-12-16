@@ -375,6 +375,36 @@ describe("送る直前の確認", () => {
     }
   })
 
+  test("approval_required は連続の失敗に数えず、Hook を止めない。ほかの失敗は前と同じに数え、retry すれば承認待ちに戻る", async () => {
+    const w = world()
+    const hookId = await w.hook(definitionOf({ target: "gate" }))
+    const request = JSON.stringify({ target: "gate", method: "POST", path: "/runs", headers: {}, body: { text: "x" }, acceptStatus: [] })
+    const put = (key: string, target = "gate") =>
+      w.db
+        .prepare("INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at) VALUES (?, ?, 1, ?, 0, 'pending', 0, 1, ?, ?, ?, ?, ?)")
+        .run(`${hookId}:${key}`, hookId, w.event(), w.clock.t, w.clock.t + DAY, target === "gate" ? request : request.replace('"gate"', '"open"'), w.clock.t, w.clock.t)
+    const hookRow = () => w.db.query("SELECT enabled, consecutive_failures AS failures, stopped_reason AS reason FROM hooks WHERE id = ?").get(hookId)
+    w.db.prepare("UPDATE hooks SET consecutive_failures = 2 WHERE id = ?").run(hookId)
+    for (const key of ["a", "b", "c", "d"]) {
+      put(key)
+      w.clock.t += MINUTE
+      await sendDue(w.exec, w.deps)
+      expect([key, w.execution(`${hookId}:${key}`).error_code]).toEqual([key, "approval_required"])
+    }
+    expect(hookRow()).toEqual({ enabled: 1, failures: 2, reason: null })
+    expect(w.calls).toEqual([])
+    expect(w.count("observation_events WHERE type = 'hook.stopped'")).toBe(0)
+
+    expect(await retryExecution(w.exec, `${hookId}:a`, w.clock.t, w.deps.targets)).toMatchObject({ ok: true, execution: { status: "waiting", approval: "pending" } })
+
+    w.reply.next = () => new Response("no", { status: 400 })
+    put("e", "open")
+    w.clock.t += MINUTE
+    await sendDue(w.exec, w.deps)
+    expect(w.execution(`${hookId}:e`).error_code).toBe("rejected")
+    expect(hookRow()).toEqual({ enabled: 0, failures: 3, reason: "consecutive_failures" })
+  })
+
   test("重なった tick の prepareWaiting は、承認待ちの行を pending に書き換えない。設定から承認を外した古い tick でも同じ", async () => {
     for (const targets of [undefined, { gate: { origin: "https://gate.example.com" } }]) {
       const { db, id, deps, exec, execution, clock } = await waitingOne()

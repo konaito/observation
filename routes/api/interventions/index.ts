@@ -3,4 +3,4 @@ import { defineHandler } from "void"
 import { respond } from "../../../src/server/hook-api"
 import { listInterventions } from "../../../src/server/intervention-api"
 
-export const GET = defineHandler((c) => respond(c, ({ exec, deps }) => listInterventions(exec, { status: c.req.query("status"), limit: c.req.query("limit") }, deps.now())))
+export const GET = defineHandler((c) => respond(c, ({ exec, deps }) => listInterventions(exec, deps.boundaries, { status: c.req.query("status"), limit: c.req.query("limit") }, deps.now())))

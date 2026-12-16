@@ -14,7 +14,7 @@ export type Intervention = {
   question: string | null
   executionId: string
   hook: { id: string; name: string; version: number; currentVersion: number | null }
-  resource: { id: string; title: string | null; url: string | null } | null
+  resource: { id: string; source: string; title: string | null; url: string | null } | null
   /** 承認のときだけ入れる */
   request: PreparedRequest | null
   runId: string | null
@@ -132,7 +132,7 @@ const EFFECTIVE_STATUS = `CASE WHEN i.status <> 'pending' THEN i.status
   ELSE 'pending' END`
 
 const SELECT_INTERVENTION = `SELECT i.id, i.kind, ${EFFECTIVE_STATUS} AS status, i.question, i.execution_id, e.hook_id, e.hook_version,
-  json_extract(v.definition, '$.name') AS hook_name, h.version AS current_version, o.resource_id, r.title AS resource_title, r.url AS resource_url,
+  json_extract(v.definition, '$.name') AS hook_name, h.version AS current_version, o.resource_id, r.source AS resource_source, r.title AS resource_title, r.url AS resource_url,
   CASE WHEN i.kind = 'approval' THEN e.request END AS request, e.run_id, e.run_state, e.result,
   i.created_at, i.expires_at, i.decision, i.text, i.responded_by, i.responded_at
 ${FROM_INTERVENTION}
@@ -150,6 +150,7 @@ type InterventionRow = {
   hook_name: string
   current_version: number | null
   resource_id: string | null
+  resource_source: string | null
   resource_title: string | null
   resource_url: string | null
   request: string | null
@@ -164,17 +165,19 @@ type InterventionRow = {
   responded_at: number | null
 }
 
+export const titleOf = (hookName: string, resourceTitle: string | null) => (resourceTitle ? `${hookName}: ${resourceTitle}` : hookName)
+
 function toIntervention(row: InterventionRow): Intervention {
   const result = row.result === null ? null : (JSON.parse(row.result) as Partial<RunResult>)
   return {
     id: row.id,
     kind: row.kind,
     status: row.status,
-    title: row.resource_title ? `${row.hook_name}: ${row.resource_title}` : row.hook_name,
+    title: titleOf(row.hook_name, row.resource_title),
     question: row.question,
     executionId: row.execution_id,
     hook: { id: row.hook_id, name: row.hook_name, version: row.hook_version, currentVersion: row.current_version },
-    resource: row.resource_id === null ? null : { id: row.resource_id, title: row.resource_title, url: row.resource_url },
+    resource: row.resource_id === null ? null : { id: row.resource_id, source: row.resource_source ?? row.resource_id.split(":")[0], title: row.resource_title, url: row.resource_url },
     request: row.request === null ? null : (JSON.parse(row.request) as PreparedRequest),
     runId: row.run_id,
     runState: row.run_state,

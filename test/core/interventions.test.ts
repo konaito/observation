@@ -390,7 +390,7 @@ describe("readInterventions と readIntervention", () => {
       question: null,
       executionId: id,
       hook: { id: hookId, name: "頼む", version: 1, currentVersion: 1 },
-      resource: { id: "a:1", title: "ログインできない", url: "https://a.example.com/issues/1" },
+      resource: { id: "a:1", source: "a", title: "ログインできない", url: "https://a.example.com/issues/1" },
       request: { target: "a", method: "POST", path: "/runs", headers: {}, body: { n: 1 }, acceptStatus: [] },
       runId: null,
       runState: null,
@@ -411,7 +411,7 @@ describe("readInterventions と readIntervention", () => {
     expect(await readIntervention(exec, interventionId, NOW)).toMatchObject({
       title: "頼む",
       question: "どちらにするか",
-      resource: { id: "a:1", title: null, url: null },
+      resource: { id: "a:1", source: "a", title: null, url: null },
       request: null,
       runId: "7",
       runState: "needs_input",
