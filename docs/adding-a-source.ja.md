@@ -84,7 +84,7 @@ WebhookのSourceは、`POST /webhook/<id>`で要求を受けます。この受�
 
 ## 試験
 
-試験は`test/sources/<kind>/`に置きます。2つ目のほかの項目は、[`example.test.ts`](../test/sources/example.test.ts)に例があります。
+試験は`test/sources/<kind>/`に置きます。次の項目のうち、2番目を除く全部に、[`example.test.ts`](../test/sources/example.test.ts)の例があります。
 
 - `normalize`か`poll`が、サービスのデータを、決めたEventとResourceにすること
 - 先に決めることの6番の表と`boundary.ts`が同じで、Adapterが書く値の全部に決まりがあること。動いている種類の表は、`docs/design/phase-4-sources.md`の7章にあります。列は、path、残す、既定で出す、未信頼です。表は`test/sources/gmail/fake.ts`の`designRules`で読み、`test/sources/freee/adapter.test.ts`が`freeeRules`と比べています。見本の試験が見るのは、書いた値の全部に決まりがあることだけです
