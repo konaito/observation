@@ -437,6 +437,37 @@ Run the same commands, without `git pull`, after changing the settings. New migr
 
 To update from another computer, copy `observation.config.json` and `void.lock.json` there first.
 
+### Copy old rows into the shared tables
+
+`resources`, `observation_events` and `resource_relations` are shared tables, meant for sources other than GitHub too. The new Worker writes each delivery both to the old tables and to these three. After updating from a version without them, copy the rows you already have with `scripts/backfill-core.ts`:
+
+```sh
+bun scripts/backfill-core.ts --remote
+bun scripts/backfill-core.ts --remote --apply
+```
+
+The first run writes nothing to the database. It counts the rows each statement would copy, prints the totals and saves them under `artifacts/backfill-core/`. With `--apply` it counts and then copies. It only reads the old tables and never changes them. Rows already copied are skipped, so you can run it again safely. A second run copies 0 rows.
+
+Also run it:
+
+- after you roll back to the previous version and then deploy the new one again
+- when the Worker log shows that writing to the shared tables failed
+
+| Option | Meaning |
+| --- | --- |
+| `--remote` | Use the deployed database. Without it, the local one |
+| `--apply` | Write to the database |
+| `--out <dir>` | Where to save the counts and the SQL that ran |
+
+`--remote` needs `cf`. Step 7 of the installation shows how to get it.
+
+### Roll back to the previous version
+
+- To put back only the Worker, run `bunx void project rollback --platform cloudflare` in a terminal. The database is not rolled back. If the two versions have different migrations, it lists them and asks whether to go on, so it cannot run without a terminal
+- You can also revert only the code to an earlier commit and deploy again. Keep the migration SQL, `db/migrations/meta/` and the tables in `db/schema.ts` together
+- While the previous version runs, deliveries go only to the old tables. After you deploy the new version again, run `scripts/backfill-core.ts` again
+- Do not use `void db restore`. It removes every row received after the point you restore to
+
 ## Remove
 
 `void project delete` does not remove anything from Cloudflare, so do it by hand, in this order:
