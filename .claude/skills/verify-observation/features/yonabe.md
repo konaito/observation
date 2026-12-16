@@ -23,10 +23,14 @@ GitHub（スマホでも）で、yonabe ラベルを作った repo の open な 
 - `scripts/yonabe-local.sh`。偽の Yonabe（`scripts/fake-yonabe.ts`）を立て、`.env` の `YONABE_URL` をそこへ向ける。repo の名前の最後（`-s429`、`-hang` など）で偽の Yonabe の応え方を選ぶ。判定は `scripts/yonabe-check.ts`
 - ラベル: `bun scripts/yonabe-label.ts --list` で候補、`bun scripts/yonabe-label.ts <owner/repo>` で作る
 - `yonabe.hook` があるときの受け口と `/item` の写し方は `test/yonabe-hook.test.ts`。`void/db` を bun:sqlite の drizzle に差し替え、7.3の表の行ごとに実行の行を直接書いて見る
+- `yonabe.hook` に移す手順と戻す手順は、`scripts/executions-local.sh --only move`。受け口、Hook、`/item` を通して、ラベルごとに run が1つなのを見る
 
 ## Gotchas
 
 - `.env` があると yonabe-local.sh は止まる（YONABE_URL を偽物に向けられないため）
 - Yonabe に Claude の鍵か、その owner の GitHub のトークンが無いと、POST は 422 で `rejected` になる。issue にはコメントが付かないので、理由は `/item` で見る
 - `yonabe.hook` があると、ラベルの直後の行は `pending` のままで、Hook が送るのは次の tick（最大で約1分）。写すのは `/item` を開いたとき。`run_state`、ブランチ、PR は、写した後の読み直しが埋めるので、`YONABE_*` の秘密の値が無いと出ない
+- `yonabe.hook` を外して前の経路に戻すと、その間に書かれて一度も `/item` で開かれなかった行は「送信中」のまま残る。`yonabe.hook` を書き直して開けば写る
+- 前の経路に戻すとき、出し直した直後に Hook を止めると、まだ判定していないラベルがどちらからも頼まれない。tick を待ってから止める
+- `data-hook` の理由は、開いたときの Hook の状態で決まる。条件に合わなかったラベルも、Hook を止めて有効に戻した後に開くと `before-hook` と出る
 - waitUntil が切れると行が `pending` のまま残る。そのときは同じ delivery を GitHub の App の設定（Advanced）から送り直しても、受け口が duplicate で返すので呼ばない。ラベルを付け直す

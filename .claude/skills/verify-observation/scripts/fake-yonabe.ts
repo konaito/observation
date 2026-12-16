@@ -1,4 +1,4 @@
-// 偽の Yonabe（POST /api/runs と GET /api/runs/:id）。yonabe-local.sh が手元の開発サーバーの YONABE_URL に向ける。
+// 偽の Yonabe（POST /api/runs、POST /api/runs/:id/messages、GET /api/runs、GET /api/runs/:id）。yonabe-local.sh と executions-local.sh が、手元の開発サーバーの YONABE_URL や HOOK_TARGETS に向ける。
 // 応え方は送られた repo の名前の最後の「-」の後で決める（example/yb-<RUN>-s429 なら 429）。受けた要求は1行1件の JSON で LOG に追記する。
 // 使い方: bun fake-yonabe.ts <port> <log.jsonl>
 import { appendFileSync } from "node:fs"
@@ -13,6 +13,15 @@ const byIssue = new Map<string, any>()
 const runs = new Map<string, any>()
 let seq = 0
 
+// 応え方が step か ask の run は、Hook が読むたびに進む。画面（/item）の読み直しでは進めない
+function advance(run: any) {
+  const pr = { state: "done", prNumber: 99, prUrl: `https://github.com/${run.repo}/pull/99` }
+  const mode = run.repo.split("-").pop()
+  if (run.answers) Object.assign(run, pr)
+  else if (mode === "step") Object.assign(run, run.state === "queued" ? { state: "running" } : pr)
+  else if (mode === "ask") Object.assign(run, { state: "failed", error: { kind: "needs-input", message: "A と B のどちらにするか" } })
+}
+
 function newRun(repo: string, issue: number) {
   seq++
   const id = `r_fake${String(seq).padStart(4, "0")}`
@@ -26,7 +35,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 Bun.serve({
   port: Number(portArg),
   hostname: "127.0.0.1",
-  idleTimeout: 60,
+  idleTimeout: 200,
   async fetch(req) {
     const url = new URL(req.url)
     const text = req.method === "POST" ? await req.text() : ""
@@ -43,21 +52,31 @@ Bun.serve({
       hasAccessSecret: !!req.headers.get("cf-access-client-secret"),
       bearer: (req.headers.get("authorization") ?? "").startsWith("Bearer yon_"),
       lang: req.headers.get("accept-language"),
+      execution: req.headers.get("x-observation-execution"),
       body,
     }
     appendFileSync(log, JSON.stringify(entry) + "\n")
     const refuse = (status: number, code: string, en: string, ja: string, extra = {}) => json(status, { error: entry.lang === "ja" ? ja : en, code, ...extra })
 
+    if (req.method === "GET" && url.pathname === "/api/runs") return json(200, { runs: [...runs.values()].filter((r) => r.repo === url.searchParams.get("repo")) })
     const m = /^\/api\/runs\/(r_[A-Za-z0-9]+)$/.exec(url.pathname)
     if (req.method === "GET" && m) {
       const run = runs.get(m[1])
       // done で終わる repo の run は、読んだときに終わって PR が出ている
       if (run && run.repo.endsWith("-done")) Object.assign(run, { state: "done", prNumber: 99, prUrl: `https://github.com/${run.repo}/pull/99` })
+      if (run && entry.execution) advance(run)
       return run ? json(200, { run }) : json(404, { error: "no run" })
     }
-    if (req.method !== "POST" || url.pathname !== "/api/runs") return json(404, { error: "no route" })
+    const asked = /^\/api\/runs\/(r_[A-Za-z0-9]+)\/messages$/.exec(url.pathname)
+    if (req.method !== "POST" || (url.pathname !== "/api/runs" && !asked)) return json(404, { error: "no route" })
     if (!entry.hasAccessId || !entry.hasAccessSecret) return new Response("", { status: 302, headers: { location: "https://fake.cloudflareaccess.invalid/login" } })
     if (!entry.bearer) return refuse(401, "api_token_missing", "API token required", "API トークンがありません")
+    if (asked) {
+      const before = runs.get(asked[1])
+      if (!before) return json(404, { error: "no run" })
+      const run = Object.assign(newRun(before.repo, before.issue), { threadUrl: before.threadUrl, answers: before.id })
+      return json(202, { run })
+    }
     const repo: string = body?.repo ?? ""
     const issue: number = body?.issue
     const mode = repo.split("-").pop() ?? ""
@@ -95,6 +114,9 @@ Bun.serve({
     const run = newRun(repo, issue)
     byIssue.set(issueKey, run)
     if (entry.key) byKey.set(entry.key, run)
+    // slow: 応える前に、同じ鍵の2つ目が届く間を空ける。cut: run を作ったのに、応答が届かない
+    if (mode === "slow") await Bun.sleep(1_500)
+    if (mode === "cut") await Bun.sleep(180_000)
     return json(202, { run })
   },
 })

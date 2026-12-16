@@ -55,7 +55,7 @@ test("vars の無い Worker でも、前からある source の決まりはで�
 const core = join(import.meta.dir, "../../src/core")
 const coreFiles = (readdirSync(core, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(join(core, f), "utf8"))
 
-test("Event を書く今の source に、決まりの漏れが無い。漏れた source の値は Hook の要求から消える", () => {
+test("Event を書く今の source に、決まりの漏れが無い。漏れた source の値は Hook の要求から消える", async () => {
   const env = vars(example)
   const made = sourceBoundaries(env)
   const request = { method: "POST", path: "/api/events", pathname: "/api/events", contentType: "application/json", fetchSite: undefined }
@@ -64,7 +64,7 @@ test("Event を書く今の source に、決まりの漏れが無い。漏れた
   // Core が SQL の中で書く source は、INSERT INTO observation_events の次の SELECT の最初の値
   const writtenInSql = coreFiles.flatMap((text) => [...text.matchAll(/INSERT (?:OR IGNORE )?INTO observation_events[^)]*\)[\s"+`]*SELECT '([a-z-]+)'/g)].map((m) => m[1]))
   const deps = { targets: { notify: { origin: "https://notify.example.com" } }, secrets: {}, fetch: async () => new Response() }
-  const polled = pollers({ WATCHES: env.WATCHES }, deps).map((p) => p.adapter.id)
+  const polled = (await pollers({ WATCHES: env.WATCHES }, deps)).map((p) => p.adapter.id)
 
   expect(pushed).toEqual(["manual", "ci"])
   expect([...new Set(writtenInSql)].sort()).toEqual(["execution", "hook", "intervention", "source"])

@@ -42,6 +42,7 @@ const TOKEN_RULES: Rule[] = [
   { path: "/api/resources/*", read: ["api", "hook"] },
   { path: "/api/relations", read: ["api", "hook"] },
   { path: "/api/ai", read: ["api", "hook"] },
+  { path: "/api/sources", read: ["api", "hook"] },
 ]
 
 // 権限を分ける前からある口。配ったトークンで動いている呼び出しを変えないよう、メソッドも書き方も問わず前と同じに扱う
@@ -82,6 +83,15 @@ function decodable(pathname: string): boolean {
   } catch {
     return false
   }
+}
+
+// Source の id の形（lib/settings.ts）。届いた URL のままの pathname で見るので、%68 のように書き方を変えた path は当たらない
+const SOURCE_WEBHOOK = /^\/webhook\/([a-z][a-z0-9-]{1,31})$/
+
+/** POST /webhook/<id> の id。Access の外に出すのは、この id が sources にある Webhook の種類の実体のときだけ（docs/design/phase-4-sources.md の3.5） */
+export function sourceWebhookId(method: string, pathname: string): string | null {
+  if (method !== "POST") return null
+  return SOURCE_WEBHOOK.exec(pathname)?.[1] ?? null
 }
 
 /** 人は Access のポリシーが通した時点で全部を呼べる。/api/ への書き込みだけ、ログイン中のブラウザで開いた別のサイトから送られたものを断る */
