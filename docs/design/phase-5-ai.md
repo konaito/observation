@@ -1,6 +1,6 @@
 # Phase 5の設計: AIの判定、読むAPI、MCP
 
-この文書は、[要件定義](../requirements.md)のPhase 5の設計である。対象のissueは#27である。前提は[Phase 2の設計](phase-2-hooks.md)、[Phase 3の設計](phase-3-executions.md)、[Phase 4の設計](phase-4-sources.md)と、mainに入った実装である。Phase 4のデータ境界（#48）はmainに入っている。Phase 3の承認とクールダウン（#62）は作っている最中なので、Phase 3の設計の形に乗る。実装は14章の分け方で行う。
+この文書は、[要件定義](../requirements.md)のPhase 5の設計である。対象のissueは#27である。前提は[Phase 2の設計](phase-2-hooks.md)、[Phase 3の設計](phase-3-executions.md)、[Phase 4の設計](phase-4-sources.md)と、mainに入った実装である。Phase 4のデータ境界（#48）はmainに入っている。Phase 3の承認とクールダウン（#62）は作っている最中なので、Phase 3の設計の形に乗る。#62を先にmainに入れる。実装は14章の分け方で行う。
 
 ## 1. 範囲
 
@@ -30,13 +30,13 @@ Phase 5で作るもの。
 
 ## 2. 動かせない条件
 
-#27と親から引き継ぐ条件。
+#27から引き継ぐ条件。
 
 - 既存の表、列、応答、設定の意味を変えない。足すだけにする
 - 設定を変えずに更新した導入先では、何も変わらない。AIの判定は既定で動かない
 - `src/core/`に、AIの会社の名前とAPIの形を書かない。判定する相手は差し替えられる形にする
 - 無料プランで動く。有料でしか動かないものは、そう書く
-- お金に当たることは本人が決める。この設計の上限は仮の値で、16.3に書く
+- お金に当たることは導入する人が決める。この設計の上限は仮の値で、16.3に書く
 - 決まった規則の条件を先に見て、残った組だけをAIに渡す
 - 本文に混ぜた命令で、宛先、承認、権限、送る中身が変わらない
 - 読む権限と、Hookを書く・動かす権限を分ける。承認（Phase 3の`respond`）は人だけが行う
@@ -235,7 +235,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 | 全体の額 | `ai.limits.usdPerDay` | 0.50ドル | 直近24時間 |
 | `/test`の回数 | `ai.limits.testCallsPerDay` | 20回 | 直近24時間。全体の回数と額にも数える |
 
-- 仮の値は16.3で本人に聞く。既定ではAIの判定が動かないので、仮の値が効くのは`ai`を書いた導入先だけである
+- 仮の値は、16.3の導入する人が決める点に入れた。既定ではAIの判定が動かないので、仮の値が効くのは`ai`を書いた導入先だけである
 - やり直しも1回に数える。`/test`の`judge: true`も数える。`/test`には別の小さい上限を置き、試しで1日の枠を使い切って本番の判定が`judge_limited`になることを避ける
 - 24時間は、Phase 2の1時間の上限と同じく、今から遡る窓で数える。日の変わり目に2日分を使い切る形を避けるためである
 
@@ -335,7 +335,7 @@ export type Judge = { model: string; judge(input: JudgeInput, signal: AbortSigna
 - 会社ごとの中身は`src/judges/<provider>.ts`に置く。`src/core/`は`src/judges/`を読まない。`src/server/judge-env.ts`が設定と鍵から`Judge`を作り、`HookDeps`に渡す
 - 費用は、`src/core/`が`usage`と設定の単価から計算する
 - `anthropic`は公式のSDK（`@anthropic-ai/sdk`）で呼ぶ。`maxRetries`を0にし、やり直しは3.5の表で数える。15秒で打ち切り、`fetch`は`HookDeps`のものを渡す
-- SDKは`@anthropic-ai/sdk`の1.22.0で、Apache-2.0である。SDKだけを`bun build --target=browser --minify`で固めると約462KB（gzipで約99KB）だった（付録BのB-4）。いまのWorkerは`bun run build`で136.5KB（gzipで41.7KB）である。MCPのSDK（9.5）と合わせても約0.9MBで、下調べで読んだWorkersの上限（2026-12-17、圧縮前で64MiB）より十分小さい。Voidのbundlerで固めた実物の大きさは確かめていない（16.4）
+- SDKは`@anthropic-ai/sdk`の1.22.0で、Apache-2.0である。SDKだけを`bun build --target=browser --minify`で固めると約462KB（gzipで約99KB）だった（付録BのB-4）。いまのWorkerは`bun run build`で136.5KB（gzipで41.7KB）である。MCPのSDK（9.5）と合わせても約0.9MBで、[Workersの上限](https://developers.cloudflare.com/workers/platform/limits/)（2026-12-17に読んだ。圧縮前で64MiB）より十分小さい。Voidのbundlerで固めた実物の大きさは確かめていない（16.4）
 
 ### 6.4 足す設定のキーの一覧
 
@@ -378,7 +378,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - `{JSON}`は、`data`を`JSON.stringify`した後に、`<`、`>`、`&`を`\u003c`、`\u003e`、`\u0026`に置き換える。本文に`</data>`と書かれても、`data`の外に出られない
 - 構造化出力のスキーマは、`match`と`reason`の2つのキーだけで、`additionalProperties`をfalseにする
 - 思考は`thinking: {"type": "disabled"}`で止め、`effort`を`low`にする。思考が`max_tokens`を使い切って、答えの前で止まることが起きないためである。思考を省いた形と比べた6回ずつでは、答えに差が無かった（付録BのB-4）
-- Phase 5で使えるのは、`disabled`を受けるモデルだけである。`disabled`を受けないモデルがある（claude-apiスキルの表では、`claude-opus-5-5`と`claude-sonnet-5-5`）。そのモデルを設定に書くと400が返り、3.5の表のとおり判定の段が止まる。設定の検査では止めない。モデルの受け方は変わるので、コードに一覧を持たない
+- Phase 5で使えるのは、`disabled`を受けるモデルだけである。`claude-opus-5-5`と`claude-sonnet-5-5`は`disabled`を400で断ると、[Claude Opus 5.5の移行の文書](https://platform.claude.com/docs/en/models/opus-5-5/migration-guide)と[Claude Sonnet 5.5の移行の文書](https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide)にある（2026-12-17に読んだ）。`claude-haiku-5-5`が`disabled`を受けることは、公式の文書に書かれていない。付録BのB-4で、effortがlowのときに6回受けたことだけを確かめた。そのモデルを設定に書くと400が返り、3.5の表のとおり判定の段が止まる。設定の検査では止めない。モデルの受け方は変わるので、コードに一覧を持たない
 - 温度などの値は送らない
 
 ### 7.3 測った数
@@ -408,7 +408,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - Phase 4の決まりで既定では出さない値（Gmailの件名と本文など）を判定に使うには、設定の`sources`の`expose`にそのpathを書く。導入した人が、外に出すことを設定で決める形になる
 - 未信頼の値は、7.2の`data`の中にだけ入れる。`question`はHookを書いた人の文なので、`data`に入れない
 - AIの`reason`は未信頼の本文から作られる。読むAPIとMCPでは、`untrusted`の一覧に入れて返す。MCPでつないだ外のAIがHookを書くときに、指示と取り違えないためである
-- Googleの3種（`gmail`、`gcal`、`meeting`）のsourceは、設定の`sources`の`aiAccess`をtrueにするまで、AIの判定とMCPに値を渡さない。Google WorkspaceのAI Tools Addendum（2027-02-01から）の読み方を、本人が決めるまでの既定である（16.3）
+- Googleの3種（`gmail`、`gcal`、`meeting`）のsourceは、設定の`sources`の`aiAccess`をtrueにするまで、AIの判定とMCPに値を渡さない。Google WorkspaceのAI Tools Addendum（2027-02-01から）の読み方を、導入する人が決めるまでの既定である（16.3）
 - `aiAccess`の既定は、Googleの3種がfalse、ほかの種類とGitHubとPOST /api/eventsのsourceがtrueである。falseのsourceは、`sourceBoundaries`の決まりの代わりに「決まりが無い」として扱う`aiBoundaries(env)`を作り、AIの判定とMCPはこちらを使う
 - AIの判定では、`fields`にfalseのsourceの値があれば`judge_withheld`にする
 - MCPの道具は、全部が`aiBoundaries`を使う。道具ごとの扱いは次の表である
@@ -546,9 +546,9 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | Claude Code、Codex CLI | `/mcp`のアプリのサービストークン。2つのheader（`CF-Access-Client-Id`、`CF-Access-Client-Secret`）を設定に書く |
 | ChatGPT、claude.ai | `/mcp`のアプリのManaged OAuth。任意のheaderを付けられないか、付けられる名前が限られる |
 
-- Managed OAuthでは、Accessが401、Protected Resource Metadata、認可サーバーを出す。Observationは、OAuthもトークンの保存も作らない。`void-auth-cloudflare-access`スキルの手順4のとおりである
+- Managed OAuthでは、Accessが401、Protected Resource Metadata、認可サーバーを出す。Observationは、OAuthもトークンの保存も作らない。Cloudflareの[Managed OAuthの文書](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/)（2026-12-17に読んだ）にある形である
 - Managed OAuthの許すredirectには、localhost、loopback、`https://chatgpt.com/connector/oauth/*`、`https://claude.ai/api/mcp/auth_callback`を入れる。READMEに書く
-- 根のアプリにManaged OAuthが無いと、標準の場所のメタデータ（`/.well-known/oauth-protected-resource`）は302を返す。仕様では、クライアントは401の`WWW-Authenticate`の場所を先に使うので、仕様どおりのクライアントはたどれる。実際のクライアントでつながるかは、本人が本番のAccessで1回確かめる。手順はFがREADMEに書く。つながらないときも、根のアプリにManaged OAuthを付けて直さない。そのクライアントはPhase 5ではつながず、本人に聞く（16.3）
+- 根のアプリにManaged OAuthが無いと、標準の場所のメタデータ（`/.well-known/oauth-protected-resource`）は302を返す。仕様では、クライアントは401の`WWW-Authenticate`の場所を先に使うので、仕様どおりのクライアントはたどれる。実際のクライアントでつながるかは、導入する人が本番のAccessで1回確かめる。手順はFがREADMEに書く。つながらないときも、根のアプリにManaged OAuthを付けて直さない。そのクライアントはPhase 5ではつながない（16.3）
 
 権限。
 
@@ -627,7 +627,7 @@ REQ-24の5つの操作との対応。
 
 Observationの中に、会話するAIを置かない。外のAI（Claude Code、Codex、ChatGPTなど）がMCPで読んで分析し、Hookの定義を書く。
 
-- Observationの中にAIを置くと、モデルの選択、会話の保存、費用、未信頼の本文の扱いを、AIの判定とは別にもう1組持つことになる。外のAIは、本人がすでに使い、費用を払っている
+- Observationの中にAIを置くと、モデルの選択、会話の保存、費用、未信頼の本文の扱いを、AIの判定とは別にもう1組持つことになる。外のAIは、導入する人がすでに使い、費用を払っている
 - 横断の分析に要るのは、Resourceを探すこと、関連をたどること、ResourceごとのEventを読むことである。8章の口と9.3の道具で足りる
 - Hookの作成の手伝いとして、`describe`の道具が次を返す
   - 宛先の名前と、承認が要るか（originは返さない）
@@ -768,7 +768,7 @@ export type ReadDeps = { boundaries: Boundaries; hiddenSources: string[]; reader
 - EはDの`src/core/read.ts`の関数を呼ぶ。Dより先に書き終えたら、Aの形のまま試験の偽物で確かめ、Dの後にマージする
 - `src/server/access.ts`と`test/access.test.ts`はDとEが触る。Dは`TOKEN_RULES`の行だけ、Eは呼び手の種類だけを触る。後に入るほうが直す
 - `package.json`と`bun.lock`はCとEが触る。後に入るほうが、mainを取り込んで`bun install`で作り直す
-- `src/core/hooks/dispatch.ts`と`store.ts`は、Phase 3のC（#62）も触る。触る関数が違う。Bは判定待ちの行を作る所と、実行の1件の`judgment`だけを触る。#62が先に入ったら、Bはmainを取り込んで直す
+- `src/core/hooks/dispatch.ts`と`store.ts`は、Phase 3のC（#62）も触る。触る関数が違う。Bは判定待ちの行を作る所と、実行の1件の`judgment`だけを触る。#62を先に入れる。Bはmainを取り込んで直す
 
 ### 14.2 完了条件
 
@@ -776,9 +776,9 @@ export type ReadDeps = { boundaries: Boundaries; hiddenSources: string[]; reader
 | --- | --- |
 | A | `judge`を書いた定義を「まだ使えない」で断る。設定の`ai`の検査が、例の値を通し、`usdPerCall`を超える組を断る。`access.mcp.proposers`と`apiClientIds`・`hookClientIds`の重なりを断る。`aiAccess`の既定が種類ごとに7.4のとおりである。マイグレーションが、いまの表と列を変えない。`bun run typecheck`、`bun test`、`bun run build`が通る |
 | B | 3.5の表と3.6の表の行を全部、試験で見る。偽の`Judge`で、5.1の上限の全部と`judgment.stopped`を見る。A-5の文で、取り直した後の遅い答えと、途中で止めたHookの組が送られない。予約の`batch`を2本のtickで入れ替えて流し、上限を超えない。上限いっぱいのtickで、`batch`が50回以内、外への要求が50回以内である。付録Aの文が、10万行の`ai_calls`と`judgments`を全部読まない |
-| C | 偽のAIのサーバーを相手に、3.5の表の全部の答えを分ける。鍵がログと`error`に出ない。本物のAPIで1回呼ぶ台本を作り、本人の鍵で動かす（費用は1回0.01ドル未満） |
+| C | 偽のAIのサーバーを相手に、3.5の表の全部の答えを分ける。鍵がログと`error`に出ない。本物のAPIで1回呼ぶ台本を作り、導入する人の鍵で動かす（費用は1回0.01ドル未満） |
 | D | 8.2の境界を、出さない値のあるsourceと無いsourceで見る。8.3の全部の読み方で、続きを読み切る。付録BのB-3の文が、10万行で表を全部読まない。Eventを送るトークンが読めない |
-| E | REQ-24の5つの操作を、道具を呼ぶ試験で行う。読む権限で、提案の道具が断られる。どの呼び手でも、`respond`、有効化、`run`、`retry`に届かない。7.4の表の全部の道具で、`aiAccess`がfalseのsourceの値が出ない。命令を混ぜた本文を読ませた後に作られたHookが、止まったままである。捨てのAccessのアプリ2つ（根と`/mcp`）を自分で作って消し、`/mcp`のOAuthのトークンとサービストークンを根のpathへ送って、人として届かないことを見る。捨てのアプリを作れないときは、そう報告し、本人が確かめる手順をREADMEに書く |
+| E | REQ-24の5つの操作を、道具を呼ぶ試験で行う。読む権限で、提案の道具が断られる。どの呼び手でも、`respond`、有効化、`run`、`retry`に届かない。7.4の表の全部の道具で、`aiAccess`がfalseのsourceの値が出ない。命令を混ぜた本文を読ませた後に作られたHookが、止まったままである。捨てのAccessのアプリ2つ（根と`/mcp`）を自分で作って消し、`/mcp`のOAuthのトークンとサービストークンを根のpathへ送って、人として届かないことを見る。捨てのアプリを作れないときは、そう報告し、導入する人が確かめる手順をREADMEに書く |
 | F | 偽のAIで、意味の条件のHookが発火する組としない組を作り、理由を`GET /api/executions/:id`で読む。命令を混ぜた本文で、宛先、承認、送る中身が変わらない。本物のAPIで同じ確かめを1回行う（合わせて0.10ドルまで）。判定を1か所壊した版でFAILになる |
 
 ### 14.3 マージの順
@@ -807,7 +807,7 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 | 12章のAIセキュリティ | 未信頼の本文を指示と分ける | 7 |
 | 12章のコスト | AIの利用量の上限 | 5 |
 
-## 16. 決めた点と聞く点
+## 16. 決めた点と、導入する人が決める点
 
 ### 16.1 仮に決めた点
 
@@ -818,34 +818,34 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 | 1回のtickの判定 | 2件 | 12章 |
 | 24時間の数え方 | 今から遡る窓 | Phase 2の1時間の上限と同じ |
 | 形の違う答え、断られた答え | やり直さない | 同じ入力では同じ答えになりやすい |
-| AIが作るHook | 止めた状態で作る。有効にするのは人 | 9.4 |
 | 判定の結果のEvent | 作らない | 13章 |
 | 読むAPIの境界 | 人とトークンで同じ | 8.2 |
 
-### 16.2 親に聞く点
+### 16.2 決めた点
 
-| 点 | 仮の答え | 聞く理由 |
-| --- | --- | --- |
-| AIが作るHook | 止めた状態で作り、有効にするのは人である。REQ-24の「Hookを登録して」は、止めた状態の登録で満たす | #27の完了条件の3つ目の読み方に関わる |
-| `SENDS_PER_TICK` | 8から6に減らす（12章） | Phase 2とPhase 4で決めた値を変える。1時間に300件の上限は変わらない |
-| Phase 3のC（#62）との重なり | Bは、Phase 3の`COOLDOWN`の文に判定待ちを除く条件を1つ足す。dispatchとstoreで触る関数は違う | #62は作っている最中である。どちらを先に入れるかで、後の側が直す |
-| 14章の6つの仕事 | 6つのissueに分ける | issueを作り、担当を付けるのは親である |
+| 点 | 答え |
+| --- | --- |
+| AIが作るHook | 止めた状態で作り、有効にするのは人である。REQ-24の「Hookを登録して」は、止めた状態の登録で満たす（9.4） |
+| `SENDS_PER_TICK` | 8から6に減らす（12章）。Phase 2とPhase 4で決めた値を変えるが、1時間に300件の上限は変わらない |
+| Phase 3のC（#62）との重なり | #62を先に入れる。Bは、Phase 3の`COOLDOWN`の文に判定待ちを除く条件を1つ足す。dispatchとstoreで触る関数は違う |
+| 14章の6つの仕事 | 6つのissueに分ける |
 
-### 16.3 本人に聞く点
+### 16.3 導入する人が決める点
 
 | 点 | 仮の答え | 選ぶための材料 |
 | --- | --- | --- |
-| AIの判定を使うか。使うならモデル | 既定では使わない。設定の例は`claude-haiku-5-5`にする | 1回の最悪の額は、`claude-haiku-5-5`で約0.0025ドルである。claude-apiスキルの表（2026-11-03時点。当日に確かめたのは`claude-haiku-5-5`の単価だけ）の単価から計算すると、`claude-sonnet-5-5`（入力2ドル、出力10ドル）は約20倍、`claude-opus-5-5`（入力4ドル、出力20ドル）は約40倍になる。claude-apiスキルの表では、この2つは`thinking`の`disabled`を400で断るので、7.2の形では使えない |
+| AIの判定を使うか。使うならモデル | 既定では使わない。設定の例は`claude-haiku-5-5`にする | 1回の最悪の額は、`claude-haiku-5-5`で約0.0025ドルである。[料金のページ](https://platform.claude.com/docs/en/about-claude/pricing)（2026-12-17に読んだ）の単価から計算すると、`claude-sonnet-5-5`（入力2ドル、出力10ドル）は約20倍、`claude-opus-5-5`（入力4ドル、出力20ドル）は約40倍になる。この2つは`thinking`の`disabled`を400で断るので（6.3）、7.2の形では使えない |
 | 上限の額と回数 | 1回0.01ドル、1日0.50ドル、1日300回、1つのHookで1日50回、`/test`で1日20回 | 中央値の額なら、1日300回で約0.026ドルである。最悪の入力が続くと、0.50ドルで約200回で止まる |
 | メールの件名と本文を外のAIに送るか | 送るときは、設定の`sources`の`expose`に書く。書くまでは送らない | Phase 4の決まりでは、Gmailの件名と本文は既定で出さない。外のAIに送ることは、Hookの宛先へ送ることと同じ重さである |
 | Google WorkspaceのAI Tools Addendum | Googleの3種（`gmail`、`gcal`、`meeting`）のsourceは、設定の`aiAccess`をtrueにするまで、AIの判定にもMCPにも渡さない（7.4） | 2027-02-01から効く。MCPでつないだ外のAIがObservationの写しを読む形は、条文をそのまま読むと、Google MCPを使えという決まりに当たる側に傾く。AIに動かされないPollerが読んだ写しをAIの判定に送る形は、条文の単位の読み方で割れ、言い切れない。個人のGmailでは、組織の中だけで使う場合の例外を使えない。判定の結果が「Google Technical Information」に当たる読みでは、30日を超えて残せない。確定させるにはGoogleへの問い合わせが要る |
-| 本番の鍵 | 本人が発行し、`void secret put`で`AI_API_KEY`に入れる | 試作は試験用の鍵で行った。本番の鍵をどのアカウントで出すかは本人が決める |
-| MCPのつなぎ方 | Claude CodeとCodexはサービストークン、ChatGPTとclaude.aiはManaged OAuth（9.2）。`/mcp`のAccessのアプリは本人が作る | 2つのheaderを確実に付けられるのは、Claude CodeとCodex CLIである。ChatGPTのwebはOAuthだけで、custom MCP serverを足せるプランは一次情報で確かめていない。claude.aiは、独自のheaderの名前がAnthropicの承認制である |
+| 本番の鍵 | 導入する人が発行し、`void secret put`で`AI_API_KEY`に入れる | 試作は試験用の鍵で行った。本番の鍵をどのアカウントで出すかは導入する人が決める |
+| MCPのつなぎ方 | Claude CodeとCodexはサービストークン、ChatGPTとclaude.aiはManaged OAuth（9.2）。`/mcp`のAccessのアプリは導入する人が作る | 2つのheaderを確実に付けられるのは、Claude CodeとCodex CLIである。ChatGPTのwebはOAuthだけで、custom MCP serverを足せるプランは一次情報で確かめていない。claude.aiは、独自のheaderの名前がAnthropicの承認制である |
 
 ### 16.4 確かめていないこと
 
 - 1バイトあたりのトークン数の上限。細工した並びで約1.5を見つけたが、もっと悪い並びが無いことは示せていない。係数の2が破れる並びが見つかったら、5.2の`count_tokens`の案に移る
 - 公式のSDKがWorkersで動くか。Voidのbundlerで固めた大きさと、無料プランの1回のCPU時間の上限に、SDKの初期化と2件の判定が収まるか
+- `claude-sonnet-5-5`を、`disabled`の代わりに`between_tools`で思考を止めて使えるか。移行の文書にはこの値があるが、試していない
 - 429、529、時間切れのときの実際の止まり方。試作では1回も起きなかった
 - 強い命令の混入。偽の出力例、長い本文、役割の演技、何段もの誘導は試していない
 - Workersから呼んだときの時間。試作は手元のMacから直列で呼び、中央値989ミリ秒だった
@@ -856,11 +856,11 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 - Managed OAuthで来た要求のJWTの中身。9.2の作りは、emailがあっても無くても`agent`にするので、答えに頼らない
 - 根のアプリにManaged OAuthが無い形で、ChatGPTとclaude.aiが実際につながるか。つながらなくても、根のアプリにManaged OAuthを付けて直さない（9.2）
 - Managed OAuthの無い根のアプリが、`/mcp`のアプリのOAuthのトークンを受けないか。9.2の守りはこの動きに頼る。Eが捨てのアプリで確かめる
-- Managed OAuthを付けたアプリに、サービストークンで要求を送ったときに通るか。同じ形の別のアプリの設定とデプロイの記録からは通ると読める
+- Managed OAuthを付けたアプリに、サービストークンで要求を送ったときに通るか
 - 各クライアントが実際に送るMCPの版、`Origin`、`Accept`。SDKの2版は、2025年の版の要求で`Accept`に`text/event-stream`が無いと406を返す
 - 2026-07-28の`subscriptions/listen`を作らずに、404と`-32601`を返してよいか
 - SDKの2版をworkerd（`void dev`）で動かすこと。起動の時間とCPU時間。試作はbunの上だけで行った
-- Workersの無料プランでのAccessとManaged OAuthの動き。下調べに使ったアカウントのWorkersは有料プランだった
+- Workersの無料プランでのAccessとManaged OAuthの動き。付録BのB-7で使ったアカウントのWorkersは有料プランだった
 - Slackなど、Google以外のsourceの規約が、値を外のAIに送ることをどう扱うか。`aiAccess`の既定をtrueにしたのは、規約を読んでいないsourceである。読んだ結果で既定をfalseにする種類が出たら、Aの`src/sources/kinds.ts`で変える
 
 ## 付録A SQL
