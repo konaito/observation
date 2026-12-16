@@ -9,7 +9,7 @@ import { listInterventions } from "../intervention-api"
 import { argsIn, type Args } from "./args"
 import { CATALOG } from "./catalog"
 import { describe } from "./describe"
-import { isHidden, originsOf, shieldExecution, shieldIntervention } from "./shield"
+import { hiddenExecutions, shieldExecution, shieldIntervention } from "./shield"
 import { testForAgent } from "./test-hook"
 import { readHook } from "../../core/hooks/store"
 
@@ -58,8 +58,8 @@ const isTool = (name: string): name is ToolName => Object.hasOwn(TOOLS, name)
 const creatorOf = (caller: Agent): Agent => ({ ...caller, id: `mcp:${caller.id ?? ""}` })
 
 async function shieldedExecutions(call: ToolCall, views: Record<string, unknown>[]) {
-  const origins = await originsOf(call.exec, views.map((view) => String(view.id)))
-  return views.map((view) => shieldExecution(view, isHidden(call.hooks.boundaries, origins.get(String(view.id)))))
+  const hidden = await hiddenExecutions(call.exec, call.hooks.boundaries, views.map((view) => String(view.id)))
+  return views.map((view) => shieldExecution(view, hidden.has(String(view.id))))
 }
 
 async function run(call: ToolCall, name: ToolName, args: Args): Promise<ToolResult> {
@@ -94,9 +94,8 @@ async function run(call: ToolCall, name: ToolName, args: Args): Promise<ToolResu
       const reply = await listInterventions(exec, call.hooks.boundaries, strings(args), call.hooks.now())
       if (reply.status >= 400) return asResult(reply)
       const views = reply.body.interventions as Record<string, unknown>[]
-      const origins = await originsOf(exec, views.map((view) => String(view.executionId)))
-      const hidden = (view: Record<string, unknown>) => isHidden(call.hooks.boundaries, origins.get(String(view.executionId)))
-      return success({ interventions: views.map((view) => shieldIntervention(view, hidden(view), call.hooks.boundaries)) })
+      const hidden = await hiddenExecutions(exec, call.hooks.boundaries, views.map((view) => String(view.executionId)))
+      return success({ interventions: views.map((view) => shieldIntervention(view, hidden.has(String(view.executionId)), call.hooks.boundaries)) })
     }
     case "list_hooks":
       return asResult(await listHooks(exec))

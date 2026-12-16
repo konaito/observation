@@ -9,26 +9,27 @@ import type { HookDefinition } from "../../core/hooks/types"
 import { SCHEDULE_SOURCE } from "../../core/hooks/schedule"
 import { testHook } from "../hook-api"
 import type { ToolCall, ToolResult } from "./tools"
+import { hiddenExecutions } from "./shield"
 import { usability } from "./usable"
 
-type Tried = { id: number; source: string; resourceId: string | null; resourceSource: string | null }
+type Tried = { id: number; source: string; cause: string | null; resourceId: string | null; resourceSource: string | null }
 
 const failure = (error: string): ToolResult => ({ ok: false, error: JSON.stringify({ error }) })
 const NO_EVENT = failure("その id の Event は無い")
 
-const FROM_EVENTS = "SELECT o.id AS id, o.source AS source, o.resource_id AS resourceId, r.source AS resourceSource FROM"
+const FROM_EVENTS = "SELECT o.id AS id, o.source AS source, o.cause_execution_id AS cause, o.resource_id AS resourceId, r.source AS resourceSource FROM"
 const WITH_RESOURCE = "o LEFT JOIN resources r ON r.id = o.resource_id"
 
 /** tryHook（src/core/hooks/try.ts）が試すのと同じ Event。時刻の Hook を eventId なしで試すときは、実物に無い id 0 の Event を作る */
 async function eventsToTry(call: ToolCall, definition: HookDefinition, eventId: number | undefined): Promise<Tried[]> {
   const { trigger } = definition
-  if (eventId === undefined && "schedule" in trigger) return [{ id: 0, source: SCHEDULE_SOURCE, resourceId: null, resourceSource: null }]
+  if (eventId === undefined && "schedule" in trigger) return [{ id: 0, source: SCHEDULE_SOURCE, cause: null, resourceId: null, resourceSource: null }]
   const statement =
     eventId !== undefined
       ? { sql: `${FROM_EVENTS} observation_events ${WITH_RESOURCE} WHERE o.id = ?`, params: [eventId] }
       : {
           sql:
-            `${FROM_EVENTS} (SELECT id, source, resource_id FROM observation_events WHERE id > (SELECT max(id) FROM observation_events) - ${RECENT_EVENTS} ` +
+            `${FROM_EVENTS} (SELECT id, source, cause_execution_id, resource_id FROM observation_events WHERE id > (SELECT max(id) FROM observation_events) - ${RECENT_EVENTS} ` +
             `AND type IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT ${TRIED_EVENTS_MAX}) ${WITH_RESOURCE}`,
           params: [JSON.stringify("event" in trigger ? [trigger.event].flat() : [])],
         }
@@ -55,7 +56,9 @@ export async function testForAgent(call: ToolCall, id: string, eventId: number |
   const { definition } = found.hook
   const paths = [...conditionPaths(definition.conditions), ...actionPaths(definition.action)].filter((path) => path.startsWith("event.") || path.startsWith("resource."))
   const events = await eventsToTry(call, definition, eventId)
-  if (events.some((event) => isUnknownSource(call.hooks.boundaries, event.source)))
+  // 実行から生まれた Event は、元のきっかけが隠す source なら、MCP の読む道具と同じく無いものとして扱う
+  const hiddenCauses = await hiddenExecutions(call.exec, call.hooks.boundaries, events.flatMap((event) => event.cause ?? []))
+  if (events.some((event) => isUnknownSource(call.hooks.boundaries, event.source) || (event.cause !== null && hiddenCauses.has(event.cause))))
     return eventId !== undefined ? NO_EVENT : failure("trigger に当たる直近の Event に、AI に渡さない source のものがある。eventId で Event を選んで試す")
   for (const event of events) {
     const reason = refusal(call, paths, event)

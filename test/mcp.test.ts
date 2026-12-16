@@ -64,11 +64,20 @@ const error = (result: ToolResult) => {
 }
 
 let dedup = 0
-function addEvent(db: Database, row: { source: string; type: string; resource?: string | null; payload?: unknown; after?: unknown }): number {
+function addEvent(db: Database, row: { source: string; type: string; resource?: string | null; payload?: unknown; after?: unknown; cause?: string }): number {
   return Number(
     db
-      .prepare("INSERT INTO observation_events (source, type, dedup_key, resource_id, occurred_at, received_at, after, payload) VALUES (?, ?, ?, ?, 1, ?, ?, ?)")
-      .run(row.source, row.type, `d${++dedup}`, row.resource ?? null, Date.now(), row.after === undefined ? null : JSON.stringify(row.after), row.payload === undefined ? null : JSON.stringify(row.payload)).lastInsertRowid,
+      .prepare("INSERT INTO observation_events (source, type, dedup_key, resource_id, occurred_at, received_at, after, payload, cause_execution_id) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)")
+      .run(
+        row.source,
+        row.type,
+        `d${++dedup}`,
+        row.resource ?? null,
+        Date.now(),
+        row.after === undefined ? null : JSON.stringify(row.after),
+        row.payload === undefined ? null : JSON.stringify(row.payload),
+        row.cause ?? null,
+      ).lastInsertRowid,
   )
 }
 
@@ -328,6 +337,48 @@ describe("test_hook は、AI に出さない値を読む定義を試さない（
     const readsResource = value(await w.use("create_hook", { definition: definition({ conditions: [{ path: "resource.state", op: "eq", value: "open" }] }) })).hook
     expect(JSON.parse(error(await w.use("test_hook", { id: readsResource.id, eventId: crossEvent }))).error).toBe("resource.state は、AI に渡さない source の値を読む")
     noSecrets(w.outputs)
+  })
+})
+
+describe("実行から生まれた Event は、元のきっかけまでさかのぼって判定する", () => {
+  /** 実行の結果の Event を作り、その Event をきっかけにした実行を作る。返すのは、作った実行の id と Event の id */
+  function chained(w: ReturnType<typeof world>, hook: string, from: string, name: string, source = "execution", text = SECRET_SUBJECT) {
+    const event = addEvent(w.db, { source, type: "execution.succeeded", cause: from, payload: { executionId: from } })
+    const request = { target: "notify", method: "POST", path: "/m", headers: {}, body: { subject: text }, acceptStatus: [], untrusted: [] }
+    addExecution(w.db, { id: `${hook}:${name}`, hook, event, request, excerpt: text, error: text, runId: `run-${text}` })
+    return { id: `${hook}:${name}`, event }
+  }
+
+  test("元が隠す source か、消えて分からないか、段が上限を超えた実行は隠し、元が見せる source の実行は見せる", async () => {
+    const w = world()
+    const { hook } = await seed(w)
+    const fromMail = chained(w, hook, `${hook}:mail`, "from-mail")
+    const twice = chained(w, hook, fromMail.id, "from-mail-twice")
+    const posted = chained(w, hook, `${hook}:mail`, "posted", "ci")
+    const fromGone = chained(w, hook, `${hook}:gone`, "from-gone")
+    const fromNothing = chained(w, hook, `${hook}:nothing`, "from-nothing")
+    const fromChat = chained(w, hook, `${hook}:chat`, "from-chat", "execution", "shown")
+    let last = fromChat
+    for (let step = 0; step < 6; step++) last = chained(w, hook, last.id, `deep-${step}`, "execution", step < 5 ? "shown" : SECRET_SUBJECT)
+    addIntervention(w.db, twice.id, SECRET_QUESTION, SECRET_ANSWER)
+
+    const executions = value(await w.use("list_executions", { hook, limit: 50 })).executions as Record<string, any>[]
+    const shown = (id: string) => executions.find((e) => e.id === id)!.withheld.length === 0
+    for (const { id } of [fromMail, twice, posted, fromGone, fromNothing, last]) {
+      expect({ id, shown: shown(id) }).toEqual({ id, shown: false })
+      expect({ id, shown: value(await w.use("get_execution", { id })).execution.withheld.length === 0 }).toEqual({ id, shown: false })
+    }
+    expect(shown(fromChat.id)).toBe(true)
+    expect(shown(`${hook}:deep-4`)).toBe(true)
+    const intervention = value(await w.use("list_interventions", { status: "all" })).interventions.find((i: { executionId: string }) => i.executionId === twice.id)
+    expect(intervention.withheld).toEqual(expect.arrayContaining(["intervention.question", "intervention.text"]))
+
+    const onResults = value(await w.use("create_hook", { definition: definition({ trigger: { event: "execution.succeeded" }, conditions: [] }) })).hook
+    for (const { event } of [fromMail, twice, posted, fromGone, fromNothing])
+      expect(JSON.parse(error(await w.use("test_hook", { id: onResults.id, eventId: event }))).error).toBe("その id の Event は無い")
+    expect(value(await w.use("test_hook", { id: onResults.id, eventId: fromChat.event })).results).toMatchObject([{ eventId: fromChat.event, evaluation: { matched: true } }])
+    expect(JSON.parse(error(await w.use("test_hook", { id: onResults.id }))).error).toBe("trigger に当たる直近の Event に、AI に渡さない source のものがある。eventId で Event を選んで試す")
+    noSecrets(w.outputs.filter((output) => !output.includes('"results"')))
   })
 })
 
