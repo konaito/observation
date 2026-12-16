@@ -104,9 +104,9 @@ export type InboxItem = {
 
 type HookRow = { id: string; enabled: number; stoppedReason: string | null; stoppedAt: number | null; name: string; definition: string }
 
-// 有効な Hook は ENABLED_HOOKS_MAX 個までなので、hooks を全部読んでも小さい
+// hooks を外側に固定する。JOIN のままだと SQLite が hook_versions を全部読み、版が増えるほど読む行が増える
 const HOOKS = `SELECT h.id, h.enabled, h.stopped_reason AS stoppedReason, h.stopped_at AS stoppedAt, json_extract(v.definition, '$.name') AS name, v.definition
-FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
+FROM hooks h CROSS JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
 WHERE h.id = ?1 OR h.enabled = 1 ORDER BY h.created_at, h.id`
 
 const EVENT = "SELECT e.event_id AS eventId, o.id IS NOT NULL AS kept FROM executions e LEFT JOIN observation_events o ON o.id = e.event_id WHERE e.id = ?1"

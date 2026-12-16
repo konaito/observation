@@ -8,9 +8,13 @@ import { purgeExpired } from "../../src/core/retention"
 import type { Caller } from "../../src/server/access"
 import { addHook, changeHook, startHook } from "../../src/server/hook-api"
 import { hookDeps } from "../../src/server/hook-env"
+import type { Screen } from "../../src/server/screen/context"
 import { FORM_MAX_BYTES } from "../../src/server/screen/form"
+import { readInbox, readItem } from "../../src/server/screen/inbox"
 import { pathTo } from "../../src/server/screen/nav"
 import { tick } from "../../src/server/tick"
+import type { Statement } from "../../src/core/types"
+import { personBoundaries } from "../../src/sources/boundaries"
 import { readers } from "../../src/sources/registry"
 import { migratedDatabase, sqliteD1, sqliteExecutor } from "../helpers/sqlite"
 import { elementsIn, hiddenIn, otherSchemes, PERSON, screenApp, shapeOf } from "./helpers"
@@ -522,5 +526,29 @@ describe("答えの大きさと改行", () => {
     expect(refused.status).toBe(413)
     expect(one(refused.html, "problems")).toBeDefined()
     expect(interventionRow(w.db, next.id)).toMatchObject({ status: "pending" })
+  })
+})
+
+describe("読み方", () => {
+  test("画面の文は、hooks、jobs のほかの表を全部は読まない。hook_versions も版が増えると大きくなるので読まない", async () => {
+    const w = world({ env: { WATCHES: JSON.stringify([{ id: "w", url: "https://example.com/", everyMinutes: 5 }]) } })
+    const { id } = await w.askApproval()
+    const question = await w.askAfterResult("question")
+    const sent: Statement[] = []
+    const screen: Screen = {
+      exec: { batch: (statements) => (sent.push(...statements), w.exec.batch(statements)) },
+      deps: w.deps,
+      shown: personBoundaries({ ...ENV }),
+      caller: PERSON,
+      now: Date.now(),
+    }
+    await readInbox(screen, { WATCHES: JSON.stringify([{ id: "w" }]) }, { status: "all", done: question.id })
+    await readItem(screen, id)
+    await readItem(screen, question.id)
+    const scans = sent.flatMap(({ sql, params }) =>
+      (w.db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map(({ detail }) => detail).filter((detail) => /^SCAN (?!hooks\b|h\b|json_each|jobs\b)/.test(detail)),
+    )
+    expect(sent.length).toBeGreaterThanOrEqual(8)
+    expect(scans).toEqual([])
   })
 })
