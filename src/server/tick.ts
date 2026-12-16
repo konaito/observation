@@ -27,7 +27,7 @@ export async function tick(env: HookEnv, now: number): Promise<void> {
   const { hasHooks } = await markTick(exec, now)
   if (hasHooks) for (const catchUp of catchUps) await stage(deps.log, "catch-up", () => catchUp(exec, now))
   if (hasHooks) await stage(deps.log, "schedule", () => emitSchedules(exec, now))
-  await stage(deps.log, "poll", () => runPollers(exec, pollers(env), now))
+  await stage(deps.log, "poll", () => runPollers(exec, pollers(env, deps), now))
   if (!hasHooks) return
   await stage(deps.log, "dispatch", () => dispatch(exec, deps))
   await stage(deps.log, "waiting", () => prepareWaiting(exec, deps))

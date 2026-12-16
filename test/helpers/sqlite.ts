@@ -43,3 +43,17 @@ export function migratedExecutor(): { db: Database; exec: Executor } {
   const db = migratedDatabase()
   return { db, exec: sqliteExecutor(db) }
 }
+
+/** Worker の binding の代わり。d1Executor が使う prepare と batch だけを持ち、ほかを呼ぶと投げる */
+export function sqliteD1(db: Database): { binding: D1Database; batches: Statement[][] } {
+  const exec = sqliteExecutor(db)
+  const batches: Statement[][] = []
+  const binding = {
+    prepare: (sql: string) => ({ bind: (...params: Statement["params"]) => ({ sql, params }) }),
+    async batch(statements: Statement[]) {
+      batches.push(statements)
+      return (await exec.batch(statements)).map(({ rows, changes }) => ({ results: rows, meta: { changes } }))
+    },
+  }
+  return { batches, binding: binding as unknown as D1Database }
+}

@@ -10,8 +10,8 @@ export const PAYLOADS_PER_READ = 10
 export const WRITE_BYTES_PER_TICK = 8 * 1024 * 1024
 export const DEPTH_MAX = 5
 const MINUTE = 60_000
-const DAY = 24 * 60 * MINUTE
-const DEFAULT_MAX_ATTEMPTS = 3
+export const EXPIRES_AFTER_MS = 24 * 60 * MINUTE
+export const DEFAULT_MAX_ATTEMPTS = 3
 
 export const EVENT_COLUMNS = ["id", "source", "type", "dedup_key", "resource_id", "actor", "occurred_at", "received_at", "before", "after", "payload", "depth"] as const
 
@@ -203,7 +203,7 @@ function firingOf(hook: FiringHook, event: EventRow): Firing {
     firing: hook,
     depth,
     delay,
-    expiresAt: event.received_at + delay + DAY,
+    expiresAt: event.received_at + delay + EXPIRES_AFTER_MS,
   }
 }
 
