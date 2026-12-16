@@ -215,7 +215,7 @@ export function gmailPoller(source: GmailSource, deps: { accessToken: AccessToke
       const isCatchingUp = [...at.pending.values()].some((w) => w.notBefore > 0)
       if (hasRoom && !isCatchingUp && !(await readHistory(api, at, labels, streams, now))) {
         const reset = await resync(api, at, labels, streams, now)
-        return { observation: { events: [reset], resources: [] }, position: writePosition(at), more: true }
+        return { observation: { events: [reset], resources: [] }, position: writePosition(at), more: at.pending.size > 0 }
       }
       const observation = await readPending(api, ctx, at.pending, startedAt, now)
       return { observation, position: writePosition(at), more: at.round !== null || at.pending.size > 0 }

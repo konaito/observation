@@ -442,6 +442,12 @@ describe("historyId が古くなったとき", () => {
     expect(new Set(run.keys().filter((k) => k.endsWith(":received"))).size).toBe(150)
   })
 
+  test("取り直して足すメールが無ければ、次の間隔まで待つ", async () => {
+    const { run, gmail } = await started()
+    gmail.oldest = Number.MAX_SAFE_INTEGER
+    expect((await run.poll(T0 + 5 * MINUTE)).more).toBe(false)
+  })
+
   test("新しい位置も使えない間も、検索で見つけた分を読み進める", async () => {
     const { run, gmail } = await started()
     const mails = Array.from({ length: 25 }, (_, i) => gmail.deliver({ at: T0 + i }))

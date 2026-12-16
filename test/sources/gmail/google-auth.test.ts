@@ -146,8 +146,42 @@ describe("求めるスコープ", () => {
 })
 
 describe("台本", () => {
-  const start = (env: Record<string, string>, ...args: string[]) => Bun.spawnSync(["bun", "scripts/google-auth.ts", ...args], { cwd: join(import.meta.dir, "../../.."), env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...env }, stdout: "pipe", stderr: "pipe" })
+  const root = join(import.meta.dir, "../../..")
+  const base = { PATH: process.env.PATH!, HOME: process.env.HOME! }
+  const start = (env: Record<string, string>, ...args: string[]) => Bun.spawnSync(["bun", "scripts/google-auth.ts", ...args], { cwd: root, env: { ...base, ...env }, stdout: "pipe", stderr: "pipe" })
   const client = { GOOGLE_CLIENT_ID: "client.apps.example.com", GOOGLE_CLIENT_SECRET: "client-secret-value" }
+
+  test("認可が済むと、入れる JSON だけを標準出力に、入れる場所を最後の行に出す", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "google-auth-"))
+    try {
+      const preload = join(dir, "token.ts")
+      writeFileSync(
+        preload,
+        `globalThis.fetch = (async (url) => {
+          if (String(url) !== "https://oauth2.googleapis.com/token") throw new Error("ほかへつながない")
+          return Response.json({ access_token: "a", scope: "${GMAIL} ${CALENDAR}", refresh_token: "${REFRESH}" })
+        }) as typeof fetch`,
+      )
+      const child = Bun.spawn(["bun", "--preload", preload, "scripts/google-auth.ts"], { cwd: root, env: { ...base, ...client, OBSERVATION_CONFIG: "observation.config.example.json" }, stdout: "pipe", stderr: "pipe" })
+      let shown = ""
+      let isOpened = false
+      const decoder = new TextDecoder()
+      for (let reader = child.stderr.getReader(), read = await reader.read(); !read.done; read = await reader.read()) {
+        shown += decoder.decode(read.value, { stream: true })
+        const page = /https:\/\/accounts\.google\.com\S+(?=\n)/.exec(shown)?.[0]
+        if (isOpened || !page) continue
+        isOpened = true
+        const asked = new URL(page).searchParams
+        expect((await fetch(`${asked.get("redirect_uri")}/?${new URLSearchParams({ code: CODE, state: asked.get("state")! })}`)).status).toBe(200)
+      }
+      expect(await child.exited).toBe(0)
+      expect(JSON.parse(await new Response(child.stdout).text())).toEqual({ default: { clientId: client.GOOGLE_CLIENT_ID, clientSecret: client.GOOGLE_CLIENT_SECRET, refreshToken: REFRESH } })
+      expect(shown.trim().split("\n").at(-1)).toContain("bunx void secret put SOURCE_GOOGLE に入れる")
+      for (const value of [REFRESH, client.GOOGLE_CLIENT_SECRET, CODE]) expect(shown).not.toContain(value)
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
+  })
 
   test("値や設定が足りなければ、認可の画面を出さずに終わる", () => {
     const dir = mkdtempSync(join(tmpdir(), "google-auth-"))

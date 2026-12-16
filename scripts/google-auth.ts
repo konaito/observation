@@ -60,7 +60,7 @@ function listen(port: number, state: string): { redirectUri: string; code: Promi
 }
 
 async function exchange(tokenUrl: string, fields: Record<string, string>): Promise<{ refreshToken: string; scope: string | null }> {
-  const response = await fetch(tokenUrl, { method: "POST", body: new URLSearchParams(fields), redirect: "manual" })
+  const response = await fetch(tokenUrl, { method: "POST", body: new URLSearchParams(fields), redirect: "manual", signal: AbortSignal.timeout(30_000) })
   const body = (await response.json().catch(() => null)) as Record<string, unknown> | null
   // 応答にはトークンが入るので、エラーの種類のほかは出さない
   if (!response.ok) throw new Error(`コードをトークンに換えられない（${response.status}、${codeOf(body?.error)}）`)
