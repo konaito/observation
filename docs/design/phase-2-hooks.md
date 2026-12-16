@@ -214,7 +214,7 @@ Resourceの表を定期に全部調べる案は採らない。Event1件に1行�
 
 | API | 中身 |
 | --- | --- |
-| `GET /api/hooks` | 一覧。定義、版、状態、止まった理由。`jobs`の`tick`の時刻とPollingの状態も返す |
+| `GET /api/hooks` | 一覧。定義、版、状態、止まった理由。`jobs`の`tick`の時刻と直前の失敗、Pollingの状態も返す |
 | `POST /api/hooks` | 作る。本文は`{ "definition": ..., "enabled": false }`。`enabled`を省くと止まったままにする |
 | `GET /api/hooks/:id` | 1件と、全部の版 |
 | `PATCH /api/hooks/:id` | `{ "version": 3, "definition"?: ..., "enabled"?: ... }`。`version`は必ず要る |
@@ -244,7 +244,7 @@ Resourceの表を定期に全部調べる案は採らない。Event1件に1行�
 - `PATCH`で`enabled`をfalseにすると、次の送信から止まる。待っている実行（`waiting`と`pending`）は、同じ`batch`で`cancelled`にする
 - 待っている分を残さないのは、直してから有効に戻したときに、直す前の要求が送られないようにするためである。要る分は`retry`で送る
 - 有効に戻すと、その時点より後のEventだけが対象になる。止めていた間のEventでは動かない。連続の失敗の数、止まった理由、`paused_until`は消す。`paused_until`を残すと、相手が長い`Retry-After`を返した後に、人が原因を直しても最大7日は動かせない。同じ`batch`で、そのHookの`waiting`と`pending`と、持ち時間の切れた`sending`の行を`cancelled`にする。止めた瞬間に判定や送信の途中だった行が残っていても、戻した後に送られない
-- 全部を止めるときは、設定ファイルの`targets`を空にして出し直す。tickは何もせずに終わる
+- 全部を止めるときは、設定ファイルの`targets`と`watches`を空にして出し直す。`targets`だけを空にすると、`watches`の宛先が無くなるので、設定の検査が断る。tickは何もせずに終わる
 
 ## 5. 発火
 
@@ -541,13 +541,14 @@ REQ-22のクールダウンと、金額の予算は作らない。前者は1時�
 | --- | --- | --- |
 | 動いた印を書き、有効なHookを読む | 1回 | 1 |
 | 埋める | idの範囲1つ | 2 |
-| 時刻のEvent | 来ているもの全部を1つの`batch`で書く | 1 |
-| Polling | 2つまで。取り合いと、結果の書き込み | 4 |
+| 時刻のEvent | 来ている予定を読む1、全部を1つの`batch`で書く1 | 2 |
+| Polling | 2つまで。取り合いの1、結果の書き込みが1つに1。書けなかったときは、理由を書く1を足す | 5 |
 | 判定 | Event50件まで。読む1、payloadを10件ずつ5、Resourceの1、detailの1、書く1 | 9 |
 | `waiting`の判定 | 10件まで。読む1、payloadの1、Resourceの1、detailの1、書く1 | 5 |
 | 送る前の片づけと、件数の読み取り | 片づけと件数の1、`lost`で終えた実行のHookと上限に達したHookを止める1（Hookが複数でも1つの`batch`にする） | 2 |
 | 送信 | 10件まで。取る1、結果の1 | 20 |
-| 合計 | | 44 |
+| 失敗の理由を書く | 前のtickと変わったときだけ | 1 |
+| 合計 | | 47 |
 
 Resourceとdetailを別に数えるのは、detailを`SourceReader.details`が読むためである（13.1）。止まったことのEventは、止める`batch`の中の文なので、問い合わせを増やさない。
 
@@ -585,6 +586,8 @@ tickの中の順番は3章の図のとおりである。1つの段が失敗し�
 - tickが重なっても、同じ実行を2つのtickが同時に送ることは無い。条件つきのUPDATEで、1つのtickだけが取る（付録A）。同じHookの実行は1件ずつ送る
 - 40秒を過ぎたら新しい送信を始めない。40秒は送信の段を始めた時刻から数える。3件までを並べて送る
 - 動いた印を`jobs`の`tick`の行に書く。Cronが届いていないのか、Hookが合わないのかを、`GET /api/hooks`で見分けられる
+- 段が失敗したら、段の名前と理由をログと`tick`の行の`last_error`に残す。次のtickで失敗が無ければnullに戻す。`HOOK_SECRETS`か`HOOK_TARGETS`の形が違うときも`last_error`に残し、tickを失敗で終える
+- ログと`last_error`に残す文では、秘密の値を伏せる。実行環境が作る例外（`SyntaxError`や`TypeError`）の文は残さず、種類と投げた場所だけにする。`JSON.parse`の例外のように、読めなかったEventの中身の一部を含むためである
 
 ### 9.2 時刻のEvent
 
@@ -943,7 +946,7 @@ export type HookDeps = {
 | --- | --- | --- |
 | `src/core/hooks/definition.ts` | `parseDefinition(input, targets)` | 定義を検査し、値か、誤りの一覧を返す |
 | `src/core/hooks/conditions.ts` | `evaluate(groups, scope)`、`needs(definition)` | 条件ごとの結果と全体の真偽。payload、resource、detailのどれを読むか |
-| `src/core/hooks/template.ts` | `prepare(action, scope)`、`fillSecrets(headers, secrets)` | 要求を組み立てる。秘密の値を差し込む |
+| `src/core/hooks/template.ts` | `prepare(action, scope)`、`fillSecrets(headers, secrets)`、`masker(secrets)` | 要求を組み立てる。秘密の値を差し込む。応答、ログ、watchの本文の秘密の値を伏せる |
 | `src/core/hooks/dispatch.ts` | `dispatch(exec, deps)`、`prepareWaiting(exec, deps)` | 5.3の手順と、`waiting`の行の判定 |
 | `src/core/hooks/schedule.ts` | `nextRun(cron, timezone, after)`、`emitSchedules(exec, now)` | 9.2 |
 | `src/core/hooks/try.ts` | `tryHook(exec, deps, hook: { id, definition }, eventId: number \| null)` | 4.6の`test`。実行のidと`hook.id`の差し込みにHookのidが要る。`eventId`がnullなら、直近のEventから選ぶ |

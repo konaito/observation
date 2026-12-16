@@ -1,3 +1,4 @@
+import { masker } from "../core/hooks/template"
 import type { HookDeps, SourceReader, Targets } from "../core/hooks/types"
 
 /** HOOK_TARGETS と WATCHES は、設定の targets と watches を lib/settings.ts が JSON にした文字列。設定に無ければ空 */
@@ -56,14 +57,6 @@ function readSecrets(text: string | undefined): Secrets {
       ]
     }),
   )
-}
-
-/** 短い値が長い値の一部のときに、長い値の残りが出ないよう、長い順に置き換える */
-function masker(secrets: Secrets): (line: string) => string {
-  const values = Object.values(secrets)
-    .flatMap((s) => Object.values(s))
-    .sort((a, b) => b.length - a.length)
-  return (line) => values.reduce((masked, value) => masked.replaceAll(value, "***"), line)
 }
 
 export function hookDeps(env: HookEnv, readers: Record<string, SourceReader>): HookDeps {
