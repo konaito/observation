@@ -22,7 +22,7 @@ CREATE TABLE `executions` (
 );
 --> statement-breakpoint
 CREATE INDEX `executions_active_idx` ON `executions` (`due_at`) WHERE status IN ('waiting', 'pending', 'sending');--> statement-breakpoint
-CREATE INDEX `executions_hook_active_idx` ON `executions` (`hook_id`,`due_at`) WHERE status IN ('waiting', 'pending', 'sending');--> statement-breakpoint
+CREATE INDEX `executions_hook_active_idx` ON `executions` (`hook_id`,`status`,`due_at`) WHERE status IN ('waiting', 'pending', 'sending');--> statement-breakpoint
 CREATE INDEX `executions_started_idx` ON `executions` (`started_at`,`hook_id`);--> statement-breakpoint
 CREATE INDEX `executions_hook_idx` ON `executions` (`hook_id`,`created_at`);--> statement-breakpoint
 CREATE TABLE `hook_versions` (

@@ -6,7 +6,7 @@ import { ACTIVE } from "../../src/core/hooks/types"
 import { migratedDatabase, migratedExecutor, migrationStatements, migrationTags, MIGRATIONS_DIR } from "../helpers/sqlite"
 
 const CORE_MIGRATION = "20261216085726_messy_jubilee"
-const HOOKS_MIGRATION = "20261216161854_military_gamora"
+const HOOKS_MIGRATION = "20261216165400_large_rogue"
 const OLD_TABLES = ["events", "foreign_installations", "item_meta", "items", "links", "yonabe_requests"]
 const CORE_TABLES = ["observation_events", "resource_relations", "resources"]
 const HOOK_TABLES = ["executions", "hook_versions", "hooks", "jobs"]
@@ -198,7 +198,7 @@ describe("Hook の表", () => {
     ])
     expect(defaults(db, "executions")).toEqual({})
     expect(indexColumns(db, "executions_active_idx")).toEqual(["due_at"])
-    expect(indexColumns(db, "executions_hook_active_idx")).toEqual(["hook_id", "due_at"])
+    expect(indexColumns(db, "executions_hook_active_idx")).toEqual(["hook_id", "status", "due_at"])
     expect(indexColumns(db, "executions_started_idx")).toEqual(["started_at", "hook_id"])
     expect(indexColumns(db, "executions_hook_idx")).toEqual(["hook_id", "created_at"])
     expect(indexSql(db, "executions_active_idx").endsWith(` WHERE ${ACTIVE}`)).toBe(true)
@@ -223,6 +223,77 @@ describe("Hook の表", () => {
       "updated_at INTEGER NOT NULL",
     ])
     expect(defaults(db, "jobs")).toEqual({ failures: "0" })
+  })
+})
+
+// docs/design/phase-2-hooks.md の付録Aの文。動かすコードの文は、それぞれの試験で見る
+const TAKE_ONE = (overHourlyLimit: string) => `UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
+WHERE id = (
+  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id
+  WHERE e.${ACTIVE} AND e.due_at <= ? AND e.expires_at > ?
+    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))
+    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?
+    AND NOT EXISTS (SELECT 1 FROM executions b
+      WHERE b.${ACTIVE} AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)
+    ${overHourlyLimit}
+  ORDER BY e.due_at, e.event_id LIMIT 1)
+RETURNING id, hook_id, hook_version, attempts, max_attempts, request`
+const LOST = `UPDATE executions SET status = 'failed', error_code = 'lost', finished_at = ?, updated_at = ?
+WHERE ${ACTIVE} AND due_at <= ? AND status = 'sending' AND lease_until < ? AND attempts >= max_attempts RETURNING id, hook_id`
+const EXPIRED = `UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
+WHERE ${ACTIVE} AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?)`
+const CANCEL = `UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', finished_at = ?4, updated_at = ?4
+WHERE ${ACTIVE} AND hook_id = ?5 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?5) = 0`
+
+const WAITING = 100_000
+
+function databaseWithWaiting(analyze: boolean): Database {
+  const db = migratedDatabase()
+  const now = 1_000_000
+  db.exec(`INSERT INTO hooks (id, version, enabled, after_event_id, active_since, created_at, updated_at) VALUES ('h_delayed', 1, 1, 0, 0, 0, 0), ('h_other', 1, 1, 0, 0, 0, 0)`)
+  const insert = (idPrefix: string, hook: string, status: string, count: number, dueAt: string) =>
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count})
+      INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, lease_until, created_at, updated_at, started_at)
+      SELECT '${idPrefix}' || i, '${hook}', 1, i, 0, '${status}', 0, 3, ${dueAt}, ${now * 2}, ${status === "sending" ? now + 30_000 : "NULL"}, i, i, ${status === "waiting" || status === "pending" ? "NULL" : "i"} FROM n`)
+  insert("w", "h_delayed", "waiting", WAITING, `${now} + i`)
+  insert("p", "h_delayed", "pending", 1, `${now} - 1`)
+  insert("q", "h_other", "pending", 7, `${now} - i`)
+  insert("s", "h_other", "sending", 1, `${now} - 10`)
+  insert("f", "h_other", "sent", 5_000, "i")
+  if (analyze) db.exec("ANALYZE")
+  return db
+}
+
+describe.each([
+  ["ANALYZE なし", false],
+  ["ANALYZE あり", true],
+])("waiting が10万行あるときの、付録Aの文の計画（%s）", (_, analyze) => {
+  const db = databaseWithWaiting(analyze)
+  const planOf = (sql: string) => {
+    const statement = db.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    return (statement.all(...Array(statement.paramsCount).fill(1_000_000)) as { detail: string }[]).map((r) => r.detail)
+  }
+  const onExecutions = (plan: string[]) => plan.filter((d) => /^(SCAN|SEARCH) (executions|e|b)\b/.test(d))
+
+  test.each([
+    ["1件を取る", TAKE_ONE("")],
+    ["1件を取る（1時間の上限に達した Hook を除く）", TAKE_ONE("AND e.hook_id NOT IN (?)")],
+    ["取り消し", CANCEL],
+    ["lost", LOST],
+    ["expired", EXPIRED],
+  ])("%s文は executions を SCAN しない", (_, sql) => {
+    const plan = onExecutions(planOf(sql))
+    expect(plan.length).toBeGreaterThan(0)
+    expect(plan.filter((d) => d.startsWith("SCAN"))).toEqual([])
+  })
+
+  test.each([
+    ["1件を取る文は、同じ Hook の送信中の行を status で直接引く", TAKE_ONE(""), "b", "(hook_id=? AND status=?"],
+    ["取り消しの文は、その Hook の動いている行だけを引く", CANCEL, "executions", "(hook_id=?"],
+  ])("%s", (_, sql, table, columns) => {
+    const steps = planOf(sql).filter((d) => d.startsWith(`SEARCH ${table} `))
+    expect(steps.length).toBe(1)
+    expect(steps[0]).toContain(`INDEX executions_hook_active_idx ${columns}`)
   })
 })
 
