@@ -125,11 +125,13 @@ const seen = ({ status, text, passed, route }: Answer) => ({ status, text, passe
 describe("10.2 の表", () => {
   const isRead = (m: string) => m === "GET" || m === "HEAD"
   const HOOK_PATHS = ["/api/hooks", "/api/hooks/h_1", "/api/hooks/h_1/test", "/api/hooks/h_1/run", "/api/executions", "/api/executions/h_1:12", "/api/executions/h_1:12/retry"]
+  const READ_PATHS = ["/api/events/1", "/api/resources", "/api/resources/mail:t1", "/api/relations", "/api/ai"]
   const INTERVENTION_PATHS = ["/api/interventions", "/api/interventions/h_1:12:approval", "/api/interventions/h_1:12:approval/respond"]
   const rows: [paths: string[], passes: (who: Who, method: string) => boolean][] = [
     [["/api/items", "/api/links"], (who) => who === "person" || who === "api"],
     [HOOK_PATHS, (who, m) => who === "person" || who === "hook" || (who === "api" && isRead(m))],
-    [["/api/events"], (who, m) => who === "person" || (who === "event" && m === "POST")],
+    [["/api/events"], (who, m) => who === "person" || (who === "event" && m === "POST") || ((who === "api" || who === "hook") && isRead(m))],
+    [READ_PATHS, (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
     [INTERVENTION_PATHS, (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
   ]
   for (const [paths, passes] of rows)
@@ -151,7 +153,7 @@ describe("10.2 の表", () => {
   })
 
   test("一覧に無い /api/ の path は、どのトークンも断り、人は通す", async () => {
-    for (const path of ["/api/interventionsx", "/api/sources", "/api/resources", "/api/relations", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/events/1"])
+    for (const path of ["/api/interventionsx", "/api/sources", "/api/resourcesx", "/api/relations/1", "/api/aix", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/eventsx"])
       for (const method of METHODS) {
         for (const who of ["api", "hook", "event", "unlisted"] as Who[]) expect({ who, method, path, ...seen(await as(who, method, path, JSON_BODY)) }).toMatchObject({ who, method, path, status: 403, passed: false })
         expect((await as("person", method, path, JSON_BODY)).passed).toBe(true)
