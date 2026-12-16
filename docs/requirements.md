@@ -53,6 +53,7 @@ flowchart TB
     C2["Event<br/>発生した変化の記録"]
     C3["Trigger<br/>起動条件・判断"]
     C4["Dispatch<br/>実行要求の発行"]
+    C1 ~~~ C2 ~~~ C3 ~~~ C4
   end
   Sources --> Adapters
   Adapters --> Core
