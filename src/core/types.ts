@@ -37,6 +37,7 @@ export type IncomingRequest = { headers: Headers; body: string }
 export type Rejection = { status: number; body: { [key: string]: Json } }
 
 export type SourceAdapter<Env, Accepted> = {
+  // source の値。導入ごとの実体の id で、type の頭（Adapter の種類）とは別
   id: string
   statesKeptOnTie?: readonly string[]
   accept(request: IncomingRequest, env: Env): Promise<{ ok: true; value: Accepted } | { ok: false; rejection: Rejection }>

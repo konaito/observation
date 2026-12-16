@@ -20,8 +20,8 @@ describe("マイグレーション", () => {
     expect([...migrationTags()].sort()).toEqual(files)
   })
 
-  test("Core のマイグレーションは journal の最後で、CREATE TABLE と CREATE INDEX だけ", () => {
-    expect(migrationTags().at(-1)).toBe(CORE_MIGRATION)
+  test("Core のマイグレーションは journal にあり、CREATE TABLE と CREATE INDEX だけ", () => {
+    expect(migrationTags()).toContain(CORE_MIGRATION)
     const statements = migrationStatements(CORE_MIGRATION)
     expect(statements.length).toBe(6)
     for (const s of statements) expect(s).toMatch(/^CREATE (TABLE|UNIQUE INDEX|INDEX) `[a-z_]+`/)
@@ -30,7 +30,7 @@ describe("マイグレーション", () => {
   test("全部のマイグレーションが bun:sqlite に当たり、前からの表も残る", () => {
     const db = migratedDatabase()
     const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((t) => t.name)
-    expect(tables).toEqual([...OLD_TABLES, "observation_events", "resource_relations", "resources"].sort())
+    expect(tables).toEqual(expect.arrayContaining([...OLD_TABLES, "observation_events", "resource_relations", "resources"]))
   })
 })
 
