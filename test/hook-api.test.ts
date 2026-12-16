@@ -84,7 +84,7 @@ test("作る、試す、有効にする、動かす、実行を読む、送り�
   expect((await call("POST", `/executions/${execution.id}/retry`)).status).toBe(409)
   await call("PATCH", `/hooks/${id}`, { version: 1, enabled: true, definition: { ...definition, name: "直した" } })
   expect(await call("POST", `/executions/${execution.id}/retry`)).toMatchObject({ status: 200, body: { execution: { id: execution.id, status: "pending", attempts: 0 } } })
-  expect(await call("GET", `/hooks/${id}`)).toMatchObject({ status: 200, body: { hook: { version: 2 }, versions: [{ version: 2, createdBy: "someone@example.com" }, { version: 1 }] } })
+  expect(await call("GET", `/hooks/${id}`)).toMatchObject({ status: 200, body: { hook: { version: 2 }, versions: [{ version: 2, createdBy: "someone@example.com" }, { version: 1, createdBy: "someone@example.com" }] } })
   expect(await call("DELETE", `/hooks/${id}`)).toEqual({ status: 200, body: { ok: true } })
   expect(await call("GET", "/hooks")).toEqual({ status: 200, body: { hooks: [], tick: null, polls: [] } })
 })

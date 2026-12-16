@@ -137,7 +137,7 @@ export async function updateHook(
   }
   const set: [sql: string, value?: number | null][] = [["version = ?", version], ["enabled = ?", enabled ? 1 : 0], ["updated_at = ?", now]]
   if (enabled && !keepsSchedule) set.push(["next_run_at = ?", nextRunOf(definition, now)])
-  if (starts) set.push([`after_event_id = ${NEWEST_EVENT}`], ["active_since = ?", now], ["consecutive_failures = 0"], ["stopped_reason = NULL"], ["stopped_at = NULL"])
+  if (starts) set.push([`after_event_id = ${NEWEST_EVENT}`], ["active_since = ?", now], ["consecutive_failures = 0"], ["paused_until = NULL"], ["stopped_reason = NULL"], ["stopped_at = NULL"])
   const written = await exec.batch([
     ...(input.definition ? [insertVersion(id, version, definition, input.createdBy, now, unchanged)] : []),
     ...(enabled !== before.enabled ? [cancelActive(id, now, unchanged)] : []),

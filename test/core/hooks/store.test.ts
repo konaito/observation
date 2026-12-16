@@ -217,7 +217,7 @@ describe("updateHook", () => {
     expect(await readExecution(exec, "a-waiting")).toMatchObject({ errorCode: "hook_stopped", finishedAt: NOW })
   })
 
-  test("有効に戻すと、失敗の数と止まった理由を消し、残っていた実行を取り消す。429の待ちは残す", async () => {
+  test("有効に戻すと、失敗の数と止まった理由と429の待ちを消し、残っていた実行を取り消す", async () => {
     const { db, exec } = migratedExecutor()
     const { id } = await created(exec)
     db.exec(`UPDATE hooks SET consecutive_failures = 3, stopped_reason = 'consecutive_failures', stopped_at = 5, paused_until = ${NOW + DAY}`)
@@ -230,7 +230,7 @@ describe("updateHook", () => {
       consecutiveFailures: 0,
       stoppedReason: null,
       stoppedAt: null,
-      pausedUntil: NOW + DAY,
+      pausedUntil: null,
     })
     expect(statusOf(db)).toEqual({ left: "cancelled" })
   })
@@ -238,10 +238,10 @@ describe("updateHook", () => {
   test("有効なまま定義を変えても、位置と時刻と失敗の数は変わらず、待っている実行も残る", async () => {
     const { db, exec } = migratedExecutor()
     const { id } = await created(exec, { enabled: true })
-    db.exec("UPDATE hooks SET consecutive_failures = 2")
+    db.exec("UPDATE hooks SET consecutive_failures = 2, paused_until = 7")
     addEvent(db)
     addExecution(db, "left", { hook: id })
-    expect(await updated(exec, id, { version: 1, enabled: true, definition: daily() }, NOW + MINUTE)).toMatchObject({ version: 2, afterEventId: 0, activeSince: NOW, consecutiveFailures: 2 })
+    expect(await updated(exec, id, { version: 1, enabled: true, definition: daily() }, NOW + MINUTE)).toMatchObject({ version: 2, afterEventId: 0, activeSince: NOW, consecutiveFailures: 2, pausedUntil: 7 })
     expect(statusOf(db)).toEqual({ left: "pending" })
   })
 

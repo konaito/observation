@@ -208,6 +208,8 @@ Resourceの表を定期に全部調べる案は採らない。Event1件に1行�
 
 変えるときは、読んだ版の番号を一緒に送る。番号が違えば409で断る。2つの画面や台本が同時に変えたとき、片方の変更が消えないようにするためである。
 
+版が上がるのは、定義を変えたときだけである。`enabled`だけを変えても上がらない。読んでから書くまでの間に、別の要求かtickが`enabled`を変えていたときも409で断る。
+
 ### 4.6 API
 
 | API | 中身 |
@@ -226,17 +228,22 @@ Resourceの表を定期に全部調べる案は採らない。Event1件に1行�
 - 作ったHookは、既定では止まっている。試してから有効にする
 - `test`の本文が空なら、直近の1,000件のEventからtypeの合うものを新しい順に20件まで調べる。`{ "eventId": 12 }`なら1件だけ調べる。時刻のHookは、いまの時刻で作った仮のEventに当てる
 - `test`は、REQ-08の「過去のイベントを新しいHookに対して再評価できること」に当たる。書き込みも送信もしないので、副作用は無い。`run`が「再実行は明示的に指定する」に当たる
-- `run`と`retry`は`executions`の行を作るか戻すだけで、送るのは次のtickである。止まっているHookには409を返す
-- 断るときの本文は`{ "error": ..., "details": [...] }`にし、定義の誤りは全部を一度に返す
+- `run`と`retry`は`executions`の行を作るか戻すだけで、送るのは次のtickである。止まっているHookには409を返し、有効にしてから動かすよう伝える。429で止めている間は、`due_at`を`paused_until`にする。どちらも1時間の上限に数える
+- `run`は条件を見ず、`delayMinutes`も待たない。いまの版の定義で要求を組み立て、期限は動かした時刻から24時間にする。idは`<hook_id>:m<乱数>`で、同じEventで何度でも動かせる。triggerに当たらないEvent、深さが5以上のEvent、要求を組み立てられないEventは409で断り、行を作らない
+- `retry`は、行のidと要求を変えない。回数、エラー、応答、`started_at`を消し、期限を戻した時刻から24時間にする。`started_at`を残すと、1時間の上限に数えずに送ってしまう。`request`がnullの行は409で断る
+- 有効なHookは50個までにする。超える`POST`と`PATCH`は409で断る
+- 応答の時刻はISO 8601の文字列にする。1つのHookは`{ "hook": ... }`、1つの実行は`{ "execution": ... }`に入れて返す。一覧の実行には、送った要求と応答の先頭を入れない
+- 断るときの本文は`{ "error": ..., "details": [...] }`にし、定義の誤りは全部を一度に返す。本文の知らないキーも400にする。`enabled`を書き間違えた要求が200になると、止めたつもりのHookが動き続けるためである
+- APIは`HOOK_SECRETS`を読まない。応答に秘密の値が混ざらず、`HOOK_SECRETS`の形が違っていてもHookを止められる
 - 宛先が`targets`に無い定義は、登録の時点で400にする
 - `test`と`GET /api/executions/:id`が返す要求には、秘密の値を差し込まない。`{{secret.token}}`の文字のまま返す。差し込むと、Hookを書ける人が`test`で秘密の値を読めるためである
-- `GET /api/executions`は新しい順に返す。`hook`があれば`executions_hook_idx`で引く。`hook`が無いときは、直近の1,000件（rowidの逆順）の中から`status`で絞る。終わった実行を全部読まないためである
+- `GET /api/executions`は新しい順に返す。`hook`があれば`executions_hook_idx`で引く。`status`は、`hook`の有無を問わず、直近の1,000件の中から絞る。`hook`が無いときの直近は、rowidの逆順で決める。終わった実行を全部読まないためである
 
 ### 4.7 停止
 
 - `PATCH`で`enabled`をfalseにすると、次の送信から止まる。待っている実行（`waiting`と`pending`）は、同じ`batch`で`cancelled`にする
 - 待っている分を残さないのは、直してから有効に戻したときに、直す前の要求が送られないようにするためである。要る分は`retry`で送る
-- 有効に戻すと、その時点より後のEventだけが対象になる。止めていた間のEventでは動かない。連続の失敗の数と、止まった理由は消す。同じ`batch`で、そのHookの`waiting`と`pending`と、持ち時間の切れた`sending`の行を`cancelled`にする。止めた瞬間に判定や送信の途中だった行が残っていても、戻した後に送られない
+- 有効に戻すと、その時点より後のEventだけが対象になる。止めていた間のEventでは動かない。連続の失敗の数、止まった理由、`paused_until`は消す。`paused_until`を残すと、相手が長い`Retry-After`を返した後に、人が原因を直しても最大7日は動かせない。同じ`batch`で、そのHookの`waiting`と`pending`と、持ち時間の切れた`sending`の行を`cancelled`にする。止めた瞬間に判定や送信の途中だった行が残っていても、戻した後に送られない
 - 全部を止めるときは、設定ファイルの`targets`を空にして出し直す。tickは何もせずに終わる
 
 ## 5. 発火
@@ -943,12 +950,13 @@ export type HookDeps = {
 | `src/core/hooks/classify.ts` | `classify(status, headers, acceptStatus, now)` | 7.1の分け方 |
 | `src/core/hooks/send.ts` | `sendDue(exec, deps)` | 取る、送る、結果を書く、止める |
 | `src/core/hooks/store.ts` | `createHook`、`updateHook`、`deleteHook`、`readHooks`、`readHook`、`readExecutions`、`readExecution`、`runHook`、`retryExecution` | APIが使う読み書き |
+| `src/server/hook-api.ts` | `addHook`、`changeHook`、`testHook`など、APIごとに1つ | 4.6の本文の検査と応答の形。`routes/api/hooks/`と`routes/api/executions/`は、これを呼ぶだけにする |
 | `src/core/poll.ts` | `runPollers(exec, pollers, now)` | 9.3 |
 | `src/core/body.ts` | `readTextWithin(request, maxBytes)` | 10.3 |
 | `src/core/store.ts` | `executionExists(exec, id)`、`planRecord`の`causedBy` | 10.5。`accept`はDBに触らない決まりなので、`causedBy`の実行が有るかはrouteが`ingest`の前に見る。`planRecord`の1つ目の引数の型を`{ id: string; statesKeptOnTie?: readonly string[] }`に広げ、Pollerの`adapter`も渡せるようにする。SQLは変えない |
 | `src/server/tick.ts` | `tick(env, now)` | 段を順に呼ぶ。`targets`が空ならすぐ返す |
 | `src/server/hook-env.ts` | `hookDeps(env, readers)` | varsとsecretを読み、`HookDeps`を作る |
-| `src/sources/registry.ts` | `readers`、`catchUps`、`pollers(env)` | Sourceごとの部品の一覧。Coreはこれをimportせず、引数で受け取る |
+| `src/sources/registry.ts` | `readers`、`catchUps`、`pollers(env, deps)` | Sourceごとの部品の一覧。Coreはこれをimportせず、引数で受け取る |
 | `src/sources/github/reader.ts` | `githubReader` | `events.payload`をdelivery_idで、`item_meta`をkeyで引く |
 | `src/sources/github/catch-up.ts` | `catchUpEvents(exec, now)` | 5.4 |
 
@@ -1114,7 +1122,7 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 | B | 設定と権限 | `lib/settings.ts`、`observation.config.example.json`、`env.ts`、`middleware/01.access.ts`、`src/server/access.ts`、`src/server/hook-env.ts`、`test/settings.test.ts`、`test/access.test.ts`、`README.md`、`README.ja.md` | A |
 | C | 判定と発火 | `src/core/hooks/`の`definition.ts`、`conditions.ts`、`template.ts`、`dispatch.ts`、`schedule.ts`、`try.ts`と、`test/core/hooks/`の同じ名前のテスト | A |
 | D | 送信と停止 | `src/core/hooks/classify.ts`、`send.ts`と、そのテスト | A |
-| E | APIとCron | `src/core/hooks/store.ts`、`src/server/tick.ts`、`crons/tick.ts`、`routes/api/hooks/`、`routes/api/executions/`、`src/sources/registry.ts`、`src/sources/github/reader.ts`、`catch-up.ts`と、そのテスト。`AGENTS.md`、`README.md`、`README.ja.md`（使い方の章を足すだけ） | B、C、D、H |
+| E | APIとCron | `src/core/hooks/store.ts`、`src/server/tick.ts`、`crons/tick.ts`、`src/server/hook-api.ts`、`routes/api/hooks/`、`routes/api/executions/`、`src/sources/registry.ts`、`src/sources/github/reader.ts`、`catch-up.ts`と、そのテスト。`AGENTS.md`、`README.md`、`README.ja.md`（使い方の章を足すだけ） | B、C、D、H |
 | F | `POST /api/events` | `routes/api/events.ts`、`src/sources/push/adapter.ts`、`src/core/body.ts`、`src/core/store.ts`と、そのテスト | B |
 | G | 判定の台本 | `.claude/skills/verify-observation/`（`hooks-local.sh`、偽の宛先、SKILL.md、`features/`） | なし。通すにはEとFとHが要る |
 | H | Polling | `src/core/poll.ts`、`src/sources/watch/adapter.ts`と、そのテスト | B |
@@ -1138,9 +1146,9 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 2. B。FとEより先に入れる。いまのmiddlewareは読むトークンで`/api/`の全部のメソッドを通すので、書くAPIが先に入ると、配り済みのトークンで書けてしまう
 3. C、D、F、H。互いに同じファイルを触らないので、順番は問わない
 4. G。台本は先に書き始め、Eのブランチで流して直す
-5. E。`crons/tick.ts`が入った時点で、Hookが動き始める
+5. E。先にAPIのPR、次にtickとCronのPRを入れる。`crons/tick.ts`が入った時点で、Hookが動き始める
 
-- どの段階でmainを出しても、Hookは動かないか、全部が動くかのどちらかになる。Eの前は、Cronの予定も、Hookを作るAPIも無い
+- どの段階でmainを出しても、Hookは動かないか、全部が動くかのどちらかになる。Eの1本目を入れるとHookを作れるが、2本目を入れるまではCronの予定が無いので動かない
 - 動いている要求の全部に関わるのはBのmiddlewareである。BとGは別の人が行う
 - READMEだけは、BとEの2つが触る。Eは、Bのマージの後に章を足す
 - `routes/webhook/github.ts`と`src/server/yonabe*.ts`は、どのissueも触らない
