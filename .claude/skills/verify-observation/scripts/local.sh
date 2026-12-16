@@ -6,47 +6,45 @@ set -euo pipefail
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 # 証拠は本体の checkout の artifacts/（worktree から走らせても本体に残す）
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-local"
-mkdir -p "$OUT"
+fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
+. "$REPO/.claude/skills/verify-observation/scripts/lib.sh"
+OUT="$(evidence_dir local)"
 cd "$REPO"
 # 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
 export OBSERVATION_CONFIG="$REPO/observation.config.example.json"
-
-# 手元の Access 飛ばしと webhook secret は .env から読む。無ければ検証用に作り、終わりに消す
+RUN="$(run_id local-)"
+SESSION="verify-observation-$RUN"
+KIDS_UNDER="$REPO"
 CREATED_ENV=0
-if [ ! -f .env ]; then
-  printf 'DEV_NO_AUTH=1\nGITHUB_WEBHOOK_SECRET=local-test-secret\n' > .env
-  CREATED_ENV=1
-fi
-grep -q '^DEV_NO_AUTH=1$' .env || { echo "FAIL: .env に DEV_NO_AUTH=1 が無い" | tee "$OUT/result.txt"; exit 1; }
-SECRET="$(sed -n 's/^GITHUB_WEBHOOK_SECRET=//p' .env)"
-[ -n "$SECRET" ] || { echo "FAIL: .env に GITHUB_WEBHOOK_SECRET が無い" | tee "$OUT/result.txt"; exit 1; }
-
-PORT=""
-for p in $(seq 5320 5340); do lsof -i ":$p" >/dev/null 2>&1 || { PORT=$p; break; }; done
-[ -n "$PORT" ] || { echo "FAIL: 5320-5340 に空きが無い"; exit 1; }
-BASE="http://127.0.0.1:$PORT"
-SESSION="verify-observation-local-$$"
-
-DEV_PID=""
 cleanup() {
-  [ -n "$DEV_PID" ] && kill "$DEV_PID" 2>/dev/null || true
+  in_main_shell || return 0
+  stop_all
   agent-browser --session "$SESSION" close >/dev/null 2>&1 || true
-  [ "$CREATED_ENV" = 1 ] && rm -f .env
+  [ "$CREATED_ENV" = 1 ] && rm -f "$REPO/.env"
+  unlock_worktree
   echo "証拠: $OUT"
 }
 trap cleanup EXIT
+lock_worktree
+
+# 手元の Access 飛ばしと webhook secret は .env から読む。無ければ検証用に作り、終わりに消す
+if [ ! -f .env ]; then
+  CREATED_ENV=1
+  printf 'DEV_NO_AUTH=1\nGITHUB_WEBHOOK_SECRET=local-test-secret\n' > .env
+fi
+grep -q '^DEV_NO_AUTH=1$' .env || fail ".env に DEV_NO_AUTH=1 が無い"
+SECRET="$(sed -n 's/^GITHUB_WEBHOOK_SECRET=//p' .env)"
+[ -n "$SECRET" ] || fail ".env に GITHUB_WEBHOOK_SECRET が無い"
 
 bun install --frozen-lockfile >/dev/null
 bunx void db migrate > "$OUT/migrate.txt" 2>&1
-bunx vite --port "$PORT" --strictPort > "$OUT/dev.log" 2>&1 &
-DEV_PID=$!
-for _ in $(seq 1 60); do curl -s -o /dev/null "$BASE/" && break; sleep 1; done
+launch dev "$OUT/dev.log" "$REPO" 5320 5340 bunx vite --port {port} --strictPort || fail "5320-5340 に空きが無い"
+await_server dev "/?state=all" 60 || fail "開発サーバーを立てられない（$OUT/dev.log）"
+BASE="http://127.0.0.1:$dev_PORT"
 # doctor: 一覧が 200 で、見出しが出ること
 code=$(curl -s -o "$OUT/index-before.html" -w '%{http_code}' "$BASE/?state=all")
-[ "$code" = 200 ] && grep -q '<h1><a href="/">observation</a></h1>' "$OUT/index-before.html" || { echo "FAIL: doctor $code" | tee "$OUT/result.txt"; exit 1; }
+[ "$code" = 200 ] && grep -q '<h1><a href="/">observation</a></h1>' "$OUT/index-before.html" || fail "doctor $code"
 
-RUN="local-$(date +%s)-$$"
 NUM=$(( $(date +%s) % 100000 + 1 ))
 FIX="$OUT/issue.json"
 python3 - "$FIX" "$NUM" "$RUN" <<'PY'

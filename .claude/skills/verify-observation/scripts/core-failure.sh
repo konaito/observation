@@ -12,11 +12,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
 OLD_ARG="${1:-f89be27}"
-OUT="$MAIN/artifacts/verify-observation/$(date -u +%Y%m%dT%H%M%SZ)-core-failure"
-mkdir -p "$OUT"
+fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
+. "$HERE/lib.sh"
+OUT="$(evidence_dir core-failure)"
 WORK="$(mktemp -d -t observation-core-failure)"
 trap 'rm -rf "$WORK"; echo "証拠: $OUT"' EXIT
-fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
 
 BROKEN="$WORK/broken"
 mkdir -p "$BROKEN"
