@@ -67,6 +67,8 @@ const definitionOf = (over: { name?: string; event?: string; track?: Track | nul
   ...(over.policy ? { policy: over.policy } : {}),
 })
 
+const retry: (exec: Executor, id: string, now: number, targets: Targets) => ReturnType<typeof retryExecution> = retryExecution
+
 type Row = Record<string, unknown>
 
 function world({ accept = () => json(runOf(), 202), read = () => json(runOf()) }: { accept?: Respond; read?: Respond } = {}) {
@@ -413,7 +415,6 @@ describe("読んだ結果（4.1の表）", () => {
     await w.track()
     const { id, status } = w.run()
     expect([status, w.results()]).toMatchObject(["expired", [{ type: "execution.failed", after: { status: "expired", runState: null, runId: null, responseStatus: null } }]])
-    const retry: (exec: Executor, id: string, now: number, targets: Targets) => ReturnType<typeof retryExecution> = retryExecution
     for (let i = 0; i < 2; i++) {
       expect(await retry(w.exec, id as string, w.clock.t, w.deps.targets)).toMatchObject({ ok: true })
       await w.send()
@@ -514,6 +515,25 @@ describe("同じ結果で2回動かない（5.3の表）", () => {
       for (const step of writesFirst ? settle : settle.reverse()) await step()
       expect([w.run().run_state, typesOf(w)]).toEqual(["failed", ["execution.failed"]])
     }
+  })
+
+  test("失敗した実行を取った後、書く前の同じ時刻に retry が入ったら、送り直している実行を execution.failed にしない", async () => {
+    const w = world({ accept: () => json({ error: "no" }, 400) })
+    await w.hook()
+    w.event()
+    await w.send()
+    w.clock.t += MINUTE
+    let batches = 0
+    await w.track({
+      batch: async (statements) => {
+        if (++batches === 2) expect(await retry(w.exec, w.run().id as string, w.clock.t, w.deps.targets)).toMatchObject({ ok: true })
+        return w.exec.batch(statements)
+      },
+    })
+    expect([batches, w.run().status, w.results()]).toEqual([2, "pending", []])
+    await w.send()
+    await w.track()
+    expect([w.run().status, typesOf(w)]).toEqual(["failed", ["execution.failed"]])
   })
 
   test("遅れて戻った結果が同じ状態でも、Event と質問は1つで、先に書いた行を変えない", async () => {
