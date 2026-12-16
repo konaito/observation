@@ -1,9 +1,11 @@
 import type { Json, Observation, Rejection, SourceAdapter } from "../../core/types"
+import { KINDS } from "../kinds"
 
 export const PUSH_MAX_BYTES = 256 * 1024
 
-// Worker が自分で書く Event の type の頭。Hook は type で当たるので、外から送った Event がこれらの Hook を動かさないようにする（Phase 2 の設計の10.4）
-export const RESERVED_TYPE_HEADS: readonly string[] = ["github", "schedule", "watch", "hook", "execution", "intervention"]
+// Worker が自分で書く Event の type の頭。Hook は type で当たるので、外から送った Event がこれらの Hook を動かさないようにする（Phase 2 の設計の10.4）。
+// Source の種類と、Source が止まった知らせの source も同じ（Phase 4 の設計の3.2）
+export const RESERVED_TYPE_HEADS: readonly string[] = ["github", "schedule", "watch", "hook", "execution", "intervention", ...Object.keys(KINDS), "source"]
 
 type JsonObject = { [key: string]: Json }
 
