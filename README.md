@@ -586,7 +586,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 | Key | Meaning |
 | --- | --- |
-| `type` | Required. The name of the event. It cannot start with `github`, `schedule`, `watch` or `hook` |
+| `type` | Required. The name of the event. It cannot start with `github`, `schedule`, `watch`, `hook`, `execution` or `intervention` |
 | `deduplicationKey` | Required. The same value from the same token is one event, however often you send it. If sending fails, send the same value again |
 | `occurredAt`, `actor`, `resource`, `after`, `payload` | Optional. Hooks can use them in conditions and requests |
 | `causedBy` | For a tool that a hook called, when it reports its result. The value is the `x-observation-execution` header it received |
@@ -618,6 +618,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
+| `yonabe.hook` | none | ID of the hook that takes over the `yonabe` label, which is not finished yet. Today it stops the deployment with an error |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
@@ -654,8 +655,8 @@ These keys decide where [hooks](#hooks) may send requests, and which tokens may 
 | Key | Meaning |
 | --- | --- |
 | `access.hookClientIds` | Client IDs of the service tokens that may read and change hooks |
-| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook` or `source` |
-| `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused |
+| `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook`, `source`, `execution` or `intervention` |
+| `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused. `approval`, which makes requests to a target wait for a person, is not finished yet. Today it stops the deployment with an error |
 | `watches` | URLs to read regularly. A change becomes an event |
 
 - Without `hookClientIds` and `eventClients`, only you can change hooks and send events, from a browser where you are logged in

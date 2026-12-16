@@ -17,6 +17,7 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
     ALLOWED_ACCOUNTS: "example",
     YONABE_URL: "https://yonabe.example.com",
     YONABE_SENDERS: "example",
+    YONABE_HOOK: "",
     REPO_ALIASES: "example/old-name=example/new-name",
     DEFAULT_ISSUE_REPO: "example/new-name",
     BARE_REF_REPOS: "example/new-name",
@@ -35,8 +36,8 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
 test("Hook のキーを書かない設定からは、足す前と同じ vars ができ、足した名前は空になる", () => {
   const { targets, watches, sources, ...rest } = example()
   const { hookClientIds, eventClients, ...beforeAccess } = rest.access
-  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, SOURCES, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess })).worker?.vars as Record<string, string>
-  expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES]).toEqual(["", "", "", ""])
+  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, SOURCES, YONABE_HOOK, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess })).worker?.vars as Record<string, string>
+  expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, YONABE_HOOK]).toEqual(["", "", "", "", ""])
   expect(SOURCES).toBe("[]")
   expect(before).toEqual({
     CF_ACCESS_TEAM_DOMAIN: "https://example.cloudflareaccess.com",
@@ -100,6 +101,14 @@ test("yonabe を書いたら url と senders が要る。頼める人がいな�
   expect(() => parseSettings({ ...base, yonabe: { url: "http://yonabe.example.com", senders: ["example"] } })).toThrow("yonabe.url")
   expect(parseSettings({ ...base, yonabe: { url, senders: ["example", "github-actions[bot]"] } }).yonabe?.senders).toHaveLength(2)
 })
+test("yonabe.hook は Hook の id だけを受け、vars の YONABE_HOOK に渡す", () => {
+  const yonabe = { url: "https://yonabe.example.com", senders: ["example"] }
+  for (const hook of ["", "h_", "h_0123456789a", "h_0123456789abc", "h_0123456789AB", "0123456789abcd", "h_0123456789ab\n", "h_0123456789ab:1", 1, null, true]) expect(() => parseSettings({ ...base, yonabe: { ...yonabe, hook } })).toThrow("yonabe.hook must be the id of a hook")
+  expect(voidConfig({ ...base, yonabe: { ...yonabe, hook: "h_0123456789ab" } }).worker?.vars).toMatchObject({ YONABE_URL: yonabe.url, YONABE_SENDERS: "example", YONABE_HOOK: "h_0123456789ab" })
+})
+test("yonabe.hook は、まだ使えないので断る（#63 が外す）", () => {
+  expect(() => parseSettings({ ...base, yonabe: { url: "https://yonabe.example.com", senders: ["example"], hook: "h_0123456789ab" } })).toThrow("yonabe.hook cannot be used yet: #63")
+})
 test("知らないキーと形の違う値は、既定に戻さずに止め、どこが違うかを言う", () => {
   const cases: [unknown, string][] = [
     [null, "JSON object"],
@@ -141,9 +150,9 @@ test("書けるトークンと Event の送り手を、vars に渡す", () => {
 })
 test("Event の送り手が名乗れない source と、1つのトークンに2つの source を断る", () => {
   const sources = (...names: unknown[]) => () => parseSettings({ ...base, access: { ...access, eventClients: names.map((source) => ({ clientId: id("0"), source })) } })
-  for (const source of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source"]) expect(sources(source)).toThrow("reserved")
+  for (const source of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source", "execution", "intervention"]) expect(sources(source)).toThrow("reserved")
   for (const source of ["GitHub", "Hook", "", "a:b", "a=b", "a,b", "a b", "1a", "a".repeat(40), null, undefined]) expect(sources(source)).toThrow("access.eventClients[0].source")
-  for (const source of ["ci", "githubby", "hooks", "my-watch"]) expect(sources(source)).not.toThrow()
+  for (const source of ["ci", "githubby", "hooks", "my-watch", "executions", "my-intervention"]) expect(sources(source)).not.toThrow()
   expect(sources("ci", "deploy")).toThrow("access.eventClients[1].clientId appears more than once")
 })
 test("宛先は https:// とホスト名だけ。パス、ポート、IP アドレス、localhost、自分の domain を断る", () => {
@@ -182,6 +191,15 @@ test("宛先は https:// とホスト名だけ。パス、ポート、IP アド�
   expect(() => parseSettings(JSON.parse(`{"name":"a","allowedAccounts":["example"],"targets":{"__proto__":{"origin":"https://notify.example.com"}}}`))).toThrow("targets: ")
   expect(() => parseSettings({ ...base, targets: [] })).toThrow("targets must be a JSON object")
   expect(() => parseSettings({ ...base, targets: { notify: { origin: "https://notify.example.com", token: "value" } } })).toThrow('unknown key "targets.notify.token"')
+})
+
+test("宛先の approval は true か false だけを受け、vars の HOOK_TARGETS に渡す", () => {
+  const origin = "https://notify.example.com"
+  for (const approval of ["true", 1, null, {}]) expect(() => parseSettings({ ...base, targets: { notify: { origin, approval } } })).toThrow("targets.notify.approval must be true or false")
+  expect((voidConfig({ ...base, targets: { notify: { origin, approval: true } } }).worker?.vars as Record<string, string>).HOOK_TARGETS).toBe(`{"notify":{"origin":"${origin}","approval":true}}`)
+})
+test("宛先の approval は、まだ使えないので断る（#62 が外す）", () => {
+  for (const approval of [true, false]) expect(() => parseSettings({ ...base, targets: { notify: { origin: "https://notify.example.com", approval } } })).toThrow("targets.notify.approval cannot be used yet: #62")
 })
 
 const targets = { notify: { origin: "https://notify.example.com" } }
@@ -277,7 +295,7 @@ test("何を読むかを決めるキーが無いか空なら、どの種類も�
   }
 })
 test("Source の id は、Worker が使う名前、Event の送り手の source、ほかの Source と重ならない", () => {
-  for (const id of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source", "retention"]) expect(observed({ ...gmail, id })).toThrow(`sources[0].id "${id}" is reserved`)
+  for (const id of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source", "execution", "intervention", "retention"]) expect(observed({ ...gmail, id })).toThrow(`sources[0].id "${id}" is reserved`)
   for (const id of ["Gmail", "g", "", "1gmail", "-a", "gmail.work", "gmail/work", "gmail:work", "gmail_work", "%67mail", "gm ail", "gmail\n", "a".repeat(33), null, undefined, 1]) expect(observed({ ...gmail, id })).toThrow("sources[0].id must be")
   for (const id of ["gm", "gmail-work", "gmail2", "a".repeat(32), "hooks", "retention-2"]) expect(observed({ ...gmail, id })).not.toThrow()
   expect(observed(gmail, { ...slack, id: "gmail" })).toThrow('sources[1].id "gmail" appears more than once in sources')

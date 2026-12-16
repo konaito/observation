@@ -269,6 +269,16 @@ export const executions = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     startedAt: integer("started_at"),
     finishedAt: integer("finished_at"),
+    // 以下は Phase 3 で足した列（docs/design/phase-3-executions.md の12章）。前の版が書く行では null になる
+    // pending、approved、rejected。承認が要らなければ null
+    approval: text("approval"),
+    // 相手の仕事の状態を次に読む時刻。追わないか、終われば null
+    checkAt: integer("check_at"),
+    runId: text("run_id"),
+    runState: text("run_state"),
+    runFinishedAt: integer("run_finished_at"),
+    // JSON。形は src/core/hooks/types.ts の RunResult
+    result: text("result"),
   },
   (t) => [
     // 終わった行を含まない部分索引。過去の実行が増えても、送る行を引く費用が変わらない。
@@ -283,6 +293,39 @@ export const executions = sqliteTable(
       .where(sql`status IN ('waiting', 'pending', 'sending')`),
     index("executions_started_idx").on(t.startedAt, t.hookId),
     index("executions_hook_idx").on(t.hookId, t.createdAt),
+    // 読み終えた実行を含まない部分索引。問い合わせの側は src/core/hooks/types.ts の CHECKABLE で同じ式を書く
+    index("executions_check_idx")
+      .on(t.checkAt)
+      .where(sql`check_at IS NOT NULL AND status IN ('sent', 'failed', 'expired')`),
+  ],
+)
+
+// 人への介入の要求（docs/design/phase-3-executions.md の6章）。時刻はすべて UTC の Unix ミリ秒
+export const interventions = sqliteTable(
+  "interventions",
+  {
+    // "<実行の id>:<kind>"
+    id: text("id").primaryKey(),
+    executionId: text("execution_id").notNull(),
+    // approval、review、question
+    kind: text("kind").notNull(),
+    // pending、resolved、expired、cancelled
+    status: text("status").notNull(),
+    question: text("question"),
+    // approve、reject、answer、dismiss
+    decision: text("decision"),
+    text: text("text"),
+    // 答えた人の Access のメール
+    respondedBy: text("responded_by"),
+    respondedAt: integer("responded_at"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    // 問い合わせの側は src/core/interventions.ts の PENDING で同じ式を書く
+    index("interventions_pending_idx")
+      .on(t.expiresAt)
+      .where(sql`status = 'pending'`),
   ],
 )
 

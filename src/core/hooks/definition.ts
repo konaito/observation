@@ -1,7 +1,7 @@
 import type { Json } from "../types"
 import { nextRun, SCHEDULE_TYPE } from "./schedule"
 import { byteLength, isSecret, pathProblem, splitTemplate } from "./template"
-import type { HookDefinition, HttpAction, Op, Targets } from "./types"
+import type { HookDefinition, HttpAction, Op, RunState, Targets } from "./types"
 
 export type DefinitionError = { path: string; message: string }
 
@@ -11,12 +11,17 @@ const EVENT_TYPES_MAX = 10
 const DELAY_MAX_MINUTES = 30 * 24 * 60
 const SCHEDULE_MIN_INTERVAL = 5 * 60_000
 const SCHEDULE_RUNS_CHECKED = 10
+const STATE_PATHS_MAX = 5
+const ARTIFACT_URLS_MAX = 10
+const COOLDOWN_MAX_MINUTES = 24 * 60
 
 const OPS: readonly Op[] = ["eq", "in", "contains", "gt", "gte", "lt", "lte", "exists", "empty"]
 const METHODS: readonly HttpAction["method"][] = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 const REFUSED_HEADERS = ["host", "content-length", "cookie"]
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const SECRET_PATH = /^secret\.[\w-]+$/
+const TRACKED_STATES: readonly Exclude<RunState, "unknown">[] = ["queued", "running", "needs_input", "succeeded", "failed", "cancelled"]
+const RUN_ID = "run.id"
 
 const VALUES = [
   ...["id", "type", "source", "deduplicationKey", "resourceId", "actor", "occurredAt", "receivedAt"].map((n) => `event.${n}`),
@@ -25,8 +30,9 @@ const VALUES = [
 const TREES = ["event.before", "event.after", "event.payload", "resource.data", "resource.detail"]
 const HOOK_VALUES = ["hook.id", "hook.name", "execution.id"]
 
+const isPath = (path: string) => !/[{}\s]/.test(path) && !path.split(".").includes("")
 const isReadable = (path: string) =>
-  !/[{}\s]/.test(path) && !path.split(".").includes("") && (VALUES.includes(path) || TREES.some((t) => path === t || path.startsWith(`${t}.`)))
+  isPath(path) && (VALUES.includes(path) || TREES.some((t) => path === t || path.startsWith(`${t}.`)))
 
 function scheduleProblem(cron: string, timezone: string): string | null {
   if (cron.trim().split(/\s+/).length !== 5) return "cron は、分、時、日、月、曜日の5つで書く"
@@ -166,18 +172,70 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     }
   }
 
+  const requestPath = (value: unknown, at: string): value is string => {
+    if (typeof value !== "string") {
+      fail(at, "文字列にする")
+      return false
+    }
+    const problem = pathProblem(value.replace(/\{\{[^{}]*\}\}/g, "x"))
+    if (problem) fail(at, problem)
+    return true
+  }
+
+  const track = (value: unknown, at: string) => {
+    const t = object(value, at, ["id", "path", "state", "states", "url", "artifactUrls", "question", "error"])
+    if (!t) return
+    const place = (v: unknown, where: string) => {
+      if (typeof v !== "string" || !isPath(v)) fail(where, "応答の中の場所を run.id の形で書く")
+    }
+    const places = (v: unknown[], where: string, min: number, max: number) => {
+      if (v.length < min || v.length > max) fail(where, `${min} から ${max} 個にする`)
+      v.forEach((p, i) => place(p, under(where, i)))
+    }
+
+    place(t.id, under(at, "id"))
+    if (requestPath(t.path, under(at, "path"))) {
+      const inserted = splitTemplate(t.path)?.flatMap((p) => (p.path === null ? [] : [p.path]))
+      if (!inserted?.includes(RUN_ID) || inserted.some((p) => p !== RUN_ID)) fail(under(at, "path"), `{{${RUN_ID}}} を1つ以上書く。ほかの値は差し込めない`)
+    }
+    if (Array.isArray(t.state)) places(t.state, under(at, "state"), 1, STATE_PATHS_MAX)
+    else place(t.state, under(at, "state"))
+
+    const states = object(t.states, under(at, "states"), [...TRACKED_STATES])
+    const seen = new Map<string, string>()
+    for (const state of states ? TRACKED_STATES : []) {
+      const where = under(at, `states.${state}`)
+      const given = states?.[state]
+      if (given === undefined) {
+        if (state === "succeeded" || state === "failed") fail(where, "必ず書く")
+        continue
+      }
+      if (!Array.isArray(given) || given.length === 0) {
+        fail(where, "1つ以上の文字列の配列にする")
+        continue
+      }
+      given.forEach((v: unknown, i) => {
+        if (!filled(v, under(where, i))) return
+        const before = seen.get(v)
+        if (before !== undefined) fail(under(where, i), `${v} は ${before} にも書いてある`)
+        else seen.set(v, state)
+      })
+    }
+
+    for (const key of ["url", "question", "error"]) if (t[key] !== undefined) place(t[key], under(at, key))
+    if (t.artifactUrls !== undefined) {
+      if (Array.isArray(t.artifactUrls)) places(t.artifactUrls, under(at, "artifactUrls"), 0, ARTIFACT_URLS_MAX)
+      else fail(under(at, "artifactUrls"), "配列にする")
+    }
+  }
+
   const action = (value: unknown, at: string) => {
-    const a = object(value, at, ["type", "target", "method", "path", "headers", "body", "acceptStatus"])
+    const a = object(value, at, ["type", "target", "method", "path", "headers", "body", "acceptStatus", "track"])
     if (!a) return
     if (a.type !== "http") fail(under(at, "type"), "http にする")
     if (typeof a.target !== "string" || !Object.hasOwn(targets, a.target)) fail(under(at, "target"), "設定の targets にある名前にする")
     if (!METHODS.includes(a.method as HttpAction["method"])) fail(under(at, "method"), `${METHODS.join("、")} のどれかにする`)
-    if (typeof a.path !== "string") fail(under(at, "path"), "文字列にする")
-    else {
-      const problem = pathProblem(a.path.replace(/\{\{[^{}]*\}\}/g, "x"))
-      if (problem) fail(under(at, "path"), problem)
-      template(a.path, under(at, "path"), false)
-    }
+    if (requestPath(a.path, under(at, "path"))) template(a.path, under(at, "path"), false)
     if (a.headers !== undefined) headers(a.headers, under(at, "headers"))
     if (a.body !== undefined) body(a.body as Json, under(at, "body"))
     // fetch は、body の付いた GET を例外にする（https://fetch.spec.whatwg.org/#dom-request）
@@ -186,6 +244,21 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
       if (!Array.isArray(a.acceptStatus)) fail(under(at, "acceptStatus"), "配列にする")
       else a.acceptStatus.forEach((s, i) => integer(s, under(at, `acceptStatus.${i}`), 200, 599))
     }
+    if (a.track !== undefined) {
+      track(a.track, under(at, "track"))
+      fail(under(at, "track"), "まだ使えない: #61")
+    }
+  }
+
+  const policy = (value: unknown, at: string, tracked: boolean) => {
+    const p = object(value, at, ["maxPerHour", "maxAttempts", "approval", "review", "cooldownMinutes"])
+    if (!p) return
+    if (p.maxPerHour !== undefined) integer(p.maxPerHour, under(at, "maxPerHour"), 1, 300)
+    if (p.maxAttempts !== undefined) integer(p.maxAttempts, under(at, "maxAttempts"), 1, 3)
+    for (const key of ["approval", "review"]) if (p[key] !== undefined && typeof p[key] !== "boolean") fail(under(at, key), "true か false にする")
+    if (p.review === true && !tracked) fail(under(at, "review"), "action.track の無い定義には書けない")
+    if (p.cooldownMinutes !== undefined) integer(p.cooldownMinutes, under(at, "cooldownMinutes"), 1, COOLDOWN_MAX_MINUTES)
+    for (const key of ["approval", "review", "cooldownMinutes"]) if (p[key] !== undefined) fail(under(at, key), "まだ使えない: #62")
   }
 
   const text = JSON.stringify(input) ?? "null"
@@ -197,9 +270,7 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     trigger(d.trigger, "trigger")
     conditions(d.conditions, "conditions")
     action(d.action, "action")
-    const policy = d.policy === undefined ? null : object(d.policy, "policy", ["maxPerHour", "maxAttempts"])
-    if (policy?.maxPerHour !== undefined) integer(policy.maxPerHour, "policy.maxPerHour", 1, 300)
-    if (policy?.maxAttempts !== undefined) integer(policy.maxAttempts, "policy.maxAttempts", 1, 3)
+    if (d.policy !== undefined) policy(d.policy, "policy", (d.action as { track?: unknown } | null | undefined)?.track !== undefined)
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, value: value as HookDefinition }
 }

@@ -29,6 +29,7 @@ const definitionOf = (over: Partial<HookDefinition> = {}, action: Partial<HookDe
   action: { type: "http", target: "notify", method: "POST", path: "/messages", headers: { authorization: "Bearer {{secret.token}}" }, body: { text: "{{event.after.title}}" }, ...action },
   ...over,
 })
+const TRACK = { id: "run.id", path: "/runs/{{run.id}}", state: "run.state", states: { succeeded: ["done"], failed: ["failed"] } }
 const daily = (name = "daily", cron = "0 9 * * *"): HookDefinition => definitionOf({ name, trigger: { schedule: { cron, timezone: "UTC" } }, conditions: [] }, { body: "{{event.payload.scheduledAt}}" })
 
 const depsAt = (now: number): HookDeps => ({
@@ -352,6 +353,16 @@ describe("runHook", () => {
     expect(await runHook(exec, depsAt(NOW), id, addEvent(db))).toMatchObject({ ok: true, execution: { dueAt: NOW + 5 } })
   })
 
+  test("track のある定義なら check_at を入れ、無ければ null のままにする", async () => {
+    const { db, exec } = migratedExecutor()
+    const event = addEvent(db)
+    for (const [action, checkAt] of [[{ track: TRACK }, NOW], [{}, null]] as const) {
+      const { id } = await created(exec, { definition: definitionOf({}, action), enabled: true })
+      expect(await runHook(exec, depsAt(NOW), id, event)).toMatchObject({ ok: true })
+      expect(db.query("SELECT check_at, run_state FROM executions WHERE hook_id = ?").get(id)).toEqual({ check_at: checkAt, run_state: null })
+    }
+  })
+
   test("動かせないときは理由を返し、行を作らない", async () => {
     const { db, exec } = migratedExecutor()
     const { id } = await created(exec, { definition: definitionOf({}, { body: "{{event.after.none}}" }), enabled: true })
@@ -401,6 +412,21 @@ describe("retryExecution", () => {
     db.exec(`UPDATE hooks SET paused_until = ${NOW + 5}`)
     addExecution(db, "a", { hook: id, status: "failed" })
     expect(await retryExecution(exec, "a", NOW)).toMatchObject({ ok: true, execution: { dueAt: NOW + 5 } })
+  })
+
+  test("前の仕事の値を消し、作った版の定義に track があるときだけ、次に読む時刻を入れ直す", async () => {
+    const { db, exec } = migratedExecutor()
+    const { id: tracked } = await created(exec, { definition: definitionOf({}, { track: TRACK }), enabled: true })
+    await updated(exec, tracked, { version: 1, definition: definitionOf() })
+    const { id: plain } = await created(exec, { enabled: true })
+    for (const [execution, hook] of [["a", tracked], ["b", plain]]) addExecution(db, execution, { hook, status: "failed" })
+    db.exec("UPDATE executions SET run_id = 'r1', run_state = 'unknown', run_finished_at = 1, result = '{}', check_at = 7")
+    for (const execution of ["a", "b"]) expect(await retryExecution(exec, execution, NOW + 1)).toMatchObject({ ok: true })
+    const cleared = { run_id: null, run_state: null, run_finished_at: null, result: null }
+    expect(db.query("SELECT id, check_at, run_id, run_state, run_finished_at, result FROM executions ORDER BY id").all()).toEqual([
+      { id: "a", check_at: NOW + 1, ...cleared },
+      { id: "b", check_at: null, ...cleared },
+    ])
   })
 
   test("戻せないときは理由を返し、行を変えない", async () => {

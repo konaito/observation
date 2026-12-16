@@ -2,6 +2,7 @@
 // 特定の人の値をこのファイルに書かない（test/no-private-values.test.ts が見る）
 import { existsSync, readFileSync } from "node:fs"
 import type { defineConfig } from "void/config"
+import type { Targets } from "../src/core/hooks/types"
 import { KINDS, withDefaults, type SourceKind, type SourceSetting } from "../src/sources/kinds"
 import { each, fail, list, object, text, wholeNumber } from "./checks"
 
@@ -29,7 +30,12 @@ export type Settings = {
   /** webhook を積む GitHub のアカウント。GitHub App を public にすると誰でもインストールできるので、ここに無いものは積まない */
   allowedAccounts: string[]
   /** yonabe ラベルで PR を頼む先と、頼める人。無ければ yonabe ラベルに何もしない */
-  yonabe?: { url: string; senders: string[] }
+  yonabe?: {
+    url: string
+    senders: string[]
+    /** yonabe ラベルを受け持つ Hook の id。書くと、受け口は Yonabe を呼ばない */
+    hook?: string
+  }
   /** 改名した repo。D1 には stored で積み、画面と API は shown で返す */
   repoAliases?: { stored: string; shown: string }[]
   links?: {
@@ -41,7 +47,7 @@ export type Settings = {
     ignoredPrefixes?: string[]
   }
   /** Hook と watch が要求を送ってよい相手。名前は Hook の action.target と HOOK_SECRETS の外側のキーになる */
-  targets?: Record<string, { origin: string }>
+  targets?: Targets
   /** 定期に読み、変わったら Event にする URL */
   watches?: Watch[]
   /** 観測する外部サービス。書かなければ、どれも読まない */
@@ -71,10 +77,11 @@ const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 const SENDER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$/
 const REPO = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[\w.-]{1,100}$/
 const PREFIX = /^[^\s,]([^,\r\n]{0,38}[^\s,])?$/
+const HOOK_ID = /^h_[0-9a-z]{12}$/
 const TARGET = /^[A-Za-z][A-Za-z0-9_-]{0,38}$/
 const SOURCE = /^[a-z][a-z0-9-]{0,38}$/
 // Worker が自分で書く source と、GitHub の2つ目の実体に使う名前（github-2 など）。トークンに許すと、外から送った Event と重複の鍵がぶつかる
-const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook|source)$/
+const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook|source|execution|intervention)$/
 const SOURCE_ID = /^[a-z][a-z0-9-]{1,31}$/
 const SOURCE_KEYS = ["id", "kind", "credential", "retentionDays", "expose"]
 // 保持期間の Poller の名前。jobs の行は Poller の名前で分かれ、Source の Poller は id を名前にする
@@ -153,9 +160,13 @@ export function parseSettings(input: unknown): Settings {
     }
   }
   if (s.yonabe !== undefined) {
-    const y = object(s.yonabe, "yonabe", ["url", "senders"])
+    const y = object(s.yonabe, "yonabe", ["url", "senders", "hook"])
     text(y.url, "yonabe.url", /^https:\/\/[^\s/?#]+\/?$/, "like https://yonabe.example.com")
     list(y.senders, "yonabe.senders", SENDER, "a GitHub user name", 1)
+    if (y.hook !== undefined) {
+      text(y.hook, "yonabe.hook", HOOK_ID, "the id of a hook, like h_0123456789ab")
+      fail("yonabe.hook cannot be used yet: #63")
+    }
   }
   if (s.repoAliases !== undefined) {
     if (!Array.isArray(s.repoAliases)) fail("repoAliases must be an array")
@@ -181,10 +192,14 @@ export function parseSettings(input: unknown): Settings {
     const t = object(s.targets, "targets")
     for (const [name, value] of Object.entries(t)) {
       if (!TARGET.test(name)) fail(`targets: "${name}" must be 1-39 letters, digits, hyphens or underscores, starting with a letter`)
-      const { origin } = object(value, `targets.${name}`, ["origin"])
+      const { origin, approval } = object(value, `targets.${name}`, ["origin", "approval"])
       const host = typeof origin === "string" && origin.startsWith("https://") ? origin.slice("https://".length) : ""
       if (!isTargetHost(host)) fail(`targets.${name}.origin must be https:// and a hostname only, like https://notify.example.com`)
       if (host === s.domain) fail(`targets.${name}.origin must not be your own domain`)
+      if (approval !== undefined) {
+        if (typeof approval !== "boolean") fail(`targets.${name}.approval must be true or false`)
+        fail(`targets.${name}.approval cannot be used yet: #62`)
+      }
     }
   }
   if (s.watches !== undefined) {
@@ -233,6 +248,7 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         ALLOWED_ACCOUNTS: s.allowedAccounts.join(","),
         YONABE_URL: s.yonabe?.url ?? "",
         YONABE_SENDERS: (s.yonabe?.senders ?? []).join(","),
+        YONABE_HOOK: s.yonabe?.hook ?? "",
         REPO_ALIASES: (s.repoAliases ?? []).map((a) => `${a.stored}=${a.shown}`).join(","),
         DEFAULT_ISSUE_REPO: s.links?.defaultIssueRepo ?? "",
         BARE_REF_REPOS: (s.links?.bareRefRepos ?? []).join(","),
