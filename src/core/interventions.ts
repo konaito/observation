@@ -31,7 +31,8 @@ export type Intervention = {
 
 /** respondedBy は Access のメール。手元で確認を飛ばしたときは null */
 export type Answer = { decision: Decision; text: string | null; respondedBy: string | null }
-export type AnswerRefusal = { ok: false; status: 400 | 404 | 409; error: string; intervention: Intervention | null }
+/** path は 400 のときだけ入れる。誤りのある本文のキー */
+export type AnswerRefusal = { ok: false; status: 400 | 404 | 409; error: string; intervention: Intervention | null; path?: "decision" | "text" }
 
 /** 承認の実行の due_at と expires_at も、この長さで決める */
 export const ANSWER_WITHIN_MS = 7 * 24 * 60 * 60_000
@@ -231,8 +232,8 @@ export async function respond(exec: Executor, id: string, answer: Answer, now: n
   const current = oneIn(found.rows)
   if (!current) return { ok: false, status: 404, error: "その id の介入は無い", intervention: null }
   const allowed = DECISIONS[current.kind]
-  if (!allowed.includes(answer.decision)) return { ok: false, status: 400, error: `${current.kind} の decision は ${allowed.join("、")} のどれかにする`, intervention: current }
-  if (answer.decision === "answer" && !answer.text?.trim()) return { ok: false, status: 400, error: "answer には text を書く", intervention: current }
+  if (!allowed.includes(answer.decision)) return { ok: false, status: 400, error: `${current.kind} の decision は ${allowed.join("、")} のどれかにする`, intervention: current, path: "decision" }
+  if (answer.decision === "answer" && !answer.text?.trim()) return { ok: false, status: 400, error: "answer には text を書く", intervention: current, path: "text" }
 
   const { decision, text, respondedBy } = answer
   const results = await exec.batch([

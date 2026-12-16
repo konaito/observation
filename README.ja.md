@@ -657,7 +657,7 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | --- | --- |
 | `access.hookClientIds` | Hookを読み書きできるサービストークンのClient ID |
 | `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`、`execution`、`intervention`は使えません |
-| `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります。送る前に人の承認を待つ`approval`は、まだ作っている途中で、今は書くとエラーで止まります |
+| `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります。`approval: true`を書いた宛先へは、人が`POST /api/interventions/:id/respond`で承認するまで要求を送りません。サービストークンは承認できず、Hookの側からは外せません |
 | `watches` | 定期に読むURL。中身が変わると、イベントになります |
 
 - `hookClientIds`と`eventClients`を書かなければ、Hookを変えられるのも、イベントを送れるのも、ブラウザでログインした自分だけです
