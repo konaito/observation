@@ -10,7 +10,9 @@ import { FAKE_USAGE, startFakeAi, type FakeAi } from "../../scripts/fake-ai"
 const KEY = 'fake-key/"q"\\b+&=%x'
 const NOW = Date.UTC(2026, 11, 17, 3, 0, 0)
 const USAGE = { inputTokens: FAKE_USAGE.input_tokens, outputTokens: FAKE_USAGE.output_tokens }
-const FAST_MS = 400
+// 止まる場面だけを短い時間で打ち切る。ほかの場面は既定の15秒にし、SDK を初めて読む時間で retry に変わらないようにする
+const HANG_MS = 400
+const timeoutOf = (question: string) => (question.includes("[fake:hang") ? HANG_MS : undefined)
 
 let fake: FakeAi
 beforeAll(() => {
@@ -24,7 +26,7 @@ const input = (question: string, data: JudgeInput["data"] = { "event.payload.bod
 
 async function ask(question: string, data?: JudgeInput["data"], signal = new AbortController().signal): Promise<{ answer: JudgeAnswer; calls: number }> {
   const before = fake.requests.length
-  const judge = anthropicJudge(ai(fake.url), KEY, realFetch, { now: () => NOW, timeoutMs: FAST_MS })
+  const judge = anthropicJudge(ai(fake.url), KEY, realFetch, { now: () => NOW, timeoutMs: timeoutOf(question) })
   const answer = await judge.judge(input(question, data), signal)
   return { answer, calls: fake.requests.length - before }
 }
@@ -81,7 +83,7 @@ describe("3.5 の表のとおりに分ける", () => {
     const closed = startFakeAi()
     const url = closed.url
     await closed.stop()
-    const judge = anthropicJudge(ai(url), KEY, realFetch, { now: () => NOW, timeoutMs: FAST_MS })
+    const judge = anthropicJudge(ai(url), KEY, realFetch, { now: () => NOW })
     expect(await judge.judge(input("[fake:yes]"), new AbortController().signal)).toEqual({ kind: "retry", detail: "AI の API につながらなかった" })
   })
 
@@ -104,7 +106,7 @@ describe("3.5 の表のとおりに分ける", () => {
   })
 })
 
-describe("表に無い結果（親と決めた分け方）", () => {
+describe("3.5 の表に無い結果", () => {
   test("model_context_window_exceeded で切れたら malformed", async () => {
     expect((await ask("[fake:stop=model_context_window_exceeded]")).answer).toMatchObject({ kind: "malformed", stopReason: "model_context_window_exceeded", usage: USAGE })
   })
