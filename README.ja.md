@@ -619,7 +619,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 | `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
-| `yonabe.hook` | なし | `yonabe`ラベルを受け持たせるHookのid。まだ作っている途中で、今は書くとエラーで止まります |
+| `yonabe.hook` | なし | `yonabe`ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[設計](docs/design/phase-3-executions.md)の7.4にあります |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |

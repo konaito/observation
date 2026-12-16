@@ -162,6 +162,58 @@ describe("callYonabe", () => {
     expect(seen).toEqual([1, 2, 3])
   })
 
+  describe("応答に秘密の値があれば伏せて残す", () => {
+    const secretCfg = { baseUrl: "https://y.example", clientId: "cid-0123.access", clientSecret: "csec-very-secret-value", token: "yon_secret_token_value" }
+    const answer = (status: number, text: string, headers: Record<string, string> = {}) => ({ fetch: (async () => new Response(text, { status, headers })) as FetchLike, sleep: async () => {} })
+    const leaks = (text: string | null) => [secretCfg.clientId, secretCfg.clientSecret, secretCfg.token].filter((v) => (text ?? "").includes(v))
+
+    test("401 の本文が authorization の値を返しても、reason に値を残さない", async () => {
+      const text = JSON.stringify({ error: `bad header: authorization=Bearer ${secretCfg.token} id=${secretCfg.clientId}`, code: "api_token_malformed" })
+      const seen: (string | null)[] = []
+      const r = await callYonabe(secretCfg, target, "d", { ...answer(401, text), onAttempt: async (_a, _o, reason) => void seen.push(reason) })
+      expect(r.reason).toBe("bad header: authorization=Bearer *** id=***（api_token_malformed）")
+      expect(seen).toEqual([r.reason])
+    })
+    test("JSON でない本文、409 の run つき、5xx、Access の転送先も伏せる", async () => {
+      for (const [status, text, headers] of [
+        [403, `<html>${secretCfg.clientSecret}</html>`, {}],
+        [409, JSON.stringify({ error: `token ${secretCfg.token}`, run: { id: "r_1", state: "running" } }), {}],
+        [500, JSON.stringify({ error: encodeURIComponent(secretCfg.clientSecret) }), {}],
+        [302, "", { location: `https://example.cloudflareaccess.com/login?id=${secretCfg.clientId}` }],
+      ] as const) {
+        const r = await callYonabe(secretCfg, target, "d", answer(status, text, headers))
+        expect(r.reason).toContain("***")
+        expect(leaks(r.reason)).toEqual([])
+      }
+    })
+    test("500文字の境目にかかる値も、前半を残さない", async () => {
+      const text = JSON.stringify({ error: `${"x".repeat(495)}${secretCfg.clientSecret}` })
+      const r = await callYonabe(secretCfg, target, "d", answer(422, text))
+      expect(r.reason).not.toContain(secretCfg.clientSecret.slice(0, 5))
+      expect(r.reason).toEndWith("***")
+    })
+    test("秘密の値が無い応答の reason は、伏せる前と1文字も変わらない", async () => {
+      for (const [status, text] of [
+        [401, JSON.stringify({ error: "API トークンの形が違います", code: "api_token_malformed" })],
+        [422, JSON.stringify({ error: "y".repeat(2000), code: "github_token_missing" })],
+        [403, "<html>" + "z".repeat(2000)],
+        [409, JSON.stringify({ error: "もう動いています", run: { id: "r_1", state: "running" } })],
+      ] as const) {
+        const r = await callYonabe(secretCfg, target, "d", answer(status, text))
+        expect(r.reason).toBe(classify(status, text, null).reason)
+      }
+    })
+    test("受け付けた run は、秘密の値の一部に当たる文字があっても元の値で読む", async () => {
+      const r = await callYonabe({ ...secretCfg, clientId: "run" }, target, "d", answer(202, JSON.stringify({ run: { id: "r_1", state: "queued" } })))
+      expect(r).toMatchObject({ outcome: "accepted", run: { id: "r_1", state: "queued" } })
+    })
+    test("画面を開いたときに読み直す run の error も伏せる", async () => {
+      const f: FetchLike = async () => new Response(JSON.stringify({ run: { id: "r_1", state: "failed", error: { kind: "failed", message: `token ${secretCfg.token}` } } }), { status: 200 })
+      const run = await readRun(secretCfg, "r_1", f)
+      expect(run?.error).toBe("failed: token ***")
+    })
+  })
+
   test("3回の時間切れと待ちの合計は waitUntil の30秒より短い", () => {
     expect(ATTEMPT_TIMEOUT_MS * MAX_ATTEMPTS + RETRY_DELAYS_MS.reduce((a, b) => a + b, 0)).toBeLessThan(30_000)
   })

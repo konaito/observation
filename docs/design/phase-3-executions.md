@@ -444,16 +444,35 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 
 (c)にする。Hookは`PATCH`で直せ、idは変わらないので、作り直すことは少ない。Hookが止まっているときに受け口が代わりに呼ぶ案も考えたが、採らない。人が止めたつもりでも動くためである。
 
-`/item`を開いたとき、`pending`の行を実行から写す。1回の問い合わせで、`delivery_id`から`observation_events`の行を引き、実行を主キーで引く。
+`/item`を開いたとき、`pending`の行を実行から写す。1回の問い合わせで、`delivery_id`から`observation_events`の行を一意索引で引き、実行、Hook、`jobs`の`dispatch`の位置を主キーで引く。写す文は`outcome`が`pending`の行だけを書き換える。受け口の経路が先に書き終えた行は上書きしない。
 
 | 実行 | `outcome` | `reason` |
 | --- | --- | --- |
 | `sent`で、仕事のidがある | 応答が409なら`active`、ほかは`accepted` | 無し |
-| `sent`で、仕事のidが無い | `rejected` | `result.error` |
+| `sent`で、仕事のidが無く、`run_state`がある | `rejected` | `result.error`。nullなら応答の先頭 |
+| `sent`で、仕事のidも`run_state`も無い | 写さない | 画面にだけ「Hookに`track`が無いので、runを読めない」と出す |
 | `failed`（`rejected`） | `rejected` | 応答の先頭 |
-| ほかの`failed`、`expired`、`cancelled`、`skipped` | `failed` | `error_code` |
+| ほかの`failed`、`expired`、`cancelled`、`skipped` | `failed` | `error_code`。`error`があれば「`error_code`: `error`」にする。`error_code`が無ければ`status` |
 | `waiting`、`pending`、`sending` | 写さない | 画面にだけ「承認待ち」「429で15:00に送り直す」のように出す |
-| 無い | 写さない | 画面にだけ「Hookが止まっている（3件続けて失敗）」か「Hookの条件に合わなかった」と出す |
+| 無い | 写さない | 画面にだけ、下の表の文言を出す |
+
+- 応答の先頭は、いまの経路の`classify`と同じ形にする。JSONに`error`があれば「`error`（`code`）」、無ければ本文を500文字で切る。Hookの経路が伏せた後の`response_excerpt`から作る
+- `sent`で仕事のidも`run_state`も無いのは、`track`の無いHookと、Bが入る前に送った実行である。表のとおりに写すと、受け付けられた要求が「断られた」で残るので写さない
+- 写した行の`attempts`は、実行の`attempts`にする
+- 文言を出す行は、結果の欄を「Hookに任せた」にし、`data-hook`の属性に状態の名前を入れる。D1には書かない
+
+実行が無いときの文言。上の行から順に当てる。
+
+| 場合 | 状態の名前 | 文言 |
+| --- | --- | --- |
+| `observation_events`に行が無い | `no-event` | CoreにEventが無い（`scripts/backfill-core.ts`で埋まる） |
+| Hookの行が無い | `no-hook` | Hook `<id>`が無い |
+| Hookが止まっている | `stopped` | Hookが止まっている（3件続けて失敗）。1時間の上限なら（1時間の上限）。人が止めたら括弧を付けない |
+| Eventのidが`after_event_id`以下か、受けた時刻が`active_since`より前 | `before-hook` | Hookを有効にする前のラベル |
+| Eventのidが`dispatch`の位置より後か、位置が無い | `undecided` | Hookの判定を待っている |
+| ほか | `unmatched` | Hookの条件に合わなかった |
+
+`undecided`を分けるのは、ラベルを付けてから次のtickが判定するまでの約1分に「条件に合わなかった」と出し、その後に「受け付けた」へ変わるのを避けるためである。
 
 - 写す処理は、`yonabeRowsFor`が`YONABE_*`のsecretの有無を見る所より前に置く。secretが無くても、`outcome`と`run_id`は出る
 - 写した行には`run_id`と`http_status`が入る。この後は、いまの`yonabeRowsFor`の読み直しが、`run_state`、PR、スレッドのURLを埋める。読み直しの`set`に`branch`を足す
