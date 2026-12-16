@@ -105,10 +105,16 @@ export async function readChoices(exec: Executor, input: { copy: string | null; 
 
 export const RECENT_SHOWN = 10
 
-const HOOK_STATUSES = `SELECT status, count(*) AS n FROM executions
-WHERE rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1000) GROUP BY status`
+const HOOK_STATUSES = `SELECT status, CASE WHEN status = 'waiting' AND approval = 'pending' THEN 'pending' END AS approval, count(*) AS n FROM executions
+WHERE rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1000) GROUP BY 1, 2`
 
-export type HookPage = { hook: Hook; versions: HookVersion[]; executions: ExecutionSummary[]; statuses: { status: ExecutionSummary["status"]; n: number }[]; cancellable: number }
+export type HookPage = {
+  hook: Hook
+  versions: HookVersion[]
+  executions: ExecutionSummary[]
+  statuses: (Pick<ExecutionSummary, "status" | "approval"> & { n: number })[]
+  cancellable: number
+}
 
 /** 無い Hook は null */
 export async function readHookPage(exec: Executor, id: string, now: number): Promise<HookPage | null> {

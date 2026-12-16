@@ -369,6 +369,22 @@ describe("止める前の、取り消す実行の数（#85）", () => {
   })
 })
 
+describe("実行の数の要約", () => {
+  test("承認を待つ実行は、時刻を待つ実行と分けて数える", async () => {
+    const a = app()
+    const id = await created(a, { ...definition, action: { ...definition.action, target: "guarded" } })
+    await a.post(`/hooks/${id}`, { do: "enable", version: "1" })
+    const event = addEvent(a.db)
+    for (let i = 0; i < 2; i += 1) await a.post(`/hooks/${id}`, { do: "run", version: "1", eventId: String(event) })
+    a.db.prepare("UPDATE executions SET approval = NULL WHERE rowid = (SELECT min(rowid) FROM executions)").run()
+    const counted = elementsIn(await (await a.get(`/hooks/${id}`)).text()).filter(({ attributes }) => attributes["data-status"] !== undefined && attributes["data-count"] !== undefined)
+    expect(counted.map(({ attributes }) => [attributes["data-status"], attributes["data-approval"] ?? "", attributes["data-count"]]).sort()).toEqual([
+      ["waiting", "", "1"],
+      ["waiting", "pending", "1"],
+    ])
+  })
+})
+
 describe("AI が作った版（8.5）", () => {
   test("いまの版の作り手が mcp: で、人がまだ有効にしていなければ印と値の差を出す。人が有効にするか保存すると消える", async () => {
     const a = app()

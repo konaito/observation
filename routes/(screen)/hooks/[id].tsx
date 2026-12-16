@@ -180,10 +180,10 @@ function HookScreen(props: { data: HookPage; view: View; screen: Screen }) {
           このHookの直近1,000件の実行:{" "}
           {statuses.length === 0
             ? "無い"
-            : statuses.map(({ status, n }, i) => (
-                <span data-status={status} data-count={n}>
+            : statuses.map(({ status, approval, n }, i) => (
+                <span data-status={status} data-approval={approval ?? undefined} data-count={n}>
                   {i === 0 ? "" : "、"}
-                  {executionWord({ status, approval: null })} {n}
+                  {executionWord({ status, approval })} {n}
                 </span>
               ))}
         </p>
