@@ -6,6 +6,7 @@ export type StatementResult = { rows: Record<string, unknown>[]; changes: number
 // D1 の batch と同じく、渡した文の列を1つの transaction で流す
 export type Executor = { batch(statements: Statement[]): Promise<StatementResult[]> }
 
+// origin ごとに入れ直す関連の組。relations が [] なら、その origin の行を全部外す
 export type RelationSet = { origin: string; relations: { toId: string; type: string }[] }
 
 export type ResourceDraft = {
@@ -17,6 +18,7 @@ export type ResourceDraft = {
   data: { [key: string]: Json }
   createdAt: number | null
   updatedAt: number
+  // 渡した origin の関連だけを入れ直す。渡さない origin には触らない
   relationSets?: RelationSet[]
 }
 
