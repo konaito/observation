@@ -115,7 +115,7 @@ const typeOf: Parse<TypeMatch> = (text) => {
   if (text.length === 0 || text.length > TYPE_MAX) return { message: `1〜${TYPE_MAX}文字にする` }
   const head = text.slice(0, -1)
   if (text.endsWith(".*") && head.length > 1 && !head.includes("*")) return { value: { prefix: head } }
-  return text.includes("*") ? { message: "前方一致は gmail.* のように、最後の . の後に * を1つだけ書く" } : { value: { exact: text } }
+  return text.includes("*") ? { message: "前方一致は example.* のように、最後の . の後に * を1つだけ書く" } : { value: { exact: text } }
 }
 
 const depthOf: Parse<1 | 2> = (text) => (text === "1" || text === "2" ? { value: Number(text) as 1 | 2 } : { message: "1 か 2 にする" })
