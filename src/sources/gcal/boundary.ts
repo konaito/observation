@@ -1,0 +1,36 @@
+import { exposed, withheld, withheldUntrusted } from "../rules"
+
+export const gcalRules = [
+  ...exposed(
+    "event.payload.calendarId",
+    "event.payload.eventId",
+    "event.payload.recurringEventId",
+    "event.payload.status",
+    "event.payload.start",
+    "event.payload.end",
+    "event.payload.allDay",
+    "event.payload.selfResponse",
+    "event.payload.attendeeCount",
+    "event.payload.hasConference",
+    "event.before.start",
+    "event.before.end",
+    "event.before.status",
+    "event.before.attendeeCount",
+    "event.after.start",
+    "event.after.end",
+    "event.after.status",
+    "event.after.attendeeCount",
+    "resource.url",
+  ),
+  ...withheldUntrusted(
+    "resource.title",
+    "event.payload.summary",
+    "event.before.summary",
+    "event.after.summary",
+    "event.payload.location",
+    "event.payload.organizer",
+    "event.payload.attendees",
+    "event.payload.attachments.*.title",
+  ),
+  ...withheld("event.payload.conferenceId", "event.payload.hangoutLink", "event.payload.attachments"),
+]

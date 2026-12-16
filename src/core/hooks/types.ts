@@ -1,3 +1,4 @@
+import type { Boundary } from "../boundary"
 import type { Executor, Json } from "../types"
 
 export type Op = "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "exists" | "empty"
@@ -31,7 +32,16 @@ export type Hook = {
 
 export type ExecutionStatus = "waiting" | "pending" | "sending" | "sent" | "failed" | "skipped" | "cancelled" | "expired"
 export type ErrorCode = "limited" | "transient" | "rejected" | "template" | "config" | "lost" | "condition" | "depth_limit" | "hourly_limit" | "hook_stopped"
-export type PreparedRequest = { target: string; method: string; path: string; headers: Record<string, string>; body: Json | null; acceptStatus: number[] }
+export type PreparedRequest = {
+  target: string
+  method: string
+  path: string
+  headers: Record<string, string>
+  body: Json | null
+  acceptStatus: number[]
+  /** body の中で未信頼の値を差し込んだ位置の JSON Pointer。足す前に書いた executions.request には無い */
+  untrusted?: string[]
+}
 
 export type Scope = { event: { [key: string]: Json }; resource: { [key: string]: Json } | null; hook: { id: string; name: string }; execution: { id: string } }
 
@@ -47,6 +57,8 @@ export type HookDeps = {
   targets: Targets
   secrets: Record<string, Record<string, string>>
   readers: Record<string, SourceReader>
+  /** 鍵は source の値 */
+  boundaries?: Record<string, Boundary>
   fetch: (input: string, init: RequestInit) => Promise<Response>
   now: () => number
   log: (line: string) => void

@@ -149,22 +149,27 @@ export const yonabeRequests = sqliteTable(
 
 // 以下は Source を問わない Core の表（docs/design/phase-1-core.md の4章）。
 // 時刻はすべて UTC の Unix ミリ秒。Source ごとに ISO 8601 の書き方（秒まで、ミリ秒まで）が違っても、並べ替えと比較を正しくするため
-export const resources = sqliteTable("resources", {
-  // "<source>:<external_id>"。関連の相手がまだ観測されていなくても指せるよう、受けた値から作る
-  id: text("id").primaryKey(),
-  source: text("source").notNull(),
-  type: text("type").notNull(),
-  externalId: text("external_id").notNull(),
-  title: text("title"),
-  url: text("url"),
-  state: text("state"),
-  // 共通の列に入らない値の JSON
-  data: text("data").notNull(),
-  createdAt: integer("created_at"),
-  // Source の更新時刻。古い版で上書きしないための比較に使う
-  updatedAt: integer("updated_at").notNull(),
-  observedAt: integer("observed_at").notNull(),
-})
+export const resources = sqliteTable(
+  "resources",
+  {
+    // "<source>:<external_id>"。関連の相手がまだ観測されていなくても指せるよう、受けた値から作る
+    id: text("id").primaryKey(),
+    source: text("source").notNull(),
+    type: text("type").notNull(),
+    externalId: text("external_id").notNull(),
+    title: text("title"),
+    url: text("url"),
+    state: text("state"),
+    // 共通の列に入らない値の JSON
+    data: text("data").notNull(),
+    createdAt: integer("created_at"),
+    // Source の更新時刻。古い版で上書きしないための比較に使う
+    updatedAt: integer("updated_at").notNull(),
+    observedAt: integer("observed_at").notNull(),
+  },
+  // 保持期間の削除に使う（docs/design/phase-4-sources.md の9.3）
+  (t) => [index("resources_source_observed_idx").on(t.source, t.observedAt)],
+)
 
 export const observationEvents = sqliteTable(
   "observation_events",
@@ -186,7 +191,12 @@ export const observationEvents = sqliteTable(
     causeExecutionId: text("cause_execution_id"),
     depth: integer("depth"),
   },
-  (t) => [uniqueIndex("observation_events_dedup_idx").on(t.source, t.dedupKey), index("observation_events_resource_idx").on(t.resourceId, t.occurredAt)],
+  (t) => [
+    uniqueIndex("observation_events_dedup_idx").on(t.source, t.dedupKey),
+    index("observation_events_resource_idx").on(t.resourceId, t.occurredAt),
+    // Source ごとの最後に受けた時刻と、保持期間の削除に使う（docs/design/phase-4-sources.md の4.4と9.3）
+    index("observation_events_source_received_idx").on(t.source, t.receivedAt),
+  ],
 )
 
 export const resourceRelations = sqliteTable(
@@ -285,5 +295,22 @@ export const jobs = sqliteTable("jobs", {
   leaseUntil: integer("lease_until"),
   failures: integer("failures").notNull().default(0),
   lastError: text("last_error"),
+  updatedAt: integer("updated_at").notNull(),
+  // 以下は Poller だけが使う（docs/design/phase-4-sources.md の4.2）。auth か config。動いていれば null
+  stoppedReason: text("stopped_reason"),
+  stoppedAt: integer("stopped_at"),
+  // 止まったときの設定と認証の値の指紋。いまの指紋と違えば戻す
+  stoppedFingerprint: text("stopped_fingerprint"),
+  lastSuccessAt: integer("last_success_at"),
+})
+
+// 使うたびに入れ替わる更新トークン。Worker は secret を書き換えられないので、ここに暗号文で置く（docs/design/phase-4-sources.md の5.4）
+export const sourceCredentials = sqliteTable("source_credentials", {
+  // "<Adapter の種類>:<設定の credential の名前>"
+  name: text("name").primaryKey(),
+  version: integer("version").notNull(),
+  secretFingerprint: text("secret_fingerprint").notNull(),
+  ciphertext: text("ciphertext").notNull(),
+  iv: text("iv").notNull(),
   updatedAt: integer("updated_at").notNull(),
 })
