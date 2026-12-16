@@ -90,6 +90,16 @@ const BLOCKS = new Set(["address", "article", "blockquote", "dd", "div", "dl", "
 const BREAKS = new Set(["br", "hr"])
 const CELLS = new Set(["td", "th"])
 
+/** SVG の中の <style/> のように中身を持てない要素では、onEndTag が投げる。その要素なら false */
+function atEnd(element: { onEndTag(handler: () => void): void }, act: () => void): boolean {
+  try {
+    element.onEndTag(act)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function readHtml(html: string): Promise<MailText> {
   let hidden = 0
   let text = ""
@@ -101,11 +111,10 @@ async function readHtml(html: string): Promise<MailText> {
         element(element) {
           const name = element.tagName.toLowerCase()
           if (HIDDEN.has(name)) {
-            hidden++
-            element.onEndTag(() => void hidden--)
+            if (atEnd(element, () => void hidden--)) hidden++
           } else if (BLOCKS.has(name)) {
             text += "\n"
-            element.onEndTag(() => void (text += "\n"))
+            atEnd(element, () => void (text += "\n"))
           } else if (BREAKS.has(name)) text += "\n"
           else if (CELLS.has(name)) text += " "
           else if (name === "a" && links.length < URLS_MAX) links.push(unescapeHtml(element.getAttribute("href") ?? "").trim())

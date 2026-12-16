@@ -38,6 +38,11 @@ describe("HTML", () => {
     expect((await mailText(part("text/html", html))).text).toBe("要約\n\nA & B あい…\n次\n行\n\n1 2\n\n&unknown; <b>")
   })
 
+  test("終わりの無い要素の後も読む", async () => {
+    const html = "<p>a</p><svg><style/><title/></svg><p>b</p><svg><p/></svg><style>x</style>c<br/>d"
+    expect(await mailText(part("text/html", html))).toEqual({ text: "a\n\nb\n\nc\nd", truncated: false, urls: [] })
+  })
+
   test("リンク先の URL を、text/plain があるときも拾う", async () => {
     const html = part("text/html", `<a href="${DOC}/edit?a=1&amp;b=2">メモを開く</a><a href="javascript:alert(1)">x</a><a>y</a>`)
     const plain = part("text/plain", "メモを開く https://github.com/example/app/issues/12。")
@@ -52,7 +57,8 @@ describe("HTML", () => {
 
   // Workers の HTMLRewriter は、深い入れ子で "The memory limit has been exceeded" を投げる。bun は投げないので、投げる版に差し替える
   test("HTMLRewriter が途中で投げたら、そこまでの本文を使い、全部ではないと知らせる", async () => {
-    const original = globalThis.HTMLRewriter
+    const scope = globalThis as unknown as { HTMLRewriter: unknown }
+    const original = scope.HTMLRewriter
     class Failing {
       #text: (chunk: { text: string }) => void = () => {}
       on() {
@@ -68,11 +74,11 @@ describe("HTML", () => {
       }
     }
     try {
-      globalThis.HTMLRewriter = Failing as unknown as typeof HTMLRewriter
+      scope.HTMLRewriter = Failing
       expect(await mailText(part("text/html", "<p>x"))).toEqual({ text: "途中まで", truncated: true, urls: [] })
       expect(await mailText(multi("multipart/alternative", part("text/plain", "plain"), part("text/html", "<p>x")))).toMatchObject({ text: "plain", truncated: false })
     } finally {
-      globalThis.HTMLRewriter = original
+      scope.HTMLRewriter = original
     }
   })
 })
