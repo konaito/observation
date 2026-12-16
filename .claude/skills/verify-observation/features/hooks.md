@@ -33,6 +33,18 @@ curl -s -X POST "http://127.0.0.1:<port>/__void/scheduled" \
 - 手元では `.env` の `HOOK_TARGETS`、`HOOK_SECRETS`、`WATCHES` が設定ファイルより優先される。値は JSON なので単引用符で囲む。http の宛先は `DEV_NO_AUTH=1` のときだけ使える
 - 時刻を待つものは、`executions.due_at`、`hooks.paused_until`、`hooks.next_run_at`、`jobs.next_at` を SQL で過去にしてから tick を呼ぶ
 
+## 本番に出した後
+
+手元の台本は、Cloudflare の Cron、本物の D1、Access のサービストークン、外の宛先を通らない。出した後に1回、README.ja.md の「最初のHookを動かす」の手順で確かめる。`api` は手順7で作る関数である。
+
+1. 手順5で出し直した後、`api hooks` の `tick.lastRunAt` を読み、2分置いてもう一度読む。時刻が進み、`tick.lastError` が `null` なら、毎分の処理が動いている。`tick` が `null` のままなら、15分までは待つ
+2. `watches` を設定していれば、同じ応答の `polls` で `failures` が0、`lastError` が `null` なのを見る
+3. 手順6〜10で Hook を1つ作り、ラベルを付け直す。issue のコメントが1件だけ増え、3分後も増えないのを見る
+4. `api "executions?hook=$HOOK"` が1行で、`status` が `sent`、`attempts` が1なのを見る
+5. README の最後の手順で、Hook を消す
+
+`targets` が空の間、tick は何も書かない。`tick.lastRunAt` も進まない。
+
 ## Gotchas
 
 - tick の1つの段が失敗しても、`/__void/scheduled` は 200 を返す。失敗は開発サーバーのログの `tick <段>: <理由>` の行で見る
