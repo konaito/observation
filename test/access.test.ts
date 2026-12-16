@@ -45,6 +45,8 @@ const ROUTES: [method: string, path: string][] = [
   ["POST", "/api/events"],
   ["GET", "/api/interventions"],
   ["POST", "/api/interventions"],
+  ["GET", "/api/interventions/:id"],
+  ["POST", "/api/interventions/:id/respond"],
 ]
 
 type Answer = { status: number; text: string; passed: boolean; route: string | null; caller: Caller | undefined }
@@ -123,10 +125,12 @@ const seen = ({ status, text, passed, route }: Answer) => ({ status, text, passe
 describe("10.2 の表", () => {
   const isRead = (m: string) => m === "GET" || m === "HEAD"
   const HOOK_PATHS = ["/api/hooks", "/api/hooks/h_1", "/api/hooks/h_1/test", "/api/hooks/h_1/run", "/api/executions", "/api/executions/h_1:12", "/api/executions/h_1:12/retry"]
+  const INTERVENTION_PATHS = ["/api/interventions", "/api/interventions/h_1:12:approval", "/api/interventions/h_1:12:approval/respond"]
   const rows: [paths: string[], passes: (who: Who, method: string) => boolean][] = [
     [["/api/items", "/api/links"], (who) => who === "person" || who === "api"],
     [HOOK_PATHS, (who, m) => who === "person" || who === "hook" || (who === "api" && isRead(m))],
     [["/api/events"], (who, m) => who === "person" || (who === "event" && m === "POST")],
+    [INTERVENTION_PATHS, (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
   ]
   for (const [paths, passes] of rows)
     test(`${paths.join("、")} の全部の組み合わせ`, async () => {
@@ -143,10 +147,11 @@ describe("10.2 の表", () => {
     const both = { ...env, ACCESS_HOOK_CLIENT_IDS: "api.access, hook.access" }
     expect((await ask(now, "POST", "/api/hooks", headers.api, both)).route).toBe("POST /api/hooks")
     expect((await ask(now, "GET", "/api/items", headers.api, both)).route).toBe("GET /api/items")
+    expect((await ask(now, "POST", "/api/interventions/h_1:12:approval/respond", { ...headers.api, ...JSON_BODY }, both)).status).toBe(403)
   })
 
   test("一覧に無い /api/ の path は、どのトークンも断り、人は通す", async () => {
-    for (const path of ["/api/interventions", "/api/sources", "/api/resources", "/api/relations", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/events/1"])
+    for (const path of ["/api/interventionsx", "/api/sources", "/api/resources", "/api/relations", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/events/1"])
       for (const method of METHODS) {
         for (const who of ["api", "hook", "event", "unlisted"] as Who[]) expect({ who, method, path, ...seen(await as(who, method, path, JSON_BODY)) }).toMatchObject({ who, method, path, status: 403, passed: false })
         expect((await as("person", method, path, JSON_BODY)).passed).toBe(true)
@@ -202,6 +207,26 @@ describe("書き方を変えた path", () => {
         expect({ method, path, passed, route, status }).toEqual({ method, path, passed: false, route: null, status: 403 })
       }
   })
+  test("どのトークンも、どの書き方でも介入に答えられない", async () => {
+    const answers = [
+      "/api/interventions/h_1:12:approval/respond",
+      "/api/interventions/h_1:12:approval/respon%64",
+      "/api/%69nterventions/h_1:12:approval/respond",
+      "/api/interventions/h_1%3A12%3Aapproval/respond",
+      "/api/hooks/../interventions/h_1:12:approval/respond",
+      "/api/hooks/%2e%2e/interventions/h_1:12:approval/respond",
+      "/api//interventions/h_1:12:approval/respond",
+      "/api/interventions/h_1:12:approval/respond/",
+    ]
+    const both = { ...env, ACCESS_API_CLIENT_IDS: "api.access, hook.access", ACCESS_HOOK_CLIENT_IDS: "api.access, hook.access", ACCESS_EVENT_CLIENTS: "api.access=ci, hook.access=ci, event.access=ci" }
+    for (const path of answers)
+      for (const method of METHODS.filter((m) => m !== "GET" && m !== "HEAD"))
+        for (const who of ["api", "hook", "event", "unlisted"] as Who[])
+          for (const vars of [env, both]) {
+            const { passed, status } = await ask(now, method, path, { ...headers[who], ...JSON_BODY }, vars)
+            expect({ who, method, path, passed, status }).toEqual({ who, method, path, passed: false, status: 403 })
+          }
+  })
   test("route に届く書き方は、書けるトークンなら届く。復号できない path は断る", async () => {
     expect((await as("hook", "POST", "/api/%68ooks")).route).toBe("POST /api/hooks")
     expect((await as("hook", "POST", "/api/items/%2e%2e/hooks")).route).toBe("POST /api/hooks")
@@ -220,6 +245,7 @@ describe("人が書く要求", () => {
     ["POST", "/api/executions/h_1:12/retry"],
     ["POST", "/api/events"],
     ["POST", "/api/interventions"],
+    ["POST", "/api/interventions/h_1:12:approval/respond"],
     ["POST", "/api/%68ooks"],
     ["POST", "/%61pi/hooks"],
   ]

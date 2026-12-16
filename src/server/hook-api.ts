@@ -4,27 +4,28 @@ import { d1Executor } from "../core/d1"
 import { parseDefinition } from "../core/hooks/definition"
 import { createHook, deleteHook, readExecution, readExecutions, readHook, readHooks, retryExecution, runHook, updateHook, type ExecutionSummary, type Refusal } from "../core/hooks/store"
 import { tryHook } from "../core/hooks/try"
-import type { ExecutionStatus, Hook, HookDefinition, HookDeps } from "../core/hooks/types"
+import type { ExecutionStatus, Hook, HookDefinition, HookDeps, RunState } from "../core/hooks/types"
 import type { Executor } from "../core/types"
 import { readers } from "../sources/registry"
 import type { Caller } from "./access"
 import { hookDeps, type HookEnv } from "./hook-env"
 
-export type Reply = { status: 200 | 201 | 400 | 404 | 409; body: Record<string, unknown> }
-type Problem = { path: string; message: string }
+export type Reply = { status: 200 | 201 | 400 | 403 | 404 | 409; body: Record<string, unknown> }
+export type Problem = { path: string; message: string }
 type Fields = Record<string, unknown>
 
 const LIMIT_DEFAULT = 50
 const LIMIT_MAX = 200
 const STATUSES: readonly ExecutionStatus[] = ["waiting", "pending", "sending", "sent", "failed", "skipped", "cancelled", "expired"]
+const RUN_STATES: readonly RunState[] = ["queued", "running", "needs_input", "succeeded", "failed", "cancelled", "unknown"]
 
-const ok = (body: Fields, status: 200 | 201 = 200): Reply => ({ status, body })
-const invalid = (details: Problem[]): Reply => ({ status: 400, body: { error: "要求に誤りがある", details } })
+export const ok = (body: Fields, status: 200 | 201 = 200): Reply => ({ status, body })
+export const invalid = (details: Problem[]): Reply => ({ status: 400, body: { error: "要求に誤りがある", details } })
 const refused = ({ status, error }: Refusal): Reply => ({ status, body: { error } })
 const missing = (what: string): Reply => ({ status: 404, body: { error: `その id の${what}は無い` } })
 
-const iso = (ms: number) => new Date(ms).toISOString()
-const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms))
+export const iso = (ms: number) => new Date(ms).toISOString()
+export const isoOrNull = (ms: number | null) => (ms === null ? null : iso(ms))
 
 const hookView = (hook: Hook) => ({
   ...hook,
@@ -42,6 +43,8 @@ const executionView = <T extends ExecutionSummary>(execution: T) => ({
   updatedAt: iso(execution.updatedAt),
   startedAt: isoOrNull(execution.startedAt),
   finishedAt: isoOrNull(execution.finishedAt),
+  nextCheckAt: isoOrNull(execution.nextCheckAt),
+  runFinishedAt: isoOrNull(execution.runFinishedAt),
 })
 
 const fullExecutionView = <T extends ExecutionSummary & { request: string | null }>(execution: T) => ({
@@ -49,16 +52,16 @@ const fullExecutionView = <T extends ExecutionSummary & { request: string | null
   request: execution.request === null ? null : JSON.parse(execution.request),
 })
 
-const isPositive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1
+export const isPositive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1
 
-type Check = (value: unknown) => string | null
-const optional = (check: Check): Check => (value) => (value === undefined ? null : check(value))
+export type Check = (value: unknown) => string | null
+export const optional = (check: Check): Check => (value) => (value === undefined ? null : check(value))
 const flag: Check = (value) => (typeof value === "boolean" ? null : "true か false にする")
 const positive: Check = (value) => (isPositive(value) ? null : "1以上の整数にする")
 const anything: Check = () => null
 
 // 知らないキーを黙って無視すると、enable と書き間違えた要求が、止めたつもりのまま 200 になる
-function problemsIn(body: unknown, checks: Record<string, Check>): Problem[] {
+export function problemsIn(body: unknown, checks: Record<string, Check>): Problem[] {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return [{ path: "", message: "オブジェクトにする" }]
   const unknown = Object.keys(body).filter((key) => !Object.hasOwn(checks, key))
   return [
@@ -108,7 +111,7 @@ export async function changeHook(exec: Executor, deps: HookDeps, caller: Caller,
   if (problems.length === 0 && input?.definition === undefined && input?.enabled === undefined) problems.push({ path: "", message: "definition か enabled を書く" })
   const given = input?.definition === undefined ? { problems: [] } : definitionIn(input.definition, deps)
   if (!input || problems.length > 0 || given.problems.length > 0) return invalid([...problems, ...given.problems])
-  const updated = await updateHook(exec, id, { version: input.version, definition: given.definition, enabled: input.enabled, createdBy: caller.id }, deps.now())
+  const updated = await updateHook(exec, id, { version: input.version, definition: given.definition, enabled: input.enabled, createdBy: caller.id, lockedApproval: caller.kind !== "person" }, deps.now())
   return updated.ok ? ok({ hook: hookView(updated.hook) }) : refused(updated)
 }
 
@@ -133,14 +136,16 @@ export async function startHook(exec: Executor, deps: HookDeps, id: string, body
   return started.ok ? ok({ execution: fullExecutionView(started.execution) }, 201) : refused(started)
 }
 
-export async function listExecutions(exec: Executor, query: { hook?: string; status?: string; limit?: string }): Promise<Reply> {
+export async function listExecutions(exec: Executor, query: { hook?: string; status?: string; runState?: string; limit?: string }): Promise<Reply> {
   const problems: Problem[] = []
   const limit = query.limit === undefined ? LIMIT_DEFAULT : Number(query.limit)
   if (!isPositive(limit) || limit > LIMIT_MAX) problems.push({ path: "limit", message: `1 から ${LIMIT_MAX} の整数にする` })
   const status = STATUSES.find((s) => s === query.status)
   if (query.status !== undefined && !status) problems.push({ path: "status", message: `${STATUSES.join("、")} のどれかにする` })
+  const runState = RUN_STATES.find((s) => s === query.runState)
+  if (query.runState !== undefined && !runState) problems.push({ path: "runState", message: `${RUN_STATES.join("、")} のどれかにする` })
   if (problems.length > 0) return invalid(problems)
-  return ok({ executions: (await readExecutions(exec, { hookId: query.hook, status, limit })).map(executionView) })
+  return ok({ executions: (await readExecutions(exec, { hookId: query.hook, status, runState, limit })).map(executionView) })
 }
 
 export async function showExecution(exec: Executor, id: string): Promise<Reply> {
@@ -148,8 +153,8 @@ export async function showExecution(exec: Executor, id: string): Promise<Reply> 
   return execution ? ok({ execution: fullExecutionView(execution) }) : missing("実行")
 }
 
-export async function resendExecution(exec: Executor, id: string, now: number): Promise<Reply> {
-  const retried = await retryExecution(exec, id, now)
+export async function resendExecution(exec: Executor, deps: HookDeps, id: string): Promise<Reply> {
+  const retried = await retryExecution(exec, id, deps.now(), deps.targets)
   return retried.ok ? ok({ execution: fullExecutionView(retried.execution) }) : refused(retried)
 }
 

@@ -1,9 +1,10 @@
+import { ANSWER_WITHIN_MS, approvalTargets, needsApproval, openApproval } from "../interventions"
 import type { Executor, Statement } from "../types"
 import { needs } from "./conditions"
 import { DEFAULT_MAX_ATTEMPTS, DEPTH_MAX, EVENT_COLUMNS, EXPIRES_AFTER_MS, firstCheckAt, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
 import { nextRun } from "./schedule"
 import { prepareWithin } from "./template"
-import { ACTIVE, type ErrorCode, type ExecutionStatus, type Hook, type HookDefinition, type HookDeps } from "./types"
+import { ACTIVE, CHECKABLE, type ErrorCode, type ExecutionStatus, type Hook, type HookDefinition, type HookDeps, type RunResult, type RunState, type Targets } from "./types"
 
 export type HookVersion = { hookId: string; version: number; definition: HookDefinition; createdAt: number; createdBy: string | null }
 
@@ -25,13 +26,23 @@ export type ExecutionSummary = {
   updatedAt: number
   startedAt: number | null
   finishedAt: number | null
+  approval: "pending" | "approved" | "rejected" | null
+  runId: string | null
+  runState: RunState | null
+  runUrl: string | null
+  artifactUrls: string[]
+  runError: string | null
+  checkError: string | null
+  /** 読む時刻が来れば拾われる行だけ。取り消した実行と skipped の実行に残った check_at は返さない */
+  nextCheckAt: number | null
+  runFinishedAt: number | null
 }
 
 export type Execution = ExecutionSummary & { request: string | null; responseExcerpt: string | null }
 
 export type Job = { name: string; nextAt: number | null; failures: number; lastError: string | null; updatedAt: number }
 
-export type Refusal = { ok: false; status: 404 | 409; error: string }
+export type Refusal = { ok: false; status: 403 | 404 | 409; error: string }
 
 export const ENABLED_HOOKS_MAX = 50
 export const RECENT_EXECUTIONS = 1_000
@@ -117,7 +128,7 @@ export async function createHook(exec: Executor, input: { definition: HookDefini
 export async function updateHook(
   exec: Executor,
   id: string,
-  input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null },
+  input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null; lockedApproval?: boolean },
   now: number,
 ): Promise<{ ok: true; hook: Hook } | Refusal> {
   const [found] = await exec.batch([hookStatement(id)])
@@ -125,6 +136,9 @@ export async function updateHook(
   if (!before) return NO_HOOK
   const conflict = (current: number) => refuse(409, `版が違う。いまの版は ${current}。読み直してから変える`)
   if (before.version !== input.version) return conflict(before.version)
+  // 間違って外すのを防ぐ印で、守りの本体は設定の targets にある（docs/design/phase-3-executions.md の6.2）
+  if (input.lockedApproval && input.definition && before.definition.policy?.approval === true && input.definition.policy?.approval !== true)
+    return refuse(403, "policy.approval を外せるのは人だけ")
 
   const { definition = before.definition, enabled = before.enabled } = input
   const version = before.version + (input.definition ? 1 : 0)
@@ -181,30 +195,43 @@ export async function readHook(exec: Executor, id: string): Promise<{ hook: Hook
 
 const SUMMARY_COLUMNS =
   "id, hook_id AS hookId, hook_version AS hookVersion, event_id AS eventId, depth, status, attempts, max_attempts AS maxAttempts, due_at AS dueAt, expires_at AS expiresAt, " +
-  "response_status AS responseStatus, error_code AS errorCode, error, created_at AS createdAt, updated_at AS updatedAt, started_at AS startedAt, finished_at AS finishedAt"
+  "response_status AS responseStatus, error_code AS errorCode, error, created_at AS createdAt, updated_at AS updatedAt, started_at AS startedAt, finished_at AS finishedAt, " +
+  `approval, run_id AS runId, run_state AS runState, result, CASE WHEN ${CHECKABLE} THEN check_at END AS nextCheckAt, run_finished_at AS runFinishedAt`
 const SELECT_EXECUTION = `SELECT ${SUMMARY_COLUMNS}, request, response_excerpt AS responseExcerpt FROM executions WHERE id = ?`
 
-/** status は、新しい順に RECENT_EXECUTIONS 件の中から絞る。当たる行が少ないときに、終わった実行を全部読まないため */
-export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; limit: number }): Promise<ExecutionSummary[]> {
-  const { hookId, status, limit } = filter
-  const count = status === undefined ? limit : RECENT_EXECUTIONS
+type SummaryRow = Omit<ExecutionSummary, "runUrl" | "artifactUrls" | "runError" | "checkError"> & { result: string | null }
+
+function summaryOf<T extends SummaryRow>({ result, ...row }: T): Omit<T, "result"> & Pick<ExecutionSummary, "runUrl" | "artifactUrls" | "runError" | "checkError"> {
+  const run = result === null ? null : (JSON.parse(result) as Partial<RunResult>)
+  return { ...row, runUrl: run?.url ?? null, artifactUrls: run?.artifactUrls ?? [], runError: run?.error ?? null, checkError: run?.checkError ?? null }
+}
+
+const executionIn = (rows: Record<string, unknown>[]): Execution | null => (rows[0] ? summaryOf(rows[0] as SummaryRow & { request: string | null; responseExcerpt: string | null }) : null)
+
+/** status と runState は、新しい順に RECENT_EXECUTIONS 件の中から絞る。当たる行が少ないときに、終わった実行を全部読まないため */
+export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; runState?: RunState; limit: number }): Promise<ExecutionSummary[]> {
+  const { hookId, status, runState, limit } = filter
+  const count = status === undefined && runState === undefined ? limit : RECENT_EXECUTIONS
   const recent =
     hookId === undefined
       ? { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count] }
       : { sql: "rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)", params: [hookId, count] }
-  const matching = status === undefined ? { sql: "", params: [] } : { sql: "AND status = ?", params: [status] }
+  const matching = [
+    ...(status === undefined ? [] : [{ sql: "AND status = ?", value: status }]),
+    ...(runState === undefined ? [] : [{ sql: "AND run_state = ?", value: runState }]),
+  ]
   const [result] = await exec.batch([
     {
-      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.sql} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
-      params: [...recent.params, ...matching.params, limit],
+      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.map((m) => m.sql).join(" ")} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      params: [...recent.params, ...matching.map((m) => m.value), limit],
     },
   ])
-  return result.rows as ExecutionSummary[]
+  return (result.rows as SummaryRow[]).map(summaryOf)
 }
 
 export async function readExecution(exec: Executor, id: string): Promise<Execution | null> {
   const [result] = await exec.batch([{ sql: SELECT_EXECUTION, params: [id] }])
-  return (result.rows[0] as Execution | undefined) ?? null
+  return executionIn(result.rows)
 }
 
 /** 条件を見ずに、いまの版の定義で1回動かす。送るのは次の tick */
@@ -227,42 +254,75 @@ export async function runHook(exec: Executor, deps: HookDeps, id: string, eventI
   if (!matched) throw new Error("条件の無い組が返らなかった")
   const prepared = prepareWithin(deps.boundaries, definition.action, matched.scope)
   if (!prepared.ok) return refuse(409, `要求を組み立てられない: ${prepared.error}`)
-  const [, inserted] = await exec.batch([
+  // 判定と同じ関数で決める。明示した1回でも、承認は飛ばせない（docs/design/phase-3-executions.md の6.2）
+  const asks = needsApproval(definition, deps.targets)
+  const until = now + ANSWER_WITHIN_MS
+  const written = await exec.batch([
     {
       sql:
-        "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at, check_at) " +
-        "SELECT ?, id, version, ?, ?, 'pending', 0, ?, max(?, coalesce(paused_until, 0)), ?, ?, ?, ?, ? FROM hooks WHERE id = ? AND version = ? AND enabled = 1",
-      params: [executionId, event.id, depth, definition.policy?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS, now, now + EXPIRES_AFTER_MS, JSON.stringify(prepared.request), now, now, firstCheckAt(definition, now), id, hook.version],
+        "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at, check_at, approval) " +
+        `SELECT ?, id, version, ?, ?, ?, 0, ?, ${asks ? "?" : "max(?, coalesce(paused_until, 0))"}, ?, ?, ?, ?, ?, ? FROM hooks WHERE id = ? AND version = ? AND enabled = 1`,
+      params: [
+        executionId,
+        event.id,
+        depth,
+        asks ? "waiting" : "pending",
+        definition.policy?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+        asks ? until : now,
+        asks ? until : now + EXPIRES_AFTER_MS,
+        JSON.stringify(prepared.request),
+        now,
+        now,
+        firstCheckAt(definition, now),
+        asks ? "pending" : null,
+        id,
+        hook.version,
+      ],
     },
+    ...(asks ? openApproval(executionId, now) : []),
     { sql: SELECT_EXECUTION, params: [executionId] },
   ])
-  const execution = inserted.rows[0] as Execution | undefined
+  const execution = executionIn(written[written.length - 1].rows)
   return execution ? { ok: true, execution } : refuse(409, "読んだ後に Hook の状態が変わった。読み直してから動かす")
 }
 
 const RETRYABLE: readonly ExecutionStatus[] = ["failed", "cancelled", "expired"]
 
-/** 要求と id を変えずに送り直す。started_at も消すのは、1時間の上限に数えるため */
-export async function retryExecution(exec: Executor, id: string, now: number): Promise<{ ok: true; execution: Execution } | Refusal> {
-  const [updated, found, hook] = await exec.batch([
-    {
-      sql:
-        "UPDATE executions SET status = 'pending', attempts = 0, due_at = max(?, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)), expires_at = ?, lease_until = NULL, " +
-        "response_status = NULL, response_excerpt = NULL, error_code = NULL, error = NULL, started_at = NULL, finished_at = NULL, " +
-        "run_id = NULL, run_state = NULL, run_finished_at = NULL, result = NULL, " +
-        "check_at = (SELECT CASE WHEN json_extract(v.definition, '$.action.track') IS NULL THEN NULL ELSE ? END FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version), " +
-        "updated_at = ? " +
-        `WHERE id = ? AND status IN (${RETRYABLE.map((s) => `'${s}'`).join(", ")}) AND request IS NOT NULL AND (SELECT enabled FROM hooks WHERE id = executions.hook_id) = 1`,
-      params: [now, now + EXPIRES_AFTER_MS, now, now, id],
-    },
+// 送る宛先は保存した要求の target で決める。policy.approval は、要求を作った版といまの版のどちらかが求めれば要る
+const ASKS_APPROVAL = `(json_extract(request, '$.target') IN (SELECT value FROM json_each(?5))
+  OR EXISTS (SELECT 1 FROM hook_versions v WHERE v.hook_id = executions.hook_id
+    AND v.version IN (executions.hook_version, (SELECT version FROM hooks WHERE id = executions.hook_id))
+    AND json_extract(v.definition, '$.policy.approval') = 1))`
+const BACK_TO_APPROVAL = `${ASKS_APPROVAL} AND approval IS NOT 'approved'`
+
+const RETRY = `UPDATE executions SET
+  status = CASE WHEN ${BACK_TO_APPROVAL} THEN 'waiting' ELSE 'pending' END,
+  approval = CASE WHEN ${BACK_TO_APPROVAL} THEN 'pending' ELSE approval END,
+  due_at = CASE WHEN ${BACK_TO_APPROVAL} THEN ?3 ELSE max(?1, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)) END,
+  expires_at = CASE WHEN ${BACK_TO_APPROVAL} THEN ?3 ELSE ?2 END,
+  attempts = 0, lease_until = NULL, response_status = NULL, response_excerpt = NULL, error_code = NULL, error = NULL,
+  started_at = NULL, finished_at = NULL, run_id = NULL, run_state = NULL, run_finished_at = NULL, result = NULL,
+  check_at = (SELECT CASE WHEN json_extract(v.definition, '$.action.track') IS NULL THEN NULL ELSE ?1 END
+    FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version),
+  updated_at = ?1
+WHERE id = ?4 AND status IN (${RETRYABLE.map((s) => `'${s}'`).join(", ")}) AND approval IS NOT 'rejected'
+  AND request IS NOT NULL AND (SELECT enabled FROM hooks WHERE id = executions.hook_id) = 1`
+
+/** 要求と id を変えずに送り直す。started_at も消すのは、1時間の上限に数えるため。承認が要って承認されていなければ、承認待ちに戻す */
+export async function retryExecution(exec: Executor, id: string, now: number, targets: Targets): Promise<{ ok: true; execution: Execution } | Refusal> {
+  const results = await exec.batch([
+    { sql: RETRY, params: [now, now + EXPIRES_AFTER_MS, now + ANSWER_WITHIN_MS, id, JSON.stringify(approvalTargets(targets))] },
+    ...openApproval(id, now),
     { sql: SELECT_EXECUTION, params: [id] },
     { sql: "SELECT enabled FROM hooks WHERE id = (SELECT hook_id FROM executions WHERE id = ?)", params: [id] },
   ])
-  const execution = found.rows[0] as Execution | undefined
+  const [updated, hook] = [results[0], results[results.length - 1]]
+  const execution = executionIn(results[results.length - 2].rows)
   if (!execution) return NO_EXECUTION
   if (updated.changes > 0) return { ok: true, execution }
   if (hook.rows.length === 0) return refuse(409, "Hook が消されている")
   if (hook.rows[0].enabled !== 1) return STOPPED
   if (!RETRYABLE.includes(execution.status)) return refuse(409, `${execution.status} の実行は送り直せない。送り直せるのは ${RETRYABLE.join("、")}`)
+  if (execution.approval === "rejected") return refuse(409, "人が断った実行は送り直せない")
   return refuse(409, "送る要求が無い。run で、同じ Event から作り直す")
 }

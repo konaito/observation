@@ -17,6 +17,7 @@ const DAY = 24 * HOUR
 const WEBHOOK_SECRET = "local-test-secret"
 const SECRETS = {
   dest: { token: "fake-dest-token" },
+  guarded: { token: "fake-guarded-token" },
   yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
 }
 const ACTIVE = "status IN ('waiting', 'pending', 'sending')"
@@ -537,6 +538,62 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     retire(hook.id)
   },
 
+  // 宛先 guarded は設定で承認が要る。その Hook に policy.approval を書くと、retry が宛先の一覧を見なくても承認待ちに戻るので書かない
+  async approval(f) {
+    const hook = await addHook(issueHook("approval", "/approval/ok", {}, { target: "guarded" }))
+    const ask = async (title: string): Promise<string> => {
+      const { eventId } = await webhook({ repo: "example/approval", title })
+      await ticks(3)
+      return `${hook.id}:${eventId}`
+    }
+    const state = (id: string) => one("SELECT status, approval, error_code, attempts FROM executions WHERE id = ?", id)
+    const path = (id: string) => `/api/interventions/${encodeURIComponent(`${id}:approval`)}`
+    const shown = async (id: string): Promise<Row> => (await must("GET", path(id))).intervention
+    const listed = async () => ((await must("GET", "/api/interventions")).interventions as Row[]).map((i) => i.executionId)
+    const respond = async (id: string, decision: string, text: string) => {
+      const { status, body } = await api("POST", `${path(id)}/respond`, { decision, text })
+      const { intervention: i } = body
+      return { http: status, status: i?.status, decision: i?.decision, text: i?.text, respondedBy: i?.respondedBy }
+    }
+
+    const first = await ask(`承認 "引用符" と \\ と {"a":1}`)
+    f.asked = { id: first, calls: calls("/approval").length, execution: state(first), listed: await listed(), shown: await shown(first) }
+    f.approved = { answer: await respond(first, "approve", "送ってよい"), again: await respond(first, "reject", "後の人"), calls: calls("/approval").length }
+    await ticks(3)
+    f.sent = { calls: calls("/approval"), execution: state(first) }
+
+    const second = await ask("断る")
+    f.rejected = { answer: await respond(second, "reject", "送らない") }
+    await ticks(3)
+    Object.assign(f.rejected, { execution: state(second), calls: calls("/approval").length })
+
+    const third = await ask("答えの無いまま止める")
+    await patch(hook.id, { enabled: false })
+    f.stopped = { id: third, execution: state(third), shown: (await shown(third)).status, listed: await listed() }
+    await patch(hook.id, { enabled: true })
+    const retried = await api("POST", `/api/executions/${encodeURIComponent(third)}/retry`)
+    await ticks(3)
+    f.retried = { http: retried.status, execution: state(third), shown: (await shown(third)).status, listed: await listed(), calls: calls("/approval").length }
+    retire(hook.id)
+  },
+
+  async cooldown(f) {
+    const hook = await addHook(issueHook("cooldown", "/cooldown/ok", { trigger: { event: "github.issue.labeled" }, policy: { maxPerHour: 100, cooldownMinutes: 60 } }))
+    // delivery にはラベルが入る。同じ issue でもラベルを変えれば、別の Event になる
+    const labeled = (label: string, title: string, number?: number) => webhook({ repo: "example/cooldown", action: "labeled", label, title, number })
+    const first = await labeled("one", "1件目")
+    await ticks(2)
+    await labeled("two", "2件目", first.number)
+    await ticks(2)
+    Object.assign(f, {
+      number: first.number,
+      sent: bodies("/cooldown").map((b) => b.text),
+      statuses: statuses(hook.id),
+      resources: rows("SELECT o.resource_id FROM executions e JOIN observation_events o ON o.id = e.event_id WHERE e.hook_id = ?", hook.id).map((r) => r.resource_id),
+    })
+    retire(hook.id)
+  },
+
   async schedule(f) {
     const body = { at: "{{event.payload.scheduledAt}}", hook: "{{event.payload.hookId}}" }
     const timed = (name: string, cron: string, timezone?: string) => ({ ...issueHook(name, `/${name}/ok`, { trigger: { schedule: { cron, ...(timezone && { timezone }) } }, conditions: [] }), action: { ...issueHook(name, `/${name}/ok`).action, body } })
@@ -765,7 +822,7 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
 }
 
 function environment(dest: string, now: string): string {
-  const targets = dest ? JSON.stringify(Object.fromEntries(["dest", "bare", "yonabe"].map((name) => [name, { origin: dest }]))) : ""
+  const targets = dest ? JSON.stringify({ dest: { origin: dest }, bare: { origin: dest }, yonabe: { origin: dest }, guarded: { origin: dest, approval: true } }) : ""
   const watches = dest === "" ? [] : [{ id: "state", target: "dest", path: "/watch.json", everyMinutes: 5, select: "incidents", headers: { authorization: "Bearer {{secret.token}}" } }]
   return [
     "DEV_NO_AUTH=1",

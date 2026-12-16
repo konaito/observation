@@ -195,9 +195,6 @@ test("宛先の approval は true か false だけを受け、vars の HOOK_TARG
   for (const approval of ["true", 1, null, {}]) expect(() => parseSettings({ ...base, targets: { notify: { origin, approval } } })).toThrow("targets.notify.approval must be true or false")
   expect((voidConfig({ ...base, targets: { notify: { origin, approval: true } } }).worker?.vars as Record<string, string>).HOOK_TARGETS).toBe(`{"notify":{"origin":"${origin}","approval":true}}`)
 })
-test("宛先の approval は、まだ使えないので断る（#62 が外す）", () => {
-  for (const approval of [true, false]) expect(() => parseSettings({ ...base, targets: { notify: { origin: "https://notify.example.com", approval } } })).toThrow("targets.notify.approval cannot be used yet: #62")
-})
 
 const targets = { notify: { origin: "https://notify.example.com" } }
 const watch = { id: "status", target: "notify", path: "/status.json" }

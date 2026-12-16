@@ -1,11 +1,24 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { dispatch } from "../../src/core/hooks/dispatch"
-import { createHook } from "../../src/core/hooks/store"
-import type { HookDeps } from "../../src/core/hooks/types"
-import { ANSWER_WITHIN_MS, CLOSED_PER_TICK, closeDue, openAfterResult, openApproval } from "../../src/core/interventions"
+import { dispatch, prepareWaiting } from "../../src/core/hooks/dispatch"
+import { createHook, retryExecution, updateHook } from "../../src/core/hooks/store"
+import type { HookDefinition, HookDeps } from "../../src/core/hooks/types"
+import {
+  ANSWER_WITHIN_MS,
+  CLOSED_PER_TICK,
+  closeDue,
+  needsApproval,
+  openAfterResult,
+  openApproval,
+  readIntervention,
+  readInterventions,
+  RECENT_INTERVENTIONS,
+  respond,
+  type Decision,
+} from "../../src/core/interventions"
 import type { Executor, Statement } from "../../src/core/types"
-import { migratedExecutor } from "../helpers/sqlite"
+import { showAll } from "../helpers/boundaries"
+import { migratedExecutor, sqliteExecutor } from "../helpers/sqlite"
 
 const NOW = Date.parse("2026-12-17T00:00:00.123Z")
 const LATER = NOW + ANSWER_WITHIN_MS
@@ -151,6 +164,263 @@ describe("closeDue", () => {
   })
 })
 
+const PERSON = "owner@example.com"
+const DAY = 86_400_000
+const answer = (exec: Executor, id: string, decision: Decision, at: number, who: string | null = PERSON, text: string | null = null) => respond(exec, id, { decision, text, respondedBy: who }, at)
+const executionOf = (db: Database) => db.query("SELECT status, approval, due_at, expires_at, error_code, finished_at, updated_at FROM executions").get() as Record<string, unknown>
+
+async function asking() {
+  const made = await waiting()
+  await made.exec.batch(openApproval(made.id, NOW))
+  return { ...made, approvalId: `${made.id}:approval` }
+}
+
+async function questioned(kind: "question" | "review" = "question") {
+  const eventKey = "a:/runs/7:needs_input"
+  const made = await ended(eventKey)
+  await made.exec.batch(openAfterResult({ executionId: made.id, kind, question: kind === "question" ? "どちらにするか" : null, eventKey }, NOW))
+  return { ...made, interventionId: `${made.id}:${kind}` }
+}
+
+describe("needsApproval", () => {
+  const definition = (target: string, approval?: boolean): HookDefinition => ({
+    name: "x",
+    trigger: { event: "a.b" },
+    conditions: [],
+    action: { type: "http", target, method: "POST", path: "/" },
+    ...(approval === undefined ? {} : { policy: { approval } }),
+  })
+  const targets = { gate: { origin: "https://gate.example.com", approval: true }, open: { origin: "https://open.example.com", approval: false }, plain: { origin: "https://plain.example.com" } }
+  test("Hook の policy.approval か、宛先の approval が true なら要る。Hook の側の false では、宛先の承認を外せない", () => {
+    expect(
+      [definition("gate"), definition("gate", false), definition("open"), definition("open", true), definition("plain"), definition("plain", false), definition("missing")].map((d) => needsApproval(d, targets)),
+    ).toEqual([true, true, false, true, false, false, false])
+  })
+})
+
+describe("respond", () => {
+  test("approve は実行を pending にし、送る期限を24時間後に延ばす。intervention.resolved は深さ0で、答えた人を actor に入れる", async () => {
+    const { db, exec, id, approvalId, hookId } = await asking()
+    const at = NOW + 5
+    const answered = await answer(exec, approvalId, "approve", at, PERSON, "よい")
+    expect(answered).toMatchObject({ ok: true, intervention: { status: "resolved", decision: "approve", text: "よい", respondedBy: PERSON, respondedAt: at } })
+    expect(executionOf(db)).toEqual({ status: "pending", approval: "approved", due_at: at, expires_at: at + DAY, error_code: null, finished_at: null, updated_at: at })
+    expect(eventsOf(db)[1]).toEqual({
+      type: "intervention.resolved",
+      dedup_key: `${approvalId}:resolved:${at}`,
+      resource_id: "a:1",
+      actor: PERSON,
+      occurred_at: at,
+      received_at: at,
+      after: { interventionId: approvalId, kind: "approval", question: null, executionId: id, hookId, hookName: "頼む", runId: null, url: null, artifactUrls: [], decision: "approve", text: "よい" },
+      payload: null,
+      cause_execution_id: id,
+      depth: 0,
+    })
+  })
+
+  test("reject は実行を cancelled（rejected_by_person）にする", async () => {
+    const { db, exec, approvalId } = await asking()
+    expect(await answer(exec, approvalId, "reject", NOW + 5)).toMatchObject({ ok: true, intervention: { status: "resolved", decision: "reject" } })
+    expect(executionOf(db)).toMatchObject({ status: "cancelled", approval: "rejected", error_code: "rejected_by_person", finished_at: NOW + 5, expires_at: LATER })
+  })
+
+  test("止めた Hook の承認が後から cancelled に読めても、承認が先なら pending の実行は paused_until まで待つ", async () => {
+    const { db, exec, approvalId } = await asking()
+    db.exec(`UPDATE hooks SET paused_until = ${NOW + 1_000}`)
+    await answer(exec, approvalId, "approve", NOW + 5)
+    expect(executionOf(db)).toMatchObject({ status: "pending", due_at: NOW + 1_000 })
+  })
+
+  for (const order of [
+    ["approve", "reject"],
+    ["reject", "approve"],
+    ["approve", "approve"],
+  ] as const)
+    test(`2人が同時に答えると先の1人だけが通り、後の人には409と先の答えが返る（${order.join("、")}）`, async () => {
+      const { db, exec, approvalId } = await asking()
+      const [first, second] = await Promise.all([answer(exec, approvalId, order[0], NOW + 5, "a@example.com"), answer(exec, approvalId, order[1], NOW + 5, "b@example.com")])
+      expect(first).toMatchObject({ ok: true })
+      expect(second).toMatchObject({ ok: false, status: 409, error: "もう答えがある", intervention: { status: "resolved", decision: order[0], respondedBy: "a@example.com" } })
+      expect(executionOf(db).approval).toBe(order[0] === "approve" ? "approved" : "rejected")
+      expect(eventsOf(db).filter((e) => e.type === "intervention.resolved").map((e) => e.actor)).toEqual(["a@example.com"])
+    })
+
+  test("質問に2人が同時に答えても、先の1人の答えだけが残る。後の人には409と先の答えが返る", async () => {
+    const { db, exec, interventionId } = await questioned()
+    const [first, second] = await Promise.all([
+      answer(exec, interventionId, "answer", NOW + 5, "a@example.com", "Aにする"),
+      answer(exec, interventionId, "answer", NOW + 5, "b@example.com", "Bにする"),
+    ])
+    expect(first).toMatchObject({ ok: true })
+    expect(second).toMatchObject({ ok: false, status: 409, intervention: { text: "Aにする", respondedBy: "a@example.com" } })
+    expect(rowsOf(db)).toMatchObject([{ text: "Aにする", responded_by: "a@example.com" }])
+    expect(eventsOf(db).filter((e) => e.type === "intervention.resolved").map((e) => e.after.text)).toEqual(["Aにする"])
+  })
+
+  test("期限の1ミリ秒前は答えられ、期限ちょうどは409。承認でも質問でも同じ", async () => {
+    const opened = async (kind: "approval" | "question") => {
+      if (kind === "approval") {
+        const made = await asking()
+        return { exec: made.exec, id: made.approvalId, decision: "approve" as const }
+      }
+      const made = await questioned()
+      return { exec: made.exec, id: made.interventionId, decision: "dismiss" as const }
+    }
+    for (const kind of ["approval", "question"] as const)
+      for (const [at, ok] of [
+        [LATER - 1, true],
+        [LATER, false],
+      ] as const) {
+        const { exec, id, decision } = await opened(kind)
+        const answered = await answer(exec, id, decision, at)
+        expect({ kind, before: LATER - at, ok: answered.ok, error: answered.ok ? null : answered.error }).toEqual({ kind, before: LATER - at, ok, error: ok ? null : "期限が切れた" })
+      }
+  })
+
+  test("Hook を止めた後の承認は409で、実行も Event も変えない", async () => {
+    const { db, exec, approvalId, hookId } = await asking()
+    await updateHook(exec, hookId, { version: 1, enabled: false, createdBy: null }, NOW + 1)
+    const before = [executionOf(db), eventsOf(db).length]
+    expect(await answer(exec, approvalId, "approve", NOW + 5)).toMatchObject({ ok: false, status: 409, error: "実行が取り消された", intervention: { status: "cancelled" } })
+    expect([executionOf(db), eventsOf(db).length]).toEqual(before)
+  })
+
+  test("種類に合わない decision と、text の無い answer は400で、何も書かない。無い id は404", async () => {
+    const { db, approvalId } = await asking()
+    const q = await questioned()
+    for (const [made, id, decision, text, path] of [
+      [db, approvalId, "answer", "x", "decision"],
+      [db, approvalId, "dismiss", null, "decision"],
+      [q.db, q.interventionId, "approve", null, "decision"],
+      [q.db, q.interventionId, "answer", null, "text"],
+      [q.db, q.interventionId, "answer", " \n ", "text"],
+    ] as const) {
+      const own = sqliteExecutor(made)
+      const result = await answer(own, id, decision, NOW + 5, PERSON, text)
+      expect(result).toMatchObject({ ok: false, status: 400, path })
+      expect(rowsOf(made).every((r) => r.status === "pending")).toBe(true)
+    }
+    expect(await answer(sqliteExecutor(db), "h_none:1:approval", "approve", NOW)).toEqual({ ok: false, status: 404, error: "その id の介入は無い", intervention: null })
+  })
+
+  test("質問に answer すると、文と人を Event に入れる。実行は変えない", async () => {
+    const { db, exec, interventionId, id } = await questioned()
+    const before = executionOf(db)
+    expect(await answer(exec, interventionId, "answer", NOW + 5, PERSON, "Aにする")).toMatchObject({ ok: true, intervention: { status: "resolved", decision: "answer", text: "Aにする" } })
+    expect(executionOf(db)).toEqual(before)
+    expect(eventsOf(db).at(-1)).toMatchObject({
+      type: "intervention.resolved",
+      actor: PERSON,
+      depth: 0,
+      after: { kind: "question", question: "どちらにするか", decision: "answer", text: "Aにする", executionId: id, runId: "7", url: "https://a.example.com/t/7", artifactUrls: ["https://a.example.com/pr/1"] },
+    })
+  })
+
+  test("確認は approve と reject で答える。手元で確認を飛ばしたとき（答えた人が null）も答えられ、actor は null", async () => {
+    const { db, exec, interventionId } = await questioned("review")
+    expect(await answer(exec, interventionId, "answer", NOW + 5, null, "x")).toMatchObject({ ok: false, status: 400 })
+    expect(await answer(exec, interventionId, "reject", NOW + 5, null)).toMatchObject({ ok: true, intervention: { decision: "reject", respondedBy: null } })
+    expect(eventsOf(db).at(-1)).toMatchObject({ type: "intervention.resolved", actor: null, after: { kind: "review", decision: "reject" } })
+  })
+})
+
+describe("readInterventions と readIntervention", () => {
+  async function several() {
+    const made = await asking()
+    const { db, id } = made
+    const add = db.prepare("INSERT INTO interventions (id, execution_id, kind, status, question, created_at, expires_at) VALUES (?, ?, 'question', ?, NULL, ?, ?)")
+    add.run("q-soon", id, "pending", NOW + 1, NOW + 100)
+    add.run("q-past", id, "pending", NOW + 2, NOW)
+    add.run("q-done", id, "resolved", NOW + 3, LATER)
+    return made
+  }
+  const ids = async (exec: Executor, status: Parameters<typeof readInterventions>[1]["status"], limit = 50) => (await readInterventions(exec, { status, limit }, NOW)).map((i) => [i.id, i.status])
+
+  test("pending は期限の近い順で、期限の過ぎた行と、取り消された実行の承認を返さない", async () => {
+    const { db, exec, approvalId } = await several()
+    expect(await ids(exec, "pending")).toEqual([
+      ["q-soon", "pending"],
+      [approvalId, "pending"],
+    ])
+    expect(await ids(exec, "pending", 1)).toEqual([["q-soon", "pending"]])
+    db.exec("UPDATE executions SET status = 'cancelled'")
+    expect(await ids(exec, "pending")).toEqual([["q-soon", "pending"]])
+  })
+
+  test("ほかの status は、新しい順に、読むときの状態で絞る。all は全部", async () => {
+    const { db, exec, approvalId } = await several()
+    db.exec("UPDATE executions SET status = 'cancelled'")
+    expect(await ids(exec, "all")).toEqual([
+      ["q-done", "resolved"],
+      ["q-past", "expired"],
+      ["q-soon", "pending"],
+      [approvalId, "cancelled"],
+    ])
+    expect(await ids(exec, "expired")).toEqual([["q-past", "expired"]])
+    expect(await ids(exec, "cancelled")).toEqual([[approvalId, "cancelled"]])
+    expect(await ids(exec, "resolved")).toEqual([["q-done", "resolved"]])
+    db.exec("UPDATE executions SET status = 'expired'")
+    expect(await ids(exec, "expired")).toEqual([
+      ["q-past", "expired"],
+      [approvalId, "expired"],
+    ])
+  })
+
+  test(`pending のほかは、新しい ${RECENT_INTERVENTIONS} 件の中だけを見る`, async () => {
+    const { db, exec } = await several()
+    const add = db.prepare("INSERT INTO interventions (id, execution_id, kind, status, created_at, expires_at) VALUES (?, 'x', 'question', 'pending', 0, ?)")
+    db.transaction(() => {
+      for (let i = 0; i < RECENT_INTERVENTIONS - 1; i++) add.run(`n${i}`, LATER)
+    })()
+    expect((await ids(exec, "resolved")).length).toBe(1)
+    add.run("last", LATER)
+    expect((await ids(exec, "resolved")).length).toBe(0)
+  })
+
+  test("1件の形。承認には送る要求が入り、題は Hook の名前と Resource の題をつなぐ", async () => {
+    const { db, exec, id, approvalId, hookId } = await asking()
+    db.exec("INSERT INTO resources (id, source, type, external_id, title, url, state, data, updated_at, observed_at) VALUES ('a:1', 'a', 'issue', '1', 'ログインできない', 'https://a.example.com/issues/1', 'open', '{}', 0, 0)")
+    db.prepare("UPDATE executions SET request = ? WHERE id = ?").run(JSON.stringify({ target: "a", method: "POST", path: "/runs", headers: {}, body: { n: 1 }, acceptStatus: [] }), id)
+    expect(await readIntervention(exec, approvalId, NOW)).toEqual({
+      id: approvalId,
+      kind: "approval",
+      status: "pending",
+      title: "頼む: ログインできない",
+      question: null,
+      executionId: id,
+      hook: { id: hookId, name: "頼む", version: 1, currentVersion: 1 },
+      resource: { id: "a:1", source: "a", title: "ログインできない", url: "https://a.example.com/issues/1" },
+      request: { target: "a", method: "POST", path: "/runs", headers: {}, body: { n: 1 }, acceptStatus: [] },
+      runId: null,
+      runState: null,
+      sessionUrl: null,
+      artifactUrls: [],
+      createdAt: NOW,
+      expiresAt: LATER,
+      decision: null,
+      text: null,
+      respondedBy: null,
+      respondedAt: null,
+    })
+    expect(await readIntervention(exec, "nothing", NOW)).toBe(null)
+  })
+
+  test("質問には要求を入れず、相手の仕事の URL と成果物を入れる。Resource の行が無ければ、題は Hook の名前だけ", async () => {
+    const { exec, interventionId } = await questioned()
+    expect(await readIntervention(exec, interventionId, NOW)).toMatchObject({
+      title: "頼む",
+      question: "どちらにするか",
+      resource: { id: "a:1", source: "a", title: null, url: null },
+      request: null,
+      runId: "7",
+      runState: "needs_input",
+      sessionUrl: "https://a.example.com/t/7",
+      artifactUrls: ["https://a.example.com/pr/1"],
+    })
+  })
+})
+
 test("expiresAt は、どのミリ秒でも Date の toISOString と同じ文字になる", async () => {
   const { db, exec, id } = await ended()
   const times = Array.from({ length: 2_000 }, (_, i) => NOW + i * 86_399_777 + (i % 1_000))
@@ -183,4 +453,49 @@ describe("行が増えても、表を全部読まない", () => {
       }
     })
   }
+
+  test("答える、読む、retry、クールダウン、待った後の承認、run の文も", async () => {
+    const seen: Statement[] = []
+    const small = migratedExecutor()
+    const capture: Executor = { batch: (statements) => (seen.push(...statements), small.exec.batch(statements)) }
+    const clock = { t: NOW }
+    const deps: HookDeps = {
+      targets: { gate: { origin: "https://gate.example.com", approval: true } },
+      secrets: {},
+      readers: {},
+      boundaries: showAll(["a"]),
+      fetch: () => Promise.reject(new Error("送らない")),
+      now: () => clock.t,
+      log: () => {},
+    }
+    const definition = (delayMinutes?: number): HookDefinition => ({
+      name: "x",
+      trigger: { event: "a.b", ...(delayMinutes ? { delayMinutes } : {}) },
+      conditions: [],
+      action: { type: "http", target: "gate", method: "POST", path: "/runs" },
+      policy: { cooldownMinutes: 5 },
+    })
+    for (const delay of [undefined, 1]) await createHook(small.exec, { definition: definition(delay), enabled: true, createdBy: null }, NOW - 1)
+    small.db.prepare("INSERT INTO observation_events (source, type, dedup_key, resource_id, occurred_at, received_at) VALUES ('a', 'a.b', 'k', 'a:1', ?, ?)").run(NOW, NOW)
+    await dispatch(capture, deps)
+    clock.t += 60_000
+    await prepareWaiting(capture, deps)
+    const [first] = await readInterventions(capture, { status: "pending", limit: 50 }, clock.t)
+    for (const status of ["resolved", "all"] as const) await readInterventions(capture, { status, limit: 50 }, clock.t)
+    await answer(capture, first.id, "reject", clock.t)
+    await retryExecution(capture, first.executionId, clock.t, deps.targets)
+    const ours = seen.filter(({ sql }) => /interventions|cooldown|approval|json_each/.test(sql) && !sql.startsWith("INSERT INTO executions"))
+    expect(ours.length).toBeGreaterThanOrEqual(14)
+    // rowid の範囲は、上限の付いたもの（新しい1,000件）のほかは、古い行を全部たどるので断る
+    const bounded = (d: string) => !/USING INTEGER PRIMARY KEY \(rowid<\?\)/.test(d)
+    for (const analyzed of [false, true]) {
+      if (analyzed) db.exec("ANALYZE")
+      for (const { sql, params } of ours) {
+        const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((r) => r.detail)
+        const scans = plan.filter((d) => (d.startsWith("SCAN ") && !d.startsWith("SCAN json_each")) || !bounded(d))
+        expect({ analyzed, sql: sql.slice(0, 80), searched: plan.some((d) => d.startsWith("SEARCH ")), scans }).toEqual({ analyzed, sql: sql.slice(0, 80), searched: true, scans: [] })
+        if (sql.includes("'cooldown'")) expect(plan).toContain("SEARCH x USING INDEX executions_hook_idx (hook_id=? AND created_at>?)")
+      }
+    }
+  })
 })
