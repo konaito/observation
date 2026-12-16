@@ -532,6 +532,11 @@ Also run it:
 
 - To put back only the Worker, run `bunx void project rollback --platform cloudflare` in a terminal. The database is not rolled back. If the two versions have different migrations, it lists them and asks whether to go on, so it cannot run without a terminal
 - You can also revert only the code to an earlier commit and deploy again. Keep the migration SQL, `db/migrations/meta/` and the tables in `db/schema.ts` together
+- When you roll back from a version that has a Cron Trigger, look for `This rollback keeps the current domains, routes, and schedules.` in the output of `void project rollback`
+  - Without that line, Void sets the Cron Triggers of the version you go back to. If that version has none, they are removed
+  - With that line, the Cron Triggers stay. This happens when `void secret put` made one of the two versions, because such a version has no record of its triggers. To remove them, deploy the code you went back to with `bunx void deploy --platform cloudflare`
+  - Deploying the older code again with `void deploy` also removes the Cron Triggers it does not have
+- For a few minutes after the Cron Triggers are removed, Cloudflare still calls the Worker on schedule. The version without them does nothing and ends without an error. With Void 1.14.0 on 2026-12-17, this went on for 4 to 8 minutes. If the Cron Triggers stay, it goes on until you remove them
 - While the previous version runs, deliveries go only to the old tables. After you deploy the new version again, run `scripts/backfill-core.ts` again
 - Do not use `void db restore`. It removes every row received after the point you restore to
 
