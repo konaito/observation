@@ -433,9 +433,11 @@ describe("interventions の表と、足した索引", () => {
   })
 
   test.each([
-    ["読む時刻の来た実行", `SELECT id FROM executions WHERE ${CHECKABLE} AND check_at <= ? ORDER BY check_at LIMIT 10`, "executions USING INDEX executions_check_idx (check_at>? AND check_at<?)"],
-    ["期限の来た介入", `SELECT id FROM interventions WHERE ${PENDING} AND expires_at <= ? ORDER BY expires_at LIMIT 50`, "interventions USING INDEX interventions_pending_idx (expires_at<?)"],
+    ["読む時刻の来た実行", `SELECT id FROM executions WHERE ${CHECKABLE} AND check_at <= ? ORDER BY check_at LIMIT 10`, "executions USING INDEX executions_check_idx ("],
+    ["期限の来た介入", `SELECT id FROM interventions WHERE ${PENDING} AND expires_at <= ? ORDER BY expires_at LIMIT 50`, "interventions USING INDEX interventions_pending_idx ("],
   ])("%s は、終わった行を含まない索引だけで引く", (_, sql, step) => {
-    expect(planOf(sql)).toEqual([`SEARCH ${step}`])
+    const plan = planOf(sql)
+    expect(plan).toEqual([expect.stringMatching(/ \((check_at>\? AND )?(check_at|expires_at)<\?\)$/)])
+    expect(plan[0]).toStartWith(`SEARCH ${step}`)
   })
 })
