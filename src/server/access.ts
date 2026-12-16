@@ -1,7 +1,10 @@
 // middleware/01.access.ts の判定のうち、純粋な関数（test/access.test.ts で確かめる）。設計は docs/design/phase-2-hooks.md の10.2。
 
 /** /api/ の route が c.get("caller") で読む。id はメールか client id で、手元で確認を飛ばしたときは null。source は POST /api/events の Event に書く値で、名乗れないトークンは null */
-export type Caller = { kind: "person" | "token"; id: string | null; source: string | null }
+export type Caller = PersonOrToken | Agent
+type PersonOrToken = { kind: "person" | "token"; id: string | null; source: string | null }
+/** /mcp の呼び手。email があっても person にしない。propose だけが、止めた Hook を作る道具を使える（docs/design/phase-5-ai.md の9.2と9.4） */
+export type Agent = { kind: "agent"; id: string | null; source: null; role: "read" | "propose" }
 
 declare module "void" {
   interface CloudContextVariables {

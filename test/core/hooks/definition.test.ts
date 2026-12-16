@@ -264,6 +264,72 @@ describe("policy の承認、確認、クールダウンの検査", () => {
   })
 })
 
+describe("AI が真偽を答える条件（judge）の検査", () => {
+  const NOT_YET = { path: "conditions.0.judge", message: "まだ使えない: #75" }
+  const judge = { question: "追加の見積もりを求めているか", fields: ["event.payload.subject", "event.payload.body"] }
+  const semantic = { path: "judgment.match", op: "eq", value: true, judge }
+  const errorsOf = (conditions: unknown[]) => {
+    const result = parse({ conditions })
+    return result.ok ? [] : result.errors
+  }
+  /** 「まだ使えない」のほかに断った所 */
+  const wrong = (conditions: unknown[]) => errorsOf(conditions).flatMap((e) => (e.message === NOT_YET.message ? [] : [e.path]))
+  const withJudge = (over: object) => [{ ...semantic, judge: { ...judge, ...over } }]
+
+  test("形の正しい条件を断る理由は、「まだ使えない」の1つだけ", () => {
+    expect(errorsOf([semantic])).toEqual([NOT_YET])
+    expect(errorsOf([{ path: "event.type", op: "exists" }, semantic])).toEqual([{ ...NOT_YET, path: "conditions.1.judge" }])
+    for (const fields of [["event.type"], ["event.payload"], Array.from({ length: 8 }, (_, i) => `resource.data.f${i}`)]) expect(errorsOf(withJudge({ fields }))).toEqual([NOT_YET])
+    for (const question of ["a", "あ".repeat(500), "𠮷".repeat(500)]) expect(errorsOf(withJudge({ question }))).toEqual([NOT_YET])
+  })
+
+  test("2つ目の judge と、any の中の judge を断る", () => {
+    expect(wrong([semantic, semantic])).toEqual(["conditions.1.judge"])
+    expect(wrong([{ any: [semantic] }])).toEqual(["conditions.0.any.0.judge"])
+    expect(errorsOf([{ any: [semantic, { path: "event.type", op: "exists" }] }]).length).toBeGreaterThan(0)
+  })
+
+  test.each([
+    [{ ...semantic, path: "event.type" }, "conditions.0.path"],
+    [{ ...semantic, path: "judgment.reason" }, "conditions.0.path"],
+    [{ ...semantic, op: "empty", value: undefined }, "conditions.0.op"],
+    [{ ...semantic, op: "exists" }, "conditions.0.op"],
+    [{ ...semantic, value: false }, "conditions.0.value"],
+    [{ ...semantic, value: "true" }, "conditions.0.value"],
+    [{ ...semantic, value: undefined }, "conditions.0.value"],
+    [{ ...semantic, not: true }, "conditions.0.not"],
+    [{ ...semantic, not: false }, "conditions.0.not"],
+    [{ ...semantic, ignoreCase: true }, "conditions.0.ignoreCase"],
+    [{ ...semantic, judge: null }, "conditions.0.judge"],
+    [{ ...semantic, judge: "x" }, "conditions.0.judge"],
+    [{ ...semantic, judge: { ...judge, model: "x" } }, "conditions.0.judge.model"],
+    [{ ...semantic, judge: { fields: judge.fields } }, "conditions.0.judge.question"],
+    [{ ...semantic, judge: { ...judge, question: " " } }, "conditions.0.judge.question"],
+    [{ ...semantic, judge: { ...judge, question: "あ".repeat(501) } }, "conditions.0.judge.question"],
+    [{ ...semantic, judge: { question: "a" } }, "conditions.0.judge.fields"],
+    [{ ...semantic, judge: { ...judge, fields: [] } }, "conditions.0.judge.fields"],
+    [{ ...semantic, judge: { ...judge, fields: "event.type" } }, "conditions.0.judge.fields"],
+    [{ ...semantic, judge: { ...judge, fields: Array.from({ length: 9 }, (_, i) => `event.payload.f${i}`) } }, "conditions.0.judge.fields"],
+    [{ ...semantic, judge: { ...judge, fields: ["event.type", "event.type"] } }, "conditions.0.judge.fields.1"],
+    ...["secret.token", "judgment.reason", "hook.name", "execution.id", "event.payload..a", "event", "payload.subject", 1, null].map((path): [object, string] => [{ ...semantic, judge: { ...judge, fields: [path] } }, "conditions.0.judge.fields.0"]),
+  ])("%j は %s を断る", (condition, path) => {
+    expect(wrong([condition])).toContain(path)
+  })
+
+  test("fields の path は、合わせて1,024バイトまで", () => {
+    const room = 1_024 - JSON.stringify(["event.payload."]).length
+    expect(wrong(withJudge({ fields: [`event.payload.${"a".repeat(room)}`] }))).toEqual([])
+    expect(wrong(withJudge({ fields: [`event.payload.${"a".repeat(room + 1)}`] }))).toEqual(["conditions.0.judge.fields"])
+    expect(wrong(withJudge({ fields: [`event.payload.${"<".repeat(Math.ceil(room / 6))}<`] }))).toEqual(["conditions.0.judge.fields"])
+  })
+
+  test("judgment. は、judge の無い条件にも、差し込みにも書けない", () => {
+    expect(wrong([{ path: "judgment.match", op: "eq", value: true }])).toEqual(["conditions.0.path"])
+    expect(wrongAt({}, { body: { text: "{{judgment.reason}}" } })).toEqual(["action.body.text"])
+    expect(wrongAt({}, { headers: { "x-reason": "{{judgment.reason}}" } })).toEqual(["action.headers.x-reason"])
+  })
+})
+
 describe("大きさ", () => {
   test("条件は any の中も数えて20個まで", () => {
     const c = { path: "event.type", op: "exists" }

@@ -99,3 +99,10 @@ test("source ごとの境界の決まりを、設定の vars から作る", () =
   expect(boundaries.mail.expose).toEqual(["resource.title"])
   expect(Object.keys(boundaries)).toEqual(expect.arrayContaining(["github", "watch", "schedule", "hook", "source", "manual", "ci", "mail"]))
 })
+
+test("AI に送る値の境界には、AI に渡さない source の決まりを入れない", () => {
+  const source = { credential: "default", labels: ["INBOX"], everyMinutes: 5, retentionDays: 90, expose: [] }
+  const { boundaries, aiBoundaries = {}, judge } = deps({ SOURCES: JSON.stringify([{ ...source, id: "mail", kind: "gmail" }, { ...source, id: "mail-ai", kind: "gmail", aiAccess: true }]), ACCESS_EVENT_CLIENTS: "a.access=ci" })
+  expect(Object.keys(boundaries).filter((id) => !Object.hasOwn(aiBoundaries, id))).toEqual(["mail"])
+  expect(judge ?? null).toBeNull()
+})

@@ -167,8 +167,12 @@ export const resources = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     observedAt: integer("observed_at").notNull(),
   },
-  // 保持期間の削除に使う（docs/design/phase-4-sources.md の9.3）
-  (t) => [index("resources_source_observed_idx").on(t.source, t.observedAt)],
+  (t) => [
+    // 保持期間の削除に使う（docs/design/phase-4-sources.md の9.3）
+    index("resources_source_observed_idx").on(t.source, t.observedAt),
+    // source で絞らない一覧を、表を全部並べ直さずに読む（docs/design/phase-5-ai.md の8.3）
+    index("resources_observed_idx").on(t.observedAt),
+  ],
 )
 
 export const observationEvents = sqliteTable(
@@ -329,7 +333,7 @@ export const interventions = sqliteTable(
   ],
 )
 
-// 位置を進めながらくり返す仕事。name は tick、dispatch、catchup:<source>、poll:<name>
+// 位置を進めながらくり返す仕事。name は tick、dispatch、catchup:<source>、poll:<name>、judge
 export const jobs = sqliteTable("jobs", {
   name: text("name").primaryKey(),
   // 中身は仕事ごとに決める文字列
@@ -339,7 +343,7 @@ export const jobs = sqliteTable("jobs", {
   failures: integer("failures").notNull().default(0),
   lastError: text("last_error"),
   updatedAt: integer("updated_at").notNull(),
-  // 以下は Poller だけが使う（docs/design/phase-4-sources.md の4.2）。auth か config。動いていれば null
+  // 以下は Poller と AI の判定が使う（docs/design/phase-4-sources.md の4.2、phase-5-ai.md の3.5）。auth か config。動いていれば null
   stoppedReason: text("stopped_reason"),
   stoppedAt: integer("stopped_at"),
   // 止まったときの設定と認証の値の指紋。いまの指紋と違えば戻す
@@ -357,3 +361,73 @@ export const sourceCredentials = sqliteTable("source_credentials", {
   iv: text("iv").notNull(),
   updatedAt: integer("updated_at").notNull(),
 })
+
+// AI の判定（docs/design/phase-5-ai.md の4章と11章）。1つの実行につき1行。時刻はすべて UTC の Unix ミリ秒
+export const judgments = sqliteTable(
+  "judgments",
+  {
+    executionId: text("execution_id").primaryKey(),
+    hookId: text("hook_id").notNull(),
+    hookVersion: integer("hook_version").notNull(),
+    eventId: integer("event_id").notNull(),
+    // queued、calling、done
+    state: text("state").notNull(),
+    // yes、no、refused、malformed、failed、unavailable、limited、withheld、cancelled。終わるまで null
+    outcome: text("outcome"),
+    // AI に送った値の JSON。作ってから30日で null にする
+    input: text("input"),
+    // 判定で true のときに送る要求。true になったら executions.request に写し、判定が終わったら null にする
+    request: text("request"),
+    // AI の理由。未信頼の本文から書かれた文で、作ってから30日で null にする
+    reason: text("reason"),
+    attempts: integer("attempts").notNull(),
+    dueAt: integer("due_at").notNull(),
+    leaseUntil: integer("lease_until"),
+    error: text("error"),
+    // 精算のときに ai_calls から写す。ai_calls の行は35日で消える
+    model: text("model"),
+    costNusd: integer("cost_nusd"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    finishedAt: integer("finished_at"),
+  },
+  (t) => [
+    // 終わった判定を含まない部分索引。問い合わせの側は src/core/judgment.ts の OPEN_JUDGMENT で同じ式を書く。
+    // state IN (...) の形の部分索引は、SQLite が使わなかった（docs/design/phase-5-ai.md の付録B の B-2）
+    index("judgments_open_idx")
+      .on(t.state, t.dueAt)
+      .where(sql`finished_at IS NULL`),
+    // 30日で input を消す文に使う。問い合わせの側は src/core/judgment.ts の KEPT_INPUT で同じ式を書く
+    index("judgments_input_idx")
+      .on(t.createdAt)
+      .where(sql`input IS NOT NULL`),
+  ],
+)
+
+// AI を呼んだ1回ごとの台帳。呼ぶ前に最悪の額で書き、応答の後に実額に直す（docs/design/phase-5-ai.md の5.3）
+export const aiCalls = sqliteTable(
+  "ai_calls",
+  {
+    id: text("id").primaryKey(),
+    // POST /api/hooks/:id/test の呼び出しは null
+    judgmentId: text("judgment_id"),
+    hookId: text("hook_id").notNull(),
+    at: integer("at").notNull(),
+    // 予約した額か実額。単位は10億分の1ドル
+    costNusd: integer("cost_nusd").notNull(),
+    // calling、done
+    state: text("state").notNull(),
+    model: text("model"),
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    stopReason: text("stop_reason"),
+    ms: integer("ms"),
+    error: text("error"),
+    finishedAt: integer("finished_at"),
+  },
+  (t) => [
+    // 全体の回数と額を、表を読まずに索引だけで数える
+    index("ai_calls_at_idx").on(t.at, t.costNusd),
+    index("ai_calls_hook_idx").on(t.hookId, t.at),
+  ],
+)

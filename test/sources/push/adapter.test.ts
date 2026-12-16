@@ -269,7 +269,7 @@ describe("POST /api/events が書く行", () => {
 
 describe("checkPushEvent", () => {
   test("Worker が自分で書く type の頭は、大文字と小文字を問わず断る", () => {
-    expect(RESERVED_TYPE_HEADS).toEqual(["github", "schedule", "watch", "hook", "execution", "intervention"])
+    expect(RESERVED_TYPE_HEADS).toEqual(["github", "schedule", "watch", "hook", "execution", "intervention", "judgment"])
     for (const type of ["github.issue.opened", "github", "GitHub.issue.opened", "hook.stopped", "HOOK.stopped", "hook", "schedule.triggered", "watch.changed", "watch.", "execution.succeeded", "Execution.failed", "execution", "intervention.resolved", "INTERVENTION.requested", "intervention"])
       expect({ type, paths: paths({ ...minimal, type }) }).toEqual({ type, paths: ["type"] })
   })
