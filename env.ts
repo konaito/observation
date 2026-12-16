@@ -10,4 +10,6 @@ export default defineEnv({
   YONABE_API_TOKEN: string().optional(),
   // run のモデル。無ければ Yonabe の既定で動く
   YONABE_MODEL: string().optional(),
+  // Hook と watch の要求の header に差し込む値。{"<targets の名前>":{"<名前>":"<値>"}} の JSON。値の無い導入先のデプロイが止まらないよう optional にする
+  HOOK_SECRETS: string().optional(),
 })

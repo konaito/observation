@@ -1,5 +1,10 @@
-import { describe, expect, test } from "bun:test"
-import { isApiClient } from "../src/server/access"
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
+import { Hono } from "hono"
+import { exportJWK, generateKeyPair, SignJWT } from "jose"
+import { readFileSync } from "node:fs"
+import now from "../middleware/01.access"
+import { isApiClient, type Caller } from "../src/server/access"
+import before from "./fixtures/access-before"
 
 describe("isApiClient", () => {
   test("許可リストにある client id だけ通す", () => {
@@ -13,4 +18,321 @@ describe("isApiClient", () => {
     expect(isApiClient("a.access", undefined)).toBe(false)
     expect(isApiClient("a.access", "")).toBe(false)
   })
+})
+
+const ORIGIN = "https://observation.example.com"
+const AUD = "0".repeat(64)
+const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+const JSON_BODY = { "content-type": "application/json" }
+
+const ROUTES: [method: string, path: string][] = [
+  ["GET", "/"],
+  ["GET", "/item"],
+  ["GET", "/stats"],
+  ["GET", "/api/items"],
+  ["GET", "/api/links"],
+  ["POST", "/webhook/github"],
+  ["GET", "/api/hooks"],
+  ["POST", "/api/hooks"],
+  ["GET", "/api/hooks/:id"],
+  ["PATCH", "/api/hooks/:id"],
+  ["DELETE", "/api/hooks/:id"],
+  ["POST", "/api/hooks/:id/test"],
+  ["POST", "/api/hooks/:id/run"],
+  ["GET", "/api/executions"],
+  ["GET", "/api/executions/:id"],
+  ["POST", "/api/executions/:id/retry"],
+  ["POST", "/api/events"],
+  ["GET", "/api/interventions"],
+  ["POST", "/api/interventions"],
+]
+
+type Answer = { status: number; text: string; passed: boolean; route: string | null; caller: Caller | undefined }
+type Who = "person" | "api" | "hook" | "event" | "unlisted" | "nameless" | "other-key" | "broken" | "none"
+
+const warn = spyOn(console, "warn").mockImplementation(() => {})
+let jwksServer: ReturnType<typeof Bun.serve>
+let env: Record<string, string>
+const headers = {} as Record<Who, Record<string, string>>
+
+beforeAll(async () => {
+  const [good, other] = [await generateKeyPair("RS256"), await generateKeyPair("RS256")]
+  const jwk = { ...(await exportJWK(good.publicKey)), kid: "k", alg: "RS256" }
+  jwksServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ keys: [jwk] }) })
+  const team = `http://127.0.0.1:${jwksServer.port}`
+  const sign = async (claims: Record<string, unknown>, key = good.privateKey) => ({
+    "cf-access-jwt-assertion": await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(team).setAudience(AUD).setExpirationTime("1h").sign(key),
+  })
+  Object.assign(headers, {
+    person: await sign({ email: "person@example.com" }),
+    api: await sign({ common_name: "api.access" }),
+    hook: await sign({ common_name: "hook.access" }),
+    event: await sign({ common_name: "event.access" }),
+    unlisted: await sign({ common_name: "deploy.access" }),
+    nameless: await sign({}),
+    "other-key": await sign({ email: "person@example.com" }, other.privateKey),
+    broken: { "cf-access-jwt-assertion": "x" },
+    none: {},
+  } satisfies Record<Who, Record<string, string>>)
+  env = {
+    CF_ACCESS_TEAM_DOMAIN: team,
+    CF_ACCESS_AUD: AUD,
+    ACCESS_API_CLIENT_IDS: "api.access",
+    ACCESS_HOOK_CLIENT_IDS: "hook.access",
+    ACCESS_EVENT_CLIENTS: "event.access=ci",
+  }
+})
+afterAll(() => {
+  warn.mockRestore()
+  return jwksServer.stop(true)
+})
+
+const BEFORE_VARS = ["CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "ACCESS_API_CLIENT_IDS"]
+const withoutNewKeys = () => ({ ...Object.fromEntries(BEFORE_VARS.map((k) => [k, env[k]])), ACCESS_HOOK_CLIENT_IDS: "", ACCESS_EVENT_CLIENTS: "" })
+
+type Middleware = typeof now
+function mount(middleware: Middleware) {
+  let answer: Answer
+  const app = new Hono<{ Variables: { caller: Caller } }>()
+  app.use(middleware as never)
+  app.use(async (c, next) => {
+    answer.passed = true
+    answer.caller = c.get("caller")
+    await next()
+  })
+  for (const [method, route] of ROUTES)
+    app.on(method, route, (c) => {
+      answer.route = `${method} ${route}`
+      return c.text(answer.route)
+    })
+  return async (method: string, url: string, extra: Record<string, string>, vars: Record<string, string>) => {
+    answer = { status: 0, text: "", passed: false, route: null, caller: undefined }
+    const res = await app.request(url, { method, headers: extra }, vars)
+    return { ...answer, status: res.status, text: await res.text() }
+  }
+}
+const apps = new Map<Middleware, ReturnType<typeof mount>>([
+  [now, mount(now)],
+  [before, mount(before)],
+])
+const ask = (middleware: Middleware, method: string, path: string, extra: Record<string, string>, vars = env, origin = ORIGIN) => apps.get(middleware)!(method, `${origin}${path}`, extra, vars)
+const as = (who: Who, method: string, path: string, extra: Record<string, string> = {}) => ask(now, method, path, { ...headers[who], ...extra })
+
+const seen = ({ status, text, passed, route }: Answer) => ({ status, text, passed, route })
+
+describe("10.2 の表", () => {
+  const isRead = (m: string) => m === "GET" || m === "HEAD"
+  const HOOK_PATHS = ["/api/hooks", "/api/hooks/h_1", "/api/hooks/h_1/test", "/api/hooks/h_1/run", "/api/executions", "/api/executions/h_1:12", "/api/executions/h_1:12/retry"]
+  const rows: [paths: string[], passes: (who: Who, method: string) => boolean][] = [
+    [["/api/items", "/api/links"], (who) => who === "person" || who === "api"],
+    [HOOK_PATHS, (who, m) => who === "person" || who === "hook" || (who === "api" && isRead(m))],
+    [["/api/events"], (who, m) => who === "person" || (who === "event" && m === "POST")],
+  ]
+  for (const [paths, passes] of rows)
+    test(`${paths.join("、")} の全部の組み合わせ`, async () => {
+      for (const path of paths)
+        for (const method of METHODS)
+          for (const who of ["person", "api", "hook", "event", "unlisted", "nameless", "other-key", "broken", "none"] as Who[]) {
+            const { passed, status } = await as(who, method, path, JSON_BODY)
+            expect({ who, method, path, passed }).toEqual({ who, method, path, passed: passes(who, method) })
+            if (!passed) expect(status).toBe(403)
+          }
+    })
+
+  test("2つの一覧に入れたトークンは、どちらの口も呼べる", async () => {
+    const both = { ...env, ACCESS_HOOK_CLIENT_IDS: "api.access, hook.access" }
+    expect((await ask(now, "POST", "/api/hooks", headers.api, both)).route).toBe("POST /api/hooks")
+    expect((await ask(now, "GET", "/api/items", headers.api, both)).route).toBe("GET /api/items")
+  })
+
+  test("一覧に無い /api/ の path は、どのトークンも断り、人は通す", async () => {
+    for (const path of ["/api/interventions", "/api/sources", "/api/resources", "/api/relations", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/events/1"])
+      for (const method of METHODS) {
+        for (const who of ["api", "hook", "event", "unlisted"] as Who[]) expect({ who, method, path, ...seen(await as(who, method, path, JSON_BODY)) }).toMatchObject({ who, method, path, status: 403, passed: false })
+        expect((await as("person", method, path, JSON_BODY)).passed).toBe(true)
+      }
+  })
+})
+
+// /api/items と /api/links は、読むトークンのどのメソッドも通し、人の書き込みも確かめない。ここに書く口を足すと、配り済みのトークンで書ける
+test("メソッドを問わず通す口は、GET の route しか持たない", () => {
+  for (const name of ["items", "links"]) {
+    const source = readFileSync(new URL(`../routes/api/${name}.ts`, import.meta.url), "utf8")
+    expect([...source.matchAll(/^export (?:(?:async )?function|const|let|default|\{) ?(\w*)/gm)].map((m) => m[1])).toEqual(["GET"])
+  }
+})
+
+describe("書き方を変えた path", () => {
+  const WRITES = [
+    "/api/%68ooks",
+    "/api/%68%6F%6f%6b%73",
+    "/api/hooks/",
+    "/api/hooks/h_1/%74est",
+    "/api/hooks/h_1%2Frun",
+    "/api/hooks/%zz",
+    "/api/%zz/hooks",
+    "/api/items/../hooks",
+    "/api/items/%2e%2e/hooks",
+    "/api/items/%2e%2e%2fhooks",
+    "/api/items%2f..%2fhooks",
+    "/api/items/..;/hooks",
+    "/api/items%00",
+    "/api/items;/../hooks",
+    "/api\\hooks",
+    "/api/%2568ooks",
+    "/api/%252568ooks",
+    "/api/hooks%23",
+    "/api/hooks%3Fx=/api/items",
+    "/api/hooks?x=/api/items",
+    "/api/Hooks",
+    "/API/hooks",
+    "/api//hooks",
+    "//api/hooks",
+    "/%61pi/hooks",
+    "/%61%70%69/%68ooks",
+    "/__void/../api/hooks",
+    "/__void/%2e%2e/api/hooks",
+    "/api/execution%73/h_1:12/retry",
+    "/api/event%73",
+  ]
+  test("読むトークンは、どの書き方でも書けない", async () => {
+    for (const path of WRITES)
+      for (const method of METHODS.filter((m) => m !== "GET" && m !== "HEAD")) {
+        const { passed, route, status } = await as("api", method, path, JSON_BODY)
+        expect({ method, path, passed, route, status }).toEqual({ method, path, passed: false, route: null, status: 403 })
+      }
+  })
+  test("route に届く書き方は、書けるトークンなら届く。復号できない path は断る", async () => {
+    expect((await as("hook", "POST", "/api/%68ooks")).route).toBe("POST /api/hooks")
+    expect((await as("hook", "POST", "/api/items/%2e%2e/hooks")).route).toBe("POST /api/hooks")
+    expect((await as("hook", "POST", "/api/hooks/h_1/%74est")).route).toBe("POST /api/hooks/:id/test")
+    expect((await as("hook", "GET", "/api/hooks/%zz")).status).toBe(403)
+    expect((await as("hook", "GET", "/api/hooks/%E3%81")).status).toBe(403)
+    expect((await as("api", "GET", "/api/%69tems")).route).toBe("GET /api/items")
+  })
+})
+
+describe("人が書く要求", () => {
+  const writes: [string, string][] = [
+    ["POST", "/api/hooks"],
+    ["PATCH", "/api/hooks/h_1"],
+    ["DELETE", "/api/hooks/h_1"],
+    ["POST", "/api/executions/h_1:12/retry"],
+    ["POST", "/api/events"],
+    ["POST", "/api/interventions"],
+    ["POST", "/api/%68ooks"],
+    ["POST", "/%61pi/hooks"],
+  ]
+  test("application/json で、同じサイトか、Sec-Fetch-Site の無い要求だけ通す", async () => {
+    for (const [method, path] of writes) {
+      for (const type of ["application/json", "application/json; charset=utf-8", "Application/JSON"])
+        for (const site of [undefined, "same-origin", "none"])
+          expect((await as("person", method, path, { "content-type": type, ...(site && { "sec-fetch-site": site }) })).route).not.toBeNull()
+      for (const site of ["cross-site", "same-site", "", "Same-Origin", "same-origin, cross-site"]) expect((await as("person", method, path, { ...JSON_BODY, "sec-fetch-site": site })).status).toBe(403)
+      for (const type of [undefined, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "text/plain; application/json", "text/plain, application/json", "application/jsonp"])
+        expect((await as("person", method, path, type === undefined ? {} : { "content-type": type })).status).toBe(403)
+    }
+  })
+  test("読む要求には掛けない。別のサイトのリンクから開ける", async () => {
+    for (const path of ["/api/hooks", "/api/executions", "/api/items", "/"]) for (const method of ["GET", "HEAD"]) expect((await as("person", method, path, { "sec-fetch-site": "cross-site" })).status).toBe(200)
+  })
+  test("手元で確認を飛ばしたときも、人として確かめる", async () => {
+    const dev = { DEV_NO_AUTH: "1" }
+    const local = (extra: Record<string, string>) => ask(now, "POST", "/api/hooks", extra, dev, "http://127.0.0.1:5317")
+    expect(await local(JSON_BODY)).toMatchObject({ route: "POST /api/hooks", caller: { kind: "person", id: null, source: "manual" } })
+    expect((await local({ ...JSON_BODY, "sec-fetch-site": "cross-site" })).status).toBe(403)
+    expect((await local({})).status).toBe(403)
+    expect((await ask(now, "POST", "/api/hooks", JSON_BODY, dev)).status).toBe(403)
+  })
+})
+
+test("route は、誰が呼んだかを caller で読む", async () => {
+  expect((await as("person", "POST", "/api/events", JSON_BODY)).caller).toEqual({ kind: "person", id: "person@example.com", source: "manual" })
+  expect((await as("event", "POST", "/api/events")).caller).toEqual({ kind: "token", id: "event.access", source: "ci" })
+  expect((await as("hook", "POST", "/api/hooks")).caller).toEqual({ kind: "token", id: "hook.access", source: null })
+})
+test("source の無い行は、書けるトークンにしない", async () => {
+  for (const list of ["event.access", "event.access=", "xevent.access=ci", "event.accessx=ci"]) expect((await ask(now, "POST", "/api/events", headers.event, { ...env, ACCESS_EVENT_CLIENTS: list })).status).toBe(403)
+})
+
+// 凍結した前の middleware（test/fixtures/access-before.ts）と、同じ要求を送って並べる
+describe("前の middleware との違い", () => {
+  const WHO: Who[] = ["person", "api", "hook", "event", "unlisted", "nameless", "other-key", "broken", "none"]
+  const EXTRA: Record<string, string>[] = [{}, { "content-type": "text/plain", "sec-fetch-site": "cross-site" }]
+  // 数万の要求を送るので、bun の既定の5秒では遅い機械で足りない
+  const MANY = 60_000
+  const EXISTING = ["/", "/item", "/stats", "/api/items", "/api/links", "/webhook/github", "/__void/ping", "/__void/migrate/app", "/nothing"]
+
+  const respell = (path: string) => {
+    const last = path.length - 1
+    const escape = (i: number) => `${path.slice(0, i)}%${path.charCodeAt(i).toString(16)}${path.slice(i + 1)}`
+    return [
+      path,
+      `${path}?repo=example/app&number=1`,
+      `${path}/`,
+      `${path}//`,
+      `/${path}`,
+      path.toUpperCase(),
+      path.replace(/[^/]*$/, (name) => name.toUpperCase()),
+      path.replace(/\/(?=[^/]*$)/, "//"),
+      ...(last > 0 ? [escape(1), escape(2), escape(last)] : []),
+      `/x/..${path}`,
+      `/x/%2e%2e${path}`,
+      `/__void/..${path}`,
+    ]
+  }
+
+  async function differences(paths: string[], methods = METHODS, look: (a: Answer) => unknown = seen) {
+    const found: string[] = []
+    let asked = 0
+    for (const path of paths)
+      for (const method of methods)
+        for (const who of WHO)
+          for (const extra of EXTRA) {
+            const sent = { ...headers[who], ...extra }
+            const [a, b] = [await ask(before, method, path, sent, withoutNewKeys()), await ask(now, method, path, sent, withoutNewKeys())]
+            asked++
+            if (!Bun.deepEquals(look(a), look(b))) found.push(`${who} ${method} ${path}: ${a.status} -> ${b.status}`)
+          }
+    return { found, asked }
+  }
+
+  test("いまある口は、メソッド、書き方、トークン、header のどの組み合わせでも応答が同じ", async () => {
+    const { found, asked } = await differences([...new Set(EXISTING.flatMap(respell))])
+    expect(found).toEqual([])
+    expect(asked).toBeGreaterThan(10_000)
+  }, MANY)
+  test("Access の値が無い Worker と、手元で確認を飛ばしたときも同じ", async () => {
+    for (const path of EXISTING.flatMap(respell))
+      for (const method of METHODS)
+        for (const [vars, origin] of [
+          [{}, ORIGIN],
+          [{ DEV_NO_AUTH: "1" }, ORIGIN],
+          [{ DEV_NO_AUTH: "1" }, "http://127.0.0.1:5317"],
+          [{ DEV_NO_AUTH: "1" }, "http://localhost:5317"],
+          [{ DEV_NO_AUTH: "0" }, "http://localhost:5317"],
+        ] as [Record<string, string>, string][]) {
+          const send = (m: Middleware) => ask(m, method, path, { "sec-fetch-site": "cross-site" }, vars, origin)
+          expect({ method, path, ...seen(await send(now)) }).toEqual({ method, path, ...seen(await send(before)) })
+        }
+  }, MANY)
+  test("一覧に無い /api/ の path だけが変わる。読むトークンと、人の確かめの無い書き込みが 404 から 403 になる", async () => {
+    const unlisted = ["/api/unknown", "/api/", "/api/items/1", "/api/%2569tems", "/api/items%zz", "/api/items%2F"]
+    const { found } = await differences(unlisted, ["GET", "POST"], (a) => a.status)
+    const changed = unlisted.flatMap((p) => [
+      ...["GET", "POST"].flatMap((m) => EXTRA.map(() => `api ${m} ${p}: 404 -> 403`)),
+      ...["content-type の無い要求", "text/plain"].map(() => `person POST ${p}: 404 -> 403`),
+    ])
+    expect(found.sort()).toEqual(changed.sort())
+  })
+  test("前に断っていた要求が通るのは、新しい一覧のトークンが新しい口を呼んだときだけ", async () => {
+    const opened = new Set<string>()
+    for (const path of [...EXISTING, "/api/hooks", "/api/hooks/h_1", "/api/executions", "/api/events", "/api/unknown"].flatMap(respell))
+      for (const method of METHODS)
+        for (const who of WHO) {
+          const sent = { ...headers[who], ...JSON_BODY }
+          if (!(await ask(before, method, path, sent)).passed && (await ask(now, method, path, sent)).passed) opened.add(`${who} ${new URL(ORIGIN + path).pathname.split("/")[1]}`)
+        }
+    expect([...opened].sort()).toEqual(["event api", "hook api"])
+  }, MANY)
 })

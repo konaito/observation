@@ -13,8 +13,17 @@ export type Settings = {
   workersSubdomain?: string
   /** D1 の名前。無ければ name と同じ */
   database?: string
-  /** Cloudflare Access の値。これが無い間は、公開先を1つも持たない。apiClientIds は /api/ を読めるサービストークンの client id */
-  access?: { teamDomain: string; aud: string; apiClientIds?: string[] }
+  /** Cloudflare Access の値。これが無い間は、公開先を1つも持たない。下の3つはサービストークンの client id で、どのトークンに何ができるかは src/server/access.ts の一覧にある */
+  access?: {
+    teamDomain: string
+    aud: string
+    /** /api/ を読めるトークン */
+    apiClientIds?: string[]
+    /** Hook と実行を読み書きできるトークン */
+    hookClientIds?: string[]
+    /** POST /api/events を呼べるトークンと、その Event に書く source */
+    eventClients?: { clientId: string; source: string }[]
+  }
   /** webhook を積む GitHub のアカウント。GitHub App を public にすると誰でもインストールできるので、ここに無いものは積まない */
   allowedAccounts: string[]
   /** yonabe ラベルで PR を頼む先と、頼める人。無ければ yonabe ラベルに何もしない */
@@ -29,6 +38,21 @@ export type Settings = {
     /** 直前にあれば #N を issue に数えない語（別の課題管理の名前など） */
     ignoredPrefixes?: string[]
   }
+  /** Hook と watch が要求を送ってよい相手。名前は Hook の action.target と HOOK_SECRETS の外側のキーになる */
+  targets?: Record<string, { origin: string }>
+  /** 定期に読み、変わったら Event にする URL */
+  watches?: Watch[]
+}
+
+export type Watch = {
+  id: string
+  target: string
+  path: string
+  /** 既定は15、最小は5 */
+  everyMinutes?: number
+  /** 応答の JSON のうち、比べる部分の path。省くと全体を比べる */
+  select?: string
+  headers?: Record<string, string>
 }
 
 /** 設定ファイルが無いときの値。手元の開発とテストとビルドのためのもので、公開先は持たない。example は test/fixtures の送り主 */
@@ -37,20 +61,38 @@ export const LOCAL_SETTINGS: Settings = { name: "observation", allowedAccounts: 
 const TEAM_DOMAIN = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/
 const AUD = /^[0-9a-f]{64}$/
 const CLIENT_ID = /^[0-9a-f]{32}\.access$/
+const CLIENT_ID_SHAPE = "a service token client ID (<32 hex characters>.access)"
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
 const SENDER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$/
 const REPO = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[\w.-]{1,100}$/
 const PREFIX = /^[^\s,]([^,\r\n]{0,38}[^\s,])?$/
+const TARGET = /^[A-Za-z][A-Za-z0-9_-]{0,38}$/
+const SOURCE = /^[a-z][a-z0-9-]{0,38}$/
+// Worker が自分で書く source と、GitHub の2つ目の実体に使う名前（github-2 など）。トークンに許すと、外から送った Event と重複の鍵がぶつかる
+const RESERVED_SOURCE = /^(github(-.*)?|schedule|watch|manual|hook)$/
+const WATCH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/
+const SELECT = /^[^.\r\n]+(\.[^.\r\n]+)*$/
+const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/
+const HEADER_VALUE = /^[\x20-\x7e]*$/
+const FIXED_HEADERS = ["host", "content-length", "cookie"]
+const SECRET_PLACEHOLDER = /\{\{secret\.[A-Za-z0-9_-]+\}\}/g
+const WATCH_EVERY_MINUTES = 15
+const WATCH_MIN_MINUTES = 5
+
+const isTargetHost = (host: string) => HOST.test(host) && !host.endsWith(".localhost")
+
+/** .. の区切りや空白など、fetch が書き換えて送る path と、// で始まって別のホストを指しうる path を断る */
+const isExactPath = (path: string) => /^\/(?!\/)/.test(path) && !path.includes("#") && URL.parse(`https://example.com${path}`)?.href === `https://example.com${path}`
 
 /** 間違った値は、黙って既定に戻さずに止める */
 export function parseSettings(input: unknown): Settings {
   const fail = (what: string): never => {
     throw new Error(`observation.config.json: ${what}`)
   }
-  const object = (value: unknown, at: string, keys: string[]) => {
+  const object = (value: unknown, at: string, keys?: string[]) => {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return fail(`${at || "the file"} must be a JSON object`)
-    for (const k of Object.keys(value)) if (!keys.includes(k)) fail(`unknown key "${at ? `${at}.` : ""}${k}"`)
+    for (const k of Object.keys(value)) if (keys && !keys.includes(k)) fail(`unknown key "${at ? `${at}.` : ""}${k}"`)
     return value as Record<string, unknown>
   }
   const text = (value: unknown, at: string, shape: RegExp, what: string) => {
@@ -60,8 +102,9 @@ export function parseSettings(input: unknown): Settings {
     if (!Array.isArray(value) || value.length < min) return fail(`${at} must be an array${min ? " with at least one entry" : ""}`)
     value.forEach((v, i) => text(v, `${at}[${i}]`, shape, what))
   }
+  const each = (value: unknown, at: string): [at: string, value: unknown][] => (Array.isArray(value) ? value.map((v, i) => [`${at}[${i}]`, v]) : fail(`${at} must be an array`))
 
-  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links"])
+  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches"])
   text(s.name, "name", /^[a-z]([a-z0-9-]{0,52}[a-z0-9])?$/, "1-54 lowercase letters, digits or hyphens, starting with a letter")
   list(s.allowedAccounts, "allowedAccounts", LOGIN, "a GitHub user or organization name", 1)
   if (s.accountId !== undefined) text(s.accountId, "accountId", /^[0-9a-f]{32}$/, "32 hex characters")
@@ -72,10 +115,22 @@ export function parseSettings(input: unknown): Settings {
   if (s.workersSubdomain !== undefined) text(s.workersSubdomain, "workersSubdomain", /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/, "the part before .workers.dev")
   if (s.database !== undefined) text(s.database, "database", /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, "a D1 database name (letters, digits, hyphens or underscores)")
   if (s.access !== undefined) {
-    const a = object(s.access, "access", ["teamDomain", "aud", "apiClientIds"])
+    const a = object(s.access, "access", ["teamDomain", "aud", "apiClientIds", "hookClientIds", "eventClients"])
     text(a.teamDomain, "access.teamDomain", TEAM_DOMAIN, "like https://<team>.cloudflareaccess.com")
     text(a.aud, "access.aud", AUD, "64 hex characters")
-    if (a.apiClientIds !== undefined) list(a.apiClientIds, "access.apiClientIds", CLIENT_ID, "a service token client ID (<32 hex characters>.access)")
+    if (a.apiClientIds !== undefined) list(a.apiClientIds, "access.apiClientIds", CLIENT_ID, CLIENT_ID_SHAPE)
+    if (a.hookClientIds !== undefined) list(a.hookClientIds, "access.hookClientIds", CLIENT_ID, CLIENT_ID_SHAPE)
+    if (a.eventClients !== undefined) {
+      const seen = new Set<unknown>()
+      for (const [at, value] of each(a.eventClients, "access.eventClients")) {
+        const e = object(value, at, ["clientId", "source"])
+        text(e.clientId, `${at}.clientId`, CLIENT_ID, CLIENT_ID_SHAPE)
+        text(e.source, `${at}.source`, SOURCE, "1-39 lowercase letters, digits or hyphens, starting with a letter")
+        if (RESERVED_SOURCE.test(e.source as string)) fail(`${at}.source "${e.source}" is reserved`)
+        if (seen.has(e.clientId)) fail(`${at}.clientId appears more than once in access.eventClients`)
+        seen.add(e.clientId)
+      }
+    }
   }
   if (s.yonabe !== undefined) {
     const y = object(s.yonabe, "yonabe", ["url", "senders"])
@@ -102,6 +157,33 @@ export function parseSettings(input: unknown): Settings {
     if (l.bareRefRepos !== undefined) list(l.bareRefRepos, "links.bareRefRepos", REPO, "owner/repo")
     if (l.ignoredPrefixes !== undefined) list(l.ignoredPrefixes, "links.ignoredPrefixes", PREFIX, "1-40 characters without commas")
   }
+  if (s.targets !== undefined) {
+    const t = object(s.targets, "targets")
+    for (const [name, value] of Object.entries(t)) {
+      if (!TARGET.test(name)) fail(`targets: "${name}" must be 1-39 letters, digits, hyphens or underscores, starting with a letter`)
+      const { origin } = object(value, `targets.${name}`, ["origin"])
+      const host = typeof origin === "string" && origin.startsWith("https://") ? origin.slice("https://".length) : ""
+      if (!isTargetHost(host)) fail(`targets.${name}.origin must be https:// and a hostname only, like https://notify.example.com`)
+      if (host === s.domain) fail(`targets.${name}.origin must not be your own domain`)
+    }
+  }
+  if (s.watches !== undefined) {
+    const seen = new Set<unknown>()
+    for (const [at, value] of each(s.watches, "watches")) {
+      const w = object(value, at, ["id", "target", "path", "everyMinutes", "select", "headers"])
+      text(w.id, `${at}.id`, WATCH_ID, "1-39 letters, digits, hyphens or underscores")
+      if (seen.has(w.id)) fail(`${at}.id "${w.id}" appears more than once in watches`)
+      seen.add(w.id)
+      if (typeof w.target !== "string" || !Object.hasOwn((s.targets ?? {}) as object, w.target)) fail(`${at}.target must be a name in targets`)
+      if (typeof w.path !== "string" || !isExactPath(w.path)) fail(`${at}.path must be a path like /status.json, already percent-encoded`)
+      if (w.everyMinutes !== undefined && !(Number.isSafeInteger(w.everyMinutes) && (w.everyMinutes as number) >= WATCH_MIN_MINUTES)) fail(`${at}.everyMinutes must be a whole number of at least ${WATCH_MIN_MINUTES}`)
+      if (w.select !== undefined) text(w.select, `${at}.select`, SELECT, "a path in the JSON, like incidents or page.status")
+      for (const [name, v] of Object.entries(w.headers === undefined ? {} : object(w.headers, `${at}.headers`))) {
+        if (!HEADER_NAME.test(name) || FIXED_HEADERS.includes(name.toLowerCase())) fail(`${at}.headers: "${name}" cannot be used as a header`)
+        if (typeof v !== "string" || !HEADER_VALUE.test(v) || v.replace(SECRET_PLACEHOLDER, "").includes("{{")) fail(`${at}.headers.${name} must be printable ASCII text, with secrets written as {{secret.<name>}}`)
+      }
+    }
+  }
   return input as Settings
 }
 
@@ -125,6 +207,8 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         CF_ACCESS_TEAM_DOMAIN: s.access?.teamDomain ?? "",
         CF_ACCESS_AUD: s.access?.aud ?? "",
         ACCESS_API_CLIENT_IDS: (s.access?.apiClientIds ?? []).join(","),
+        ACCESS_HOOK_CLIENT_IDS: (s.access?.hookClientIds ?? []).join(","),
+        ACCESS_EVENT_CLIENTS: (s.access?.eventClients ?? []).map((e) => `${e.clientId}=${e.source}`).join(","),
         ALLOWED_ACCOUNTS: s.allowedAccounts.join(","),
         YONABE_URL: s.yonabe?.url ?? "",
         YONABE_SENDERS: (s.yonabe?.senders ?? []).join(","),
@@ -132,6 +216,8 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         DEFAULT_ISSUE_REPO: s.links?.defaultIssueRepo ?? "",
         BARE_REF_REPOS: (s.links?.bareRefRepos ?? []).join(","),
         IGNORED_REF_PREFIXES: (s.links?.ignoredPrefixes ?? []).join(","),
+        HOOK_TARGETS: Object.keys(s.targets ?? {}).length > 0 ? JSON.stringify(s.targets) : "",
+        WATCHES: s.watches?.length ? JSON.stringify(s.watches.map((w) => ({ ...w, everyMinutes: w.everyMinutes ?? WATCH_EVERY_MINUTES }))) : "",
       },
     },
     cloudflare: {
