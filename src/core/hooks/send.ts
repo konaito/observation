@@ -106,7 +106,7 @@ function stopStatements(hookId: string, now: number, cause: { executionId: strin
   ]
 }
 
-/** 宛先が要求の header をそのまま返しても残らないよう、全部の宛先の値と、JSON と URL に書いた形を伏せる。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える */
+// 宛先は要求の header をそのまま返すことがある。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える
 export function masker(secrets: HookDeps["secrets"]): (text: string) => string {
   const values = Object.values(secrets).flatMap((s) => Object.values(s))
   const forms = [...new Set(values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1), encodeURIComponent(v)]))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length)
@@ -136,7 +136,6 @@ async function readBody(response: Response, aborted: Promise<never>): Promise<st
   }
 }
 
-/** 本文を読み終えるまでを timeoutMs で切る。秘密の値は送る直前に差し込み、どこにも返さない */
 export async function deliver(request: PreparedRequest, executionId: string, deps: Pick<HookDeps, "targets" | "secrets" | "fetch">, timeoutMs = SEND_TIMEOUT_MS): Promise<Delivery> {
   const target = Object.hasOwn(deps.targets, request.target) ? deps.targets[request.target] : undefined
   if (!target) return { kind: "config", error: `宛先 ${request.target} が設定に無い` }
@@ -303,7 +302,6 @@ async function claim(exec: Executor, budget: Budget, now: number): Promise<Claim
   return row
 }
 
-/** 送る時刻の来た実行を、1回の tick で SENDS_PER_TICK 件まで取って送り、結果を書く。同じ Hook の実行は1件ずつ送る */
 export async function sendDue(exec: Executor, deps: HookDeps): Promise<void> {
   const startedAt = deps.now()
   const mask = masker(deps.secrets)

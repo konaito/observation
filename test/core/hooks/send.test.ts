@@ -682,6 +682,29 @@ describe("回数の上限（8.1）", () => {
     expect(hookOf(db)).toMatchObject({ enabled: 1 })
   })
 
+  test("片づけの後に人が止めた Hook は、上限に達していても理由と時刻を書かず、Event も書かない", async () => {
+    const { db, exec: inner } = migratedExecutor()
+    addHook(db, { maxPerHour: 1 })
+    for (const row of [...started("h_1", 1), { id: "h_1:1", event: 1 }]) addExecution(db, row)
+    let batches = 0
+    const exec: Executor = {
+      batch: async (statements) => {
+        const results = await inner.batch(statements)
+        // 4.7 の PATCH は pending を取り消すが、判定の batch と重なると、止めた後に書かれた pending が残る
+        if (++batches === 1) db.run("UPDATE hooks SET enabled = 0 WHERE id = 'h_1'")
+        return results
+      },
+    }
+    const { fetch, calls } = fakeFetch()
+    const deps = depsOf({ t: NOW }, fetch)
+    await sendDue(exec, deps)
+    expect(batches).toBeGreaterThan(1)
+    expect(calls.length).toBe(0)
+    expect(hookOf(db)).toEqual({ enabled: 0, failures: 0, paused: null, reason: null, stoppedAt: null })
+    expect(stoppedEvents(db)).toEqual([])
+    expect(deps.lines).toEqual([])
+  })
+
   test("人が止めた Hook のやり直しは送らない", async () => {
     const { calls } = await sendOnce({ hooks: [{ enabled: 0 }], rows: [{ id: "h_1:1", attempts: 1, started: NOW - MINUTE }] })
     expect(calls.length).toBe(0)
@@ -785,6 +808,42 @@ describe("判定から送信まで", () => {
     expect(broken).toMatchObject({ status: "failed", error_code: "template", request: null })
     expect(broken.error).toContain("event.after.missing")
     expect(snapshot(db)).not.toContain(SECRET)
+  })
+})
+
+describe("止まったことの Event から知らせを送る（7.4）", () => {
+  test("sendDue が止めた Hook の Event を dispatch が読み、知らせの Hook が1回だけ送る", async () => {
+    const { db, exec } = migratedExecutor()
+    addHook(db, { id: "h_bad", failures: 2 })
+    addExecution(db, { id: "h_bad:1", hook: "h_bad" })
+    const watcher: HookDefinition = {
+      name: "Hookが止まったら知らせる",
+      trigger: { event: "hook.stopped" },
+      conditions: [],
+      action: {
+        type: "http",
+        target: "notify",
+        method: "POST",
+        path: "/messages",
+        headers: { authorization: "Bearer {{secret.token}}" },
+        body: { text: "Hookが止まった: {{event.after.name}}（{{event.after.reason}}）", hookId: "{{event.after.hookId}}" },
+      },
+      policy: { maxPerHour: 50 },
+    }
+    db.prepare("INSERT INTO hooks (id, version, enabled, after_event_id, active_since, created_at, updated_at) VALUES ('h_watch', 1, 1, 0, 0, 0, 0)").run()
+    db.prepare("INSERT INTO hook_versions (hook_id, version, definition, created_at) VALUES ('h_watch', 1, ?, 0)").run(JSON.stringify(watcher))
+    const clock = { t: NOW }
+    const { fetch, calls } = fakeFetch((call) => new Response("", { status: call.url.endsWith("/messages") && call.body?.includes("Hookが止まった") ? 200 : 401 }))
+    const deps = depsOf(clock, fetch)
+    await sendDue(exec, deps)
+    expect(hookOf(db, "h_bad")).toMatchObject({ enabled: 0, reason: "consecutive_failures" })
+    for (const minutes of [1, 2, 3]) {
+      clock.t = NOW + minutes * MINUTE
+      await dispatch(exec, deps)
+      await sendDue(exec, deps)
+    }
+    expect(calls.map((c) => c.body)).toEqual([JSON.stringify({ text: "題" }), JSON.stringify({ text: "Hookが止まった: example（consecutive_failures）", hookId: "h_bad" })])
+    expect(hookOf(db, "h_watch")).toMatchObject({ enabled: 1, failures: 0 })
   })
 })
 
