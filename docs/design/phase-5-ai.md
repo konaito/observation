@@ -861,6 +861,7 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 - 2026-07-28の`subscriptions/listen`を作らずに、404と`-32601`を返してよいか
 - SDKの2版をworkerd（`void dev`）で動かすこと。起動の時間とCPU時間。試作はbunの上だけで行った
 - Workersの無料プランでのAccessとManaged OAuthの動き。下調べに使ったアカウントのWorkersは有料プランだった
+- Slackなど、Google以外のsourceの規約が、値を外のAIに送ることをどう扱うか。`aiAccess`の既定をtrueにしたのは、規約を読んでいないsourceである。読んだ結果で既定をfalseにする種類が出たら、Aの`src/sources/kinds.ts`で変える
 
 ## 付録A SQL
 
