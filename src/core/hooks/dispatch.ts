@@ -1,12 +1,13 @@
 import type { Executor, Json, Statement } from "../types"
 import { conditionPaths, evaluate, groupNeeds, needsOf, type Needs } from "./conditions"
 import { SCHEDULE_SOURCE, scheduleEvent } from "./schedule"
-import { actionPaths, prepare } from "./template"
+import { actionPaths, byteLength, prepare } from "./template"
 import { ACTIVE, type ConditionGroup, type ErrorCode, type ExecutionStatus, type HookDefinition, type HookDeps, type Scope } from "./types"
 
 export const EVENTS_PER_TICK = 50
 export const WAITING_PER_TICK = 10
 export const PAYLOADS_PER_READ = 10
+export const WRITE_BYTES_PER_TICK = 8 * 1024 * 1024
 export const DEPTH_MAX = 5
 const MINUTE = 60_000
 const DAY = 24 * 60 * MINUTE
@@ -86,13 +87,9 @@ const unique = <T>(values: T[]): T[] => [...new Set(values)]
 
 const placeholders = (values: unknown[]) => values.map(() => "?").join(", ")
 
-function chunks<T>(values: T[], size: number): T[][] {
-  return Array.from({ length: Math.ceil(values.length / size) }, (_, i) => values.slice(i * size, (i + 1) * size))
-}
-
 const readerOf = (deps: HookDeps, source: string) => (Object.hasOwn(deps.readers, source) ? deps.readers[source] : undefined)
 
-// filter が全部成り立つ Event だけを visit に渡す
+// filter が全部成り立つ組だけを matchedScopes が返す
 export type Subject = { event: EventRow; hook: { id: string; name: string }; executionId: string; filter: ConditionGroup[]; needs: Needs }
 
 function holdsSoFar(subject: Subject, scope: Scope, loaded: { payload: boolean; resource: boolean }): boolean {
@@ -129,26 +126,22 @@ async function readResources(exec: Executor, deps: HookDeps, subjects: Subject[]
   return values
 }
 
-// 1件の payload は900KBまである。10件ずつ引き、その10件の分を終えてから次を引く
-async function eachPayload(exec: Executor, deps: HookDeps, events: EventRow[], use: (event: EventRow, payload: string | null) => void): Promise<void> {
-  const outside = events.filter((e) => e.payload === null && readerOf(deps, e.source))
-  for (const event of events) if (!outside.includes(event)) use(event, event.payload)
-  for (const source of unique(outside.map((e) => e.source))) {
-    for (const chunk of chunks(
-      outside.filter((e) => e.source === source),
-      PAYLOADS_PER_READ,
-    )) {
-      const payloads = await deps.readers[source].payloads(
-        exec,
-        chunk.map((e) => e.dedup_key),
-      )
-      for (const event of chunk) use(event, payloads.get(event.dedup_key) ?? null)
-    }
+async function readPayloads(exec: Executor, deps: HookDeps, events: EventRow[]): Promise<Map<EventRow, string | null>> {
+  const texts = new Map<EventRow, string | null>()
+  for (const source of unique(events.map((e) => e.source))) {
+    const asked = events.filter((e) => e.source === source)
+    const payloads = await deps.readers[source].payloads(
+      exec,
+      asked.map((e) => e.dedup_key),
+    )
+    for (const event of asked) texts.set(event, payloads.get(event.dedup_key) ?? null)
   }
+  return texts
 }
 
-// 引く量を減らすため、Event の列だけで決まる条件、Resource の要る条件、payload の要る条件の順に絞る
-export async function visitScopes<T extends Subject>(exec: Executor, deps: HookDeps, subjects: T[], visit: (subject: T, scope: Scope) => void): Promise<void> {
+// 引く量を減らすため、Event の列だけで決まる条件、Resource の要る条件、payload の要る条件の順に絞る。
+// 返す順は渡した Event の順のまま。途中でやめれば、残りの payload は引かない
+export async function* matchedScopes<T extends Subject>(exec: Executor, deps: HookDeps, subjects: T[]): AsyncGenerator<{ subject: T; scope: Scope }> {
   const events = new Map(unique(subjects.map((s) => s.event)).map((row) => [row, eventValue(row)]))
   const scopeOf = (s: T, resource: JsonObject | null, payload?: Json): Scope => ({
     event: { ...events.get(s.event), ...(payload === undefined ? {} : { payload }) },
@@ -159,16 +152,21 @@ export async function visitScopes<T extends Subject>(exec: Executor, deps: HookD
   const first = subjects.filter((s) => holdsSoFar(s, scopeOf(s, null), { payload: false, resource: false }))
   const resources = await readResources(exec, deps, first)
   const resourceOf = (s: T) => (s.event.resource_id === null ? null : (resources.get(s.event.resource_id) ?? null))
-  const second = first.filter((s) => holdsSoFar(s, scopeOf(s, resourceOf(s)), { payload: false, resource: true }))
-  for (const s of second) if (!s.needs.payload) visit(s, scopeOf(s, resourceOf(s)))
-  const third = second.filter((s) => s.needs.payload)
-  await eachPayload(exec, deps, unique(third.map((s) => s.event)), (event, text) => {
+  const rest = first.filter((s) => holdsSoFar(s, scopeOf(s, resourceOf(s)), { payload: false, resource: true }))
+
+  const outside = unique(rest.filter((s) => s.needs.payload && s.event.payload === null && readerOf(deps, s.event.source)).map((s) => s.event))
+  let loaded = new Map<EventRow, string | null>()
+  for (const event of unique(rest.map((s) => s.event))) {
+    // 1件の payload は900KBまである。10件ずつ引き、前の10件を手放す
+    if (event === outside[0]) loaded = await readPayloads(exec, deps, outside.splice(0, PAYLOADS_PER_READ))
+    const own = rest.filter((s) => s.event === event)
+    const text = own.some((s) => s.needs.payload) ? (loaded.get(event) ?? event.payload) : null
     const payload = text === null ? undefined : parsePayload(text)
-    for (const s of third.filter((t) => t.event === event)) {
-      const scope = scopeOf(s, resourceOf(s), payload)
-      if (holdsSoFar(s, scope, { payload: true, resource: true })) visit(s, scope)
+    for (const subject of own) {
+      const scope = scopeOf(subject, resourceOf(subject), payload)
+      if (holdsSoFar(subject, scope, { payload: true, resource: true })) yield { subject, scope }
     }
-  })
+  }
 }
 
 export function matchesTrigger(hook: { id: string; definition: HookDefinition }, event: EventRow): boolean {
@@ -242,6 +240,8 @@ function insertExecution(f: Firing, scope: Scope, now: number): Statement {
   }
 }
 
+const textBytes = (statement: Statement) => statement.params.reduce<number>((sum, v) => sum + (typeof v === "string" ? byteLength(v) : 0), 0)
+
 type HookRow = { id: string; version: number; after_event_id: number; active_since: number; paused_until: number | null; definition: string }
 
 export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
@@ -274,14 +274,27 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
     }),
   )
   const events = eventRows.rows as EventRow[]
-  const readTo = events.length === EVENTS_PER_TICK ? events[EVENTS_PER_TICK - 1].id : (newest.rows[0].m as number | null)
-  if (hooks.length === 0 || readTo === null) return
+  const lastRead = events.length === EVENTS_PER_TICK ? events[EVENTS_PER_TICK - 1].id : (newest.rows[0].m as number | null)
+  if (hooks.length === 0 || lastRead === null) return
 
   const firings = events.flatMap((event) =>
     hooks.filter((h) => event.id > h.afterEventId && event.received_at >= h.activeSince && matchesTrigger(h, event)).map((h) => firingOf(h, event)),
   )
   const statements: Statement[] = []
-  await visitScopes(exec, deps, firings, (f, scope) => statements.push(insertExecution(f, scope, now)))
+  let written = 0
+  let lastWritten = lastRead
+  let readTo = lastRead
+  for await (const { subject, scope } of matchedScopes(exec, deps, firings)) {
+    // 大きすぎる batch が断られると、位置が進まず、次の tick も同じ所で止まる
+    if (written > WRITE_BYTES_PER_TICK && subject.event.id !== lastWritten) {
+      readTo = lastWritten
+      break
+    }
+    const statement = insertExecution(subject, scope, now)
+    written += textBytes(statement)
+    lastWritten = subject.event.id
+    statements.push(statement)
+  }
   statements.push({
     sql:
       "INSERT INTO jobs (name, position, updated_at) VALUES ('dispatch', ?, ?) " +
@@ -342,7 +355,7 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
       }
     })
   const assembled = new Map<string, Assembled>()
-  await visitScopes(exec, deps, live, (s, scope) => assembled.set(s.executionId, assemble(s.definition, scope)))
+  for await (const { subject, scope } of matchedScopes(exec, deps, live)) assembled.set(subject.executionId, assemble(subject.definition, scope))
   await exec.batch(
     rows.map((row) => {
       const result = assembled.get(row.execution_id)

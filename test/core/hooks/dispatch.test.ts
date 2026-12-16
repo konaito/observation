@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { dispatch, EVENTS_PER_TICK, PAYLOADS_PER_READ, prepareWaiting, WAITING_PER_TICK } from "../../../src/core/hooks/dispatch"
+import { dispatch, EVENTS_PER_TICK, PAYLOADS_PER_READ, prepareWaiting, WAITING_PER_TICK, WRITE_BYTES_PER_TICK } from "../../../src/core/hooks/dispatch"
 import type { HookDefinition, HookDeps, SourceReader } from "../../../src/core/hooks/types"
 import type { Executor, Json, Statement } from "../../../src/core/types"
 import { migratedDatabase, migratedExecutor, sqliteExecutor } from "../../helpers/sqlite"
@@ -197,6 +197,33 @@ describe("dispatch", () => {
       expect([executionsOf(db).length, positionOf(db)]).toEqual([50, "50"])
       await dispatch(exec, depsOf())
       expect([executionsOf(db).length, positionOf(db)]).toEqual([55, "55"])
+    })
+
+    test("書く量が上限を超えたら、その Event までで止め、続きは次の tick が id の順に読む", async () => {
+      const { db, exec } = migratedExecutor()
+      const text = "a".repeat(60_000)
+      for (let i = 0; i < 20; i++) {
+        addHook(db, { id: `h_plain${i}`, definition: definitionOf({}, { body: text }) })
+        addHook(db, { id: `h_payload${i}`, definition: definitionOf({}, { body: `${text}{{event.payload.n}}` }) })
+      }
+      const ids = Array.from({ length: 12 }, (_, i) => addEvent(db, i % 3 === 0 ? { key: `in${i}`, payload: '{"n":1}' } : { key: `out${i}` }))
+      const deps = depsOf(Object.fromEntries(ids.map((_, i) => [`out${i}`, '{"n":2}'])))
+      const eventsDone = () => (db.query("SELECT event_id AS id, count(*) AS n FROM executions GROUP BY event_id ORDER BY event_id").all() as { id: number; n: number }[]).map((r) => [r.id, r.n])
+
+      const done: number[] = []
+      for (let tick = 0; tick < 3; tick++) {
+        const { exec: counted, batches } = counting(exec)
+        await dispatch(counted, deps)
+        const bytes = batches[batches.length - 1].flatMap((s) => s.params).reduce<number>((n, v) => n + (typeof v === "string" ? v.length : 0), 0)
+        expect(bytes).toBeLessThan(WRITE_BYTES_PER_TICK + 50 * 64 * 1024)
+        const rows = eventsDone()
+        expect(rows).toEqual(ids.slice(0, rows.length).map((id) => [id, 40]))
+        expect(positionOf(db)).toBe(String(ids[rows.length - 1]))
+        done.push(rows.length)
+      }
+      expect(done).toEqual([4, 8, 12])
+      await dispatch(exec, deps)
+      expect(eventsDone()).toEqual(ids.map((id) => [id, 40]))
     })
 
     test("有効にする前の Event では、id でも受けた時刻でも動かない。写した古い行は位置だけ進める", async () => {

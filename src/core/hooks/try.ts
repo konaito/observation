@@ -1,6 +1,6 @@
 import type { Executor, Statement } from "../types"
 import { evaluate, needs, type Evaluation } from "./conditions"
-import { EVENT_COLUMNS, matchesTrigger, visitScopes, type EventRow } from "./dispatch"
+import { EVENT_COLUMNS, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
 import { SCHEDULE_SOURCE, SCHEDULE_TYPE, scheduleEvent } from "./schedule"
 import { prepare } from "./template"
 import type { HookDefinition, HookDeps, PreparedRequest } from "./types"
@@ -38,13 +38,17 @@ export async function tryHook(exec: Executor, deps: HookDeps, hook: { id: string
   const events = await eventsToTry(exec, deps, hook, eventId)
   const subjects = events.map((event) => ({ event, hook: { id: hook.id, name: definition.name }, executionId: `${hook.id}:${event.id}`, filter: [], needs: needs(definition) }))
   const results: TryResult[] = []
-  await visitScopes(exec, deps, subjects, ({ event }, scope) => {
+  for await (const { subject, scope } of matchedScopes(exec, deps, subjects)) {
+    const { event } = subject
     const evaluation = evaluate(definition.conditions, scope)
-    const result = { eventId: event.id, evaluation, request: null, error: null }
-    if (!matchesTrigger(hook, event)) return results.push({ ...result, error: `${event.type} は trigger に当たらない` })
-    if (!evaluation.matched) return results.push(result)
-    const prepared = prepare(definition.action, scope)
-    results.push(prepared.ok ? { ...result, request: prepared.request } : { ...result, error: prepared.error })
-  })
-  return results.sort((a, b) => b.eventId - a.eventId)
+    const triggered = matchesTrigger(hook, event)
+    const prepared = triggered && evaluation.matched ? prepare(definition.action, scope) : null
+    results.push({
+      eventId: event.id,
+      evaluation,
+      request: prepared?.ok ? prepared.request : null,
+      error: !triggered ? `${event.type} は trigger に当たらない` : prepared?.ok === false ? prepared.error : null,
+    })
+  }
+  return results
 }
