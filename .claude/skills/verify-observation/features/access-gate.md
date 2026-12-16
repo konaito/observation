@@ -5,7 +5,17 @@
 ## Sub-features
 
 - JWT が無い、確かめられない要求は middleware が 403 を返す。`access` の設定が無いときも 403
-- サービストークンは `/__void/*`（デプロイの確認）と `/api/*` だけ通り、ほかは middleware が 403。`/api/` を通すのは、設定の `access.apiClientIds` にある client id だけ
+- サービストークンは `/__void/*`（デプロイの確認）と `/api/*` だけ通り、ほかは middleware が 403
+- `/api/*` のうちトークンが使える口とメソッドは、client id が設定のどこにあるかで決まる。表は `src/server/access.ts` の `TOKEN_RULES`。表に無い口は、どのトークンも 403
+
+| 口 | `access.apiClientIds` | `access.hookClientIds` | `access.eventClients` |
+| --- | --- | --- | --- |
+| `/api/items`、`/api/links` | 通す | 断る | 断る |
+| GET の `/api/hooks`、`/api/executions` | 通す | 通す | 断る |
+| GET のほかの `/api/hooks`、`/api/executions` | 断る | 通す | 断る |
+| `POST /api/events` | 断る | 断る | 通す |
+
+- 人は全部の口を使える。`/api/` への書き込みだけは、`content-type` が `application/json` でないものと、別のサイトから送られたもの（`sec-fetch-site`）を 403 で断る。`/api/items` と `/api/links` は前と同じで見ない
 - `POST /webhook/github` は Access の外に出し（bypass のアプリ）、Worker が `X-Hub-Signature-256` で確かめる。GET は middleware が 403 を返す
 
 ## How to get to it (user POV)
