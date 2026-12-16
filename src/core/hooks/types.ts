@@ -8,7 +8,7 @@ export type Trigger = { event: string | string[]; delayMinutes?: number } | { sc
 
 /** 相手に頼んだ仕事の状態。要求を相手が受け付けたかは ExecutionStatus に持つ */
 export type RunState = "queued" | "running" | "needs_input" | "succeeded" | "failed" | "cancelled" | "unknown"
-/** 頼んだ仕事の状態の読み方。id と、path のほかの値は、応答の JSON の中の場所を . でつないだもの */
+/** 頼んだ仕事の状態の読み方。path と states のほかには、応答の JSON の中の場所を run.state の形で書く */
 export type Track = {
   id: string
   path: string
