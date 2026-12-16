@@ -409,10 +409,10 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 | --- | --- | --- |
 | 2xx、`acceptStatus`にある値 | `sent` | なし |
 | 429、`Retry-After`の付いた403 | 時刻までHookごと止め、その後に送る。失敗に数えない | `limited` |
-| つながらない、時間切れ、408、5xx | 1分後、その5分後に送る。合わせて`maxAttempts`回まで。`Retry-After`のほうが遅ければそれに従う | `transient` |
+| つながらない、時間切れ、408、5xx | 1分後、その5分後に送る。合わせて`maxAttempts`回まで。`Retry-After`のほうが遅ければそれに従う。7日より先は7日にする | `transient` |
 | 3xx、その他の4xx | 1回で`failed` | `rejected` |
 | 差し込む値が無い。headerに差し込む値に`{{`がある | 送信の段が、送らずに`failed`にする | `template` |
-| 宛先か秘密の値が無い | 送らずに`failed` | `config` |
+| 宛先か秘密の値が無い。組み立てたURLの`origin`が宛先と違う | 送らずに`failed` | `config` |
 | 送っている途中で落ち、回数が残っていない | `failed` | `lost` |
 
 - `acceptStatus`は、Hookの`action`に書く値の一覧である。「もう動いている」を409で返す相手のためにある
@@ -508,10 +508,10 @@ Hookが自動で止まったら（`consecutive_failures`、`hourly_limit`）、�
 回数の上限。
 
 - 1つのHookが1時間に始められる実行は、`policy.maxPerHour`までである。既定は20、最大は300にする
-- 上限に達したHookに、送る時刻の来た実行が残っていれば、Hookを止める（`hourly_limit`）。残りは`cancelled`にし、止まったことのEventを書く（7.4）。待たせる形にしないのは、ループになったHookが上限の速さで動き続けるのを避けるためである
+- 上限に達したHookに、送る時刻の来た、まだ始めていない実行（`started_at`がnull）が残っていれば、Hookを止める（`hourly_limit`）。始めた実行のやり直しは、上限に達したHookでも送る。残りは`cancelled`にし、止まったことのEventを書く（7.4）。待たせる形にしないのは、ループになったHookが上限の速さで動き続けるのを避けるためである
 - 上限に達した後もEventごとに行を書くと、費用が止まらない。止めたHookは判定の対象から外れるので、行も増えない
 - 全体では1時間に300件までにする。達したら、1時間の窓が空くまでどのHookも送らない。どのHookのせいかを決められないので、Hookは止めない
-- 数えるのは`executions.started_at`で、やり直しは1件に数える。呼び出しの回数は、この3倍までになる
+- 数えるのは`executions.started_at`で、やり直しは1件に数える。呼び出しの回数は、この3倍までになる。1回のtickの中でも、新しく始めた分を足して数え、上限に達したHookの新しい実行はそのtickでは取らない
 - 2つのtickが重なったときは、1回のtickで送る数（10件）だけ上限を超えうる
 
 REQ-22のクールダウンと、金額の予算は作らない。前者は1時間の上限で足り、後者は相手の費用が分かるPhase 3で決める。定義はJSONなので、`policy`にキーを足すだけで済む。
@@ -545,9 +545,9 @@ REQ-22のクールダウンと、金額の予算は作らない。前者は1時�
 | Polling | 2つまで。取り合いと、結果の書き込み | 4 |
 | 判定 | Event50件まで。読む1、payloadを10件ずつ5、Resourceの1、detailの1、書く1 | 9 |
 | `waiting`の判定 | 10件まで。読む1、payloadの1、Resourceの1、detailの1、書く1 | 5 |
-| 送る前の片づけと、件数の読み取り | 片づけと件数の1、`lost`で終えた実行のHookの1（Hookが複数でも1つの`batch`にする）、上限に達したHookを止める1 | 3 |
+| 送る前の片づけと、件数の読み取り | 片づけと件数の1、`lost`で終えた実行のHookと上限に達したHookを止める1（Hookが複数でも1つの`batch`にする） | 2 |
 | 送信 | 10件まで。取る1、結果の1 | 20 |
-| 合計 | | 45 |
+| 合計 | | 44 |
 
 Resourceとdetailを別に数えるのは、detailを`SourceReader.details`が読むためである（13.1）。止まったことのEventは、止める`batch`の中の文なので、問い合わせを増やさない。
 
@@ -583,7 +583,7 @@ tickの中の順番は3章の図のとおりである。1つの段が失敗し�
 
 - tickが1回抜けても、次のtickが続きから行う。どの段も、いまの時刻の分ではなく、D1の`due_at`、`next_run_at`、位置で決める
 - tickが重なっても、同じ実行を2つのtickが同時に送ることは無い。条件つきのUPDATEで、1つのtickだけが取る（付録A）。同じHookの実行は1件ずつ送る
-- 40秒を過ぎたら新しい送信を始めない。3件までを並べて送る
+- 40秒を過ぎたら新しい送信を始めない。40秒は送信の段を始めた時刻から数える。3件までを並べて送る
 - 動いた印を`jobs`の`tick`の行に書く。Cronが届いていないのか、Hookが合わないのかを、`GET /api/hooks`で見分けられる
 
 ### 9.2 時刻のEvent
@@ -1092,6 +1092,13 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 
 書くpathを前方一致で断る形では、2行目の要求が読むトークンで通る。
 
+#32の実装で、付録Aの送信の文を次のとおり直した。どれも`test/core/hooks/send.test.ts`に、直す前の形で落ちる試験がある。bun:sqliteで確かめ、手元のD1（miniflare）では最後の形を1回流した。
+
+- 結果の`batch`の5つ目の文に、1つ目の文がこの実行を書いたことの条件を足した。前の形では、取り直された実行に遅れて429が戻ると、Hookは止まらないのに、同じHookの`pending`だけが先へ動いた
+- 2つ目と5つ目の文の条件に、書いた後の`status`、`error_code`、`attempts`を足した。前の形では、取り直したtickと同じ時刻に遅れた結果が戻ると、取り直した側の結果を自分のものと取り違えた。5つ目の文に`paused_until`が同じかを見る条件を足すだけでは、2つのtickが同じ日付の`Retry-After`を受けたときに区別できなかった
+- 1つ目の文に`lease_until = ?`を足した。`attempts`だけを見る形では、`retry`で`attempts`が0に戻った後に取り直された行を、遅れて戻った結果が書き換えた
+- 1時間の上限で止める文に`started_at IS NULL`を足し、取る文は上限に達したHookでも、始めた実行のやり直しを取る。前の形では、`maxPerHour`が1のHookに502を1回返すと、次のtickで`hourly_limit`で止まった
+
 ### 15.7 tickを途中で落として立て直す試験
 
 15.6と同じ日に、別の人がorigin/mainの642b56cの写しに試作を入れ、Void 1.14.0の開発サーバーで流した。判定と送信の文は、見直しの前の付録Aの14の文を、この文書から取り出して使った。持ち時間30秒、送信の上限10秒、1回のtickの送信10件、判定は1回のtickに1回で、設計の値のままである。埋める処理だけは、毎回のtickで動かし、待ちを3秒にした。止める位置は、試作のtickに足した止める箇所で決めた。止まっている間に位置を確かめてから、開発サーバーのプロセスとその子を`SIGKILL`で止め、同じD1で立て直した。どの試験も1回だけである。証拠は本体のcheckoutの`artifacts/18/crash/`にある。
@@ -1260,9 +1267,12 @@ UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
 WHERE <ACTIVE> AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?);
 
 SELECT hook_id FROM executions WHERE started_at > ? LIMIT 301;
+
+SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour
+FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.enabled = 1;
 ```
 
-1件を取る文。取れなければ0行になる。`NOT IN`は、1時間の上限に達したHookがあるときだけ付ける。`request`がnullの行は、送らずに`failed`（`template`）として結果を書く。
+1件を取る文。取れなければ0行になる。`NOT IN`は、1時間の上限に達したHookがあるときだけ付ける。始めた実行のやり直しは、上限に達したHookでも取る。`request`がnullの行は、送らずに`failed`（`template`）として結果を書く。
 
 ```sql
 UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
@@ -1273,17 +1283,17 @@ WHERE id = (
     AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?
     AND NOT EXISTS (SELECT 1 FROM executions b
       WHERE b.<ACTIVE> AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)
-    AND e.hook_id NOT IN (?)
+    AND (e.started_at IS NOT NULL OR e.hook_id NOT IN (?))
   ORDER BY e.due_at, e.event_id LIMIT 1)
-RETURNING id, hook_id, hook_version, attempts, max_attempts, request;
+RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at;
 ```
 
-結果を書く文（1つの`batch`）。2つ目から5つ目の文の番号は、`?1`が新しいstatus、`?2`が`failed`なら1、`?3`が429で止める時刻、`?4`が今、`?5`がHookのid、`?6`が実行のid、`?7`が`error_code`である。1つ目の文は`updated_at`を`?4`と同じ値にする。1つ目の最後の条件は、持ち時間が切れて別のtickが取り直した実行を、遅れて戻ったtickが書き換えないためにある。
+結果を書く文（1つの`batch`）。2つ目から5つ目の文の番号は、`?1`が新しいstatus、`?2`が`failed`なら1、`?3`が429で止める時刻、`?4`が今、`?5`がHookのid、`?6`が実行のid、`?7`が`error_code`、`?8`が書いた後の`attempts`である。1つ目の文は`updated_at`を`?4`と同じ値にする。1つ目の最後の2つの条件は、持ち時間が切れて別のtickが取り直した実行を、遅れて戻ったtickが書き換えないためにある。`lease_until`は取ったときの値で、`retry`で`attempts`が0に戻った後に取り直された行とも区別する。`send.ts`は文ごとに番号を振り直している。
 
 ```sql
 UPDATE executions SET status = ?, response_status = ?, response_excerpt = ?, error_code = ?, error = ?, due_at = coalesce(?, due_at),
   attempts = attempts - ?, lease_until = NULL, finished_at = ?, updated_at = ?
-WHERE id = ? AND status = 'sending' AND attempts = ?;
+WHERE id = ? AND status = 'sending' AND attempts = ? AND lease_until = ?;
 
 UPDATE hooks SET
   consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,
@@ -1292,7 +1302,7 @@ UPDATE hooks SET
   stopped_reason = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,
   stopped_at = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END
 WHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)
-  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND updated_at = ?4 AND lease_until IS NULL);
+  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL);
 
 -- 止まったことのEvent（7.4）。このbatchがHookを止めたときだけ1行が入る
 INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload)
@@ -1309,21 +1319,22 @@ WHERE <ACTIVE> AND hook_id = ?5 AND status <> 'sending' AND (SELECT enabled FROM
 
 -- 429で止めたとき（?3がnullでない）だけ入れる
 UPDATE executions SET due_at = ?3, updated_at = ?4
-WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at < ?3;
+WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at < ?3
+  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'pending' AND error_code = 'limited' AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL);
 ```
 
 - 2つ目の`enabled = 1`は、もう止まっているHookを止め直さないためにある。人が止めた後に送信中の実行が失敗で終わっても、`stopped_reason`と`stopped_at`を書き換えず、Eventも書かない
-- 2つ目の最後の条件は、1つ目の文がこの実行を書いたときだけ数えるためにある。取り直された実行には、別のtickの持ち時間が入っている
+- 2つ目と5つ目の最後の条件は、1つ目の文がこの実行を書いたときだけ数え、pendingを送るためにある。取り直された実行には、別のtickの持ち時間が入っている。取り直したtickが同じ時刻に結果を書いていても、`status`、`error_code`、`attempts`のどれかが違う
 - 5つ目の文は、429で止めたときだけ入れる。止めている間に送れない行を、送る時刻の来た行の索引の範囲から外す（7.2）
 - 3つ目と4つ目の文は、結果が`failed`のときだけ`batch`に入れる。4つ目は、Hookが有効なときも、そのHookの動いている行を全部たどるためである（15.6）
-- `lost`で終えた行のHookには、Hookごとに2つ目から4つ目の文を並べ、1つの`batch`で流す。2つ目の最後の条件は`EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'failed' AND error_code = 'lost' AND finished_at = ?4)`に替え、`?4`は`lost`の文の時刻にする
+- `lost`で終えた行には、行ごとに2つ目から4つ目の文を並べ、1時間の上限に達したHookを止める文と1つの`batch`で流す。2つ目の最後の条件は`EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'failed' AND error_code = 'lost' AND finished_at = ?4)`に替え、`?4`は`lost`の文の時刻にする
 
 1時間の上限に達したHookを止める3つの文（1つの`batch`）。送っている途中の実行は取り消さず、結果を書かせる。
 
 ```sql
 UPDATE hooks SET enabled = 0, stopped_reason = 'hourly_limit', stopped_at = ?4
 WHERE id = ?5 AND enabled = 1
-  AND EXISTS (SELECT 1 FROM executions WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at <= ?4);
+  AND EXISTS (SELECT 1 FROM executions WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at <= ?4 AND started_at IS NULL);
 
 -- 上の止まったことのEventの文と同じ。?6と?7はnull
 

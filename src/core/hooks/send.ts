@@ -1,6 +1,325 @@
-import type { Executor } from "../types"
-import type { HookDeps } from "./types"
+import type { Executor, Statement } from "../types"
+import { classify } from "./classify"
+import { fillSecrets } from "./template"
+import { ACTIVE, type ErrorCode, type ExecutionStatus, type HookDeps, type PreparedRequest } from "./types"
+
+const SECOND = 1000
+const MINUTE = 60 * SECOND
+const HOUR = 60 * MINUTE
+
+export const SENDS_PER_TICK = 10
+export const PARALLEL_SENDS = 3
+export const START_WITHIN_MS = 40 * SECOND
+export const LEASE_MS = 30 * SECOND
+export const SEND_TIMEOUT_MS = 10 * SECOND
+export const RESPONSE_READ_BYTES = 64 * 1024
+export const EXCERPT_CHARS = 2000
+export const RETRY_DELAYS_MS = [MINUTE, 5 * MINUTE]
+export const STOP_AFTER_FAILURES = 3
+export const HOURLY_DEFAULT = 20
+export const HOURLY_TOTAL = 300
+const ERROR_CHARS = 500
+
+type Claimed = { id: string; hook_id: string; attempts: number; max_attempts: number; request: string | null; error: string | null; lease_until: number; started_at: number }
+
+type Outcome = {
+  status: Extract<ExecutionStatus, "sent" | "pending" | "failed">
+  errorCode: ErrorCode | null
+  error: string | null
+  responseStatus: number | null
+  excerpt: string | null
+  dueAt: number | null
+  pausedUntil: number | null
+  refund: 0 | 1
+}
+
+export type Delivery = { kind: "config"; error: string } | { kind: "failure"; error: string } | { kind: "response"; status: number; headers: Headers; text: string }
+
+const LOST = `UPDATE executions SET status = 'failed', error_code = 'lost', finished_at = ?, updated_at = ?
+WHERE ${ACTIVE} AND due_at <= ? AND status = 'sending' AND lease_until < ? AND attempts >= max_attempts RETURNING id, hook_id`
+
+const EXPIRED = `UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
+WHERE ${ACTIVE} AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?)`
+
+const STARTED = `SELECT hook_id FROM executions WHERE started_at > ? LIMIT ${HOURLY_TOTAL + 1}`
+
+const LIMITS = `SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour
+FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.enabled = 1`
+
+const claimSql = (overHourlyLimit: number) => `UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
+WHERE id = (
+  SELECT e.id FROM executions e JOIN hooks h ON h.id = e.hook_id
+  WHERE e.${ACTIVE} AND e.due_at <= ? AND e.expires_at > ?
+    AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))
+    AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?
+    AND NOT EXISTS (SELECT 1 FROM executions b
+      WHERE b.${ACTIVE} AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)
+    ${overHourlyLimit > 0 ? `AND (e.started_at IS NOT NULL OR e.hook_id NOT IN (${Array(overHourlyLimit).fill("?").join(", ")}))` : ""}
+  ORDER BY e.due_at, e.event_id LIMIT 1)
+RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at`
+
+// 取り直された実行は attempts と lease_until が変わる。遅れて戻った tick の結果で書き換えない
+const WRITE_RESULT = `UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,
+  due_at = coalesce(?6, due_at), attempts = ?7, lease_until = NULL, finished_at = ?8, updated_at = ?9
+WHERE id = ?10 AND status = 'sending' AND attempts = ?11 AND lease_until = ?12`
+
+const STOPS_NOW = `?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= ${STOP_AFTER_FAILURES}`
+const COUNT_FAILURE = `UPDATE hooks SET
+  consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,
+  paused_until = coalesce(?3, paused_until),
+  enabled = CASE WHEN ${STOPS_NOW} THEN 0 ELSE enabled END,
+  stopped_reason = CASE WHEN ${STOPS_NOW} THEN 'consecutive_failures' ELSE stopped_reason END,
+  stopped_at = CASE WHEN ${STOPS_NOW} THEN ?4 ELSE stopped_at END
+WHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)`
+// 同じ batch の WRITE_RESULT がこの実行を書いたときだけ数える。時刻が偶然そろっても、取り直した側の行は attempts か status が違う
+const AFTER_RESULT = `${COUNT_FAILURE}
+  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)`
+const AFTER_LOST = `${COUNT_FAILURE}
+  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'failed' AND error_code = ?7 AND finished_at = ?4)`
+
+// 止めた batch でだけ1行が入る。人が止めた Hook は stopped_reason が null、前に止まった Hook は stopped_at が違う
+const STOPPED_EVENT = `INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload)
+SELECT 'hook', 'hook.stopped', h.id || ':' || h.stopped_at, 'hook:' || h.id, NULL, h.stopped_at, h.stopped_at, NULL,
+  json_object('hookId', h.id, 'name', json_extract(v.definition, '$.name'), 'version', h.version, 'reason', h.stopped_reason,
+    'consecutiveFailures', h.consecutive_failures, 'executionId', ?1, 'errorCode', ?2),
+  NULL
+FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
+WHERE h.id = ?3 AND h.enabled = 0 AND h.stopped_at = ?4 AND h.stopped_reason IS NOT NULL
+ON CONFLICT(source, dedup_key) DO NOTHING`
+
+const CANCEL = `UPDATE executions SET status = 'cancelled', error_code = ?1, finished_at = ?2, updated_at = ?2
+WHERE ${ACTIVE} AND hook_id = ?3 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?3) = 0`
+
+// 送れない pending を、送る時刻の来た行の索引の範囲から外す（docs/design/phase-2-hooks.md の7.2、8.3）
+const SHIFT_PAUSED = `UPDATE executions SET due_at = ?1, updated_at = ?2
+WHERE ${ACTIVE} AND hook_id = ?3 AND status = 'pending' AND due_at < ?1
+  AND EXISTS (SELECT 1 FROM executions WHERE id = ?4 AND status = 'pending' AND error_code = 'limited' AND attempts = ?5 AND updated_at = ?2 AND lease_until IS NULL)`
+
+const HOURLY_STOP = `UPDATE hooks SET enabled = 0, stopped_reason = 'hourly_limit', stopped_at = ?1
+WHERE id = ?2 AND enabled = 1
+  AND EXISTS (SELECT 1 FROM executions WHERE ${ACTIVE} AND hook_id = ?2 AND status = 'pending' AND due_at <= ?1 AND started_at IS NULL)`
+
+function stopStatements(hookId: string, now: number, cause: { executionId: string; errorCode: ErrorCode } | null, cancelCode: ErrorCode): Statement[] {
+  return [
+    { sql: STOPPED_EVENT, params: [cause?.executionId ?? null, cause?.errorCode ?? null, hookId, now] },
+    { sql: CANCEL, params: [cancelCode, now, hookId] },
+  ]
+}
+
+// 宛先は要求の header をそのまま返すことがある。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える
+export function masker(secrets: HookDeps["secrets"]): (text: string) => string {
+  const values = Object.values(secrets).flatMap((s) => Object.values(s))
+  const forms = [...new Set(values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1), encodeURIComponent(v)]))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length)
+  return (text) => forms.reduce((masked, form) => masked.replaceAll(form, "***"), text)
+}
+
+const describe = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : String(error))
+const firstChars = (text: string, count: number) => Array.from(text).slice(0, count).join("")
+
+async function readBody(response: Response, aborted: Promise<never>): Promise<string> {
+  const reader = response.body?.getReader()
+  if (!reader) return ""
+  const decoder = new TextDecoder()
+  let text = ""
+  let bytes = 0
+  try {
+    while (bytes < RESPONSE_READ_BYTES) {
+      const { done, value } = await Promise.race([reader.read(), aborted])
+      if (done) break
+      const chunk = value.subarray(0, RESPONSE_READ_BYTES - bytes)
+      bytes += chunk.length
+      text += decoder.decode(chunk, { stream: true })
+    }
+    return text + decoder.decode()
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+}
+
+export async function deliver(request: PreparedRequest, executionId: string, deps: Pick<HookDeps, "targets" | "secrets" | "fetch">, timeoutMs = SEND_TIMEOUT_MS): Promise<Delivery> {
+  const target = Object.hasOwn(deps.targets, request.target) ? deps.targets[request.target] : undefined
+  if (!target) return { kind: "config", error: `宛先 ${request.target} が設定に無い` }
+  const filled = fillSecrets(request.headers, Object.hasOwn(deps.secrets, request.target) ? deps.secrets[request.target] : {})
+  if (!filled.ok) return { kind: "config", error: `HOOK_SECRETS の ${request.target} に ${filled.missing.join(", ")} が無い` }
+  const url = URL.parse(request.path, target.origin)
+  if (url?.origin !== target.origin) return { kind: "config", error: `組み立てた URL の origin が宛先 ${request.target} と違う` }
+  const headers = new Headers({ "content-type": "application/json", "user-agent": "observation", "idempotency-key": executionId, "x-observation-execution": executionId })
+  try {
+    for (const [name, value] of Object.entries(filled.headers)) headers.set(name, value)
+  } catch {
+    return { kind: "config", error: "header に使えない名前か値がある" }
+  }
+  const controller = new AbortController()
+  const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true }))
+  aborted.catch(() => {})
+  const timer = setTimeout(() => controller.abort(new DOMException(`${timeoutMs} ミリ秒で応答が終わらなかった`, "TimeoutError")), timeoutMs)
+  try {
+    // 転送を追うと、宛先の一覧に無い相手へ秘密の値の入った header を送る（6.1）
+    const init: RequestInit = { method: request.method, headers, redirect: "manual", signal: controller.signal }
+    if (request.body !== null) init.body = JSON.stringify(request.body)
+    const fetching = deps.fetch(url.href, init)
+    fetching.catch(() => {})
+    const response = await Promise.race([fetching, aborted])
+    const text = await readBody(response, aborted)
+    return { kind: "response", status: response.status, headers: response.headers, text }
+  } catch (error) {
+    return { kind: "failure", error: describe(controller.signal.aborted ? controller.signal.reason : error) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function parseRequest(text: string): PreparedRequest | null {
+  try {
+    const value = JSON.parse(text) as PreparedRequest
+    return typeof value?.target === "string" && typeof value.path === "string" && typeof value.method === "string" && typeof value.headers === "object" && value.headers !== null ? { ...value, acceptStatus: value.acceptStatus ?? [] } : null
+  } catch {
+    return null
+  }
+}
+
+const failed = (errorCode: ErrorCode, error: string | null, response: { status: number | null; excerpt: string | null } = { status: null, excerpt: null }): Outcome => ({
+  status: "failed",
+  errorCode,
+  error,
+  responseStatus: response.status,
+  excerpt: response.excerpt,
+  dueAt: null,
+  pausedUntil: null,
+  refund: 0,
+})
+
+async function attempt(claimed: Claimed, deps: HookDeps, mask: (text: string) => string): Promise<Outcome> {
+  if (claimed.request === null) return failed("template", claimed.error)
+  const request = parseRequest(claimed.request)
+  if (request === null) return failed("config", "request を読めない")
+  const delivery = await deliver(request, claimed.id, deps)
+  if (delivery.kind === "config") return failed("config", mask(delivery.error))
+  const now = deps.now()
+  const response =
+    delivery.kind === "response" ? { status: delivery.status, excerpt: firstChars(mask(delivery.text), EXCERPT_CHARS) || null } : { status: null, excerpt: null }
+  const error = delivery.kind === "failure" ? firstChars(mask(delivery.error), ERROR_CHARS) : null
+  const kind = classify(response.status, delivery.kind === "response" ? delivery.headers : null, request.acceptStatus, now)
+  const base = { error, responseStatus: response.status, excerpt: response.excerpt }
+  switch (kind.kind) {
+    case "sent":
+      return { ...base, status: "sent", errorCode: null, dueAt: null, pausedUntil: null, refund: 0 }
+    case "limited":
+      return { ...base, status: "pending", errorCode: "limited", dueAt: kind.until, pausedUntil: kind.until, refund: 1 }
+    case "rejected":
+      return failed("rejected", error, response)
+    case "transient": {
+      if (claimed.attempts >= claimed.max_attempts) return failed("transient", error, response)
+      const delay = RETRY_DELAYS_MS[Math.min(claimed.attempts, RETRY_DELAYS_MS.length) - 1]
+      return { ...base, status: "pending", errorCode: "transient", dueAt: Math.max(now + delay, kind.notBefore ?? 0), pausedUntil: null, refund: 0 }
+    }
+  }
+}
+
+function resultStatements(claimed: Claimed, outcome: Outcome, now: number): { statements: Statement[]; stoppedEventAt: number | null } {
+  const attempts = claimed.attempts - outcome.refund
+  const isFailed = outcome.status === "failed" ? 1 : 0
+  const statements: Statement[] = [
+    {
+      sql: WRITE_RESULT,
+      params: [
+        outcome.status,
+        outcome.responseStatus,
+        outcome.excerpt,
+        outcome.errorCode,
+        outcome.error,
+        outcome.dueAt,
+        attempts,
+        outcome.status === "pending" ? null : now,
+        now,
+        claimed.id,
+        claimed.attempts,
+        claimed.lease_until,
+      ],
+    },
+    { sql: AFTER_RESULT, params: [outcome.status, isFailed, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts] },
+  ]
+  // 取り消しの文は Hook が有効でもその Hook の動いている行を全部たどるので、失敗のときだけ入れる（15.6）
+  const stoppedEventAt = isFailed ? statements.length : null
+  if (isFailed) statements.push(...stopStatements(claimed.hook_id, now, { executionId: claimed.id, errorCode: outcome.errorCode ?? "rejected" }, "hook_stopped"))
+  if (outcome.pausedUntil !== null) statements.push({ sql: SHIFT_PAUSED, params: [outcome.pausedUntil, now, claimed.hook_id, claimed.id, attempts] })
+  return { statements, stoppedEventAt }
+}
+
+type Budget = { claims: number; claiming: number; total: number; perHook: Map<string, number>; limits: Map<string, number>; overLimit: Set<string> }
+
+async function sweep(exec: Executor, deps: HookDeps, now: number): Promise<Budget> {
+  const [lost, , started, limits] = await exec.batch([
+    { sql: LOST, params: [now, now, now, now] },
+    { sql: EXPIRED, params: [now, now, now, now, now] },
+    { sql: STARTED, params: [now - HOUR] },
+    { sql: LIMITS, params: [] },
+  ])
+  const perHook = new Map<string, number>()
+  for (const row of started.rows as { hook_id: string }[]) perHook.set(row.hook_id, (perHook.get(row.hook_id) ?? 0) + 1)
+  const budget: Budget = {
+    claims: 0,
+    claiming: 0,
+    total: started.rows.length,
+    perHook,
+    limits: new Map((limits.rows as { id: string; max_per_hour: number | null }[]).map((r) => [r.id, r.max_per_hour ?? HOURLY_DEFAULT])),
+    overLimit: new Set(),
+  }
+  for (const [hookId, limit] of budget.limits) if ((perHook.get(hookId) ?? 0) >= limit) budget.overLimit.add(hookId)
+
+  const statements: Statement[] = []
+  const stops: { at: number; hookId: string; reason: string }[] = []
+  for (const row of lost.rows as { id: string; hook_id: string }[]) {
+    statements.push({ sql: AFTER_LOST, params: ["failed", 1, null, now, row.hook_id, row.id, "lost"] })
+    stops.push({ at: statements.length, hookId: row.hook_id, reason: "consecutive_failures" })
+    statements.push(...stopStatements(row.hook_id, now, { executionId: row.id, errorCode: "lost" }, "hook_stopped"))
+  }
+  for (const hookId of budget.overLimit) {
+    statements.push({ sql: HOURLY_STOP, params: [now, hookId] })
+    stops.push({ at: statements.length, hookId, reason: "hourly_limit" })
+    statements.push(...stopStatements(hookId, now, null, "hourly_limit"))
+  }
+  if (statements.length === 0) return budget
+  const results = await exec.batch(statements)
+  for (const stop of stops) if (results[stop.at].changes > 0) deps.log(`hook ${stop.hookId} を止めた: ${stop.reason}`)
+  return budget
+}
+
+async function claim(exec: Executor, budget: Budget, now: number): Promise<Claimed | null> {
+  const overLimit = [...budget.overLimit]
+  budget.claiming += 1
+  const [result] = await exec.batch([{ sql: claimSql(overLimit.length), params: [now + LEASE_MS, now, now, now, now, now, now, now, now, ...overLimit] }]).finally(() => {
+    budget.claiming -= 1
+  })
+  const row = result.rows[0] as Claimed | undefined
+  if (!row) return null
+  if (row.started_at === now) {
+    budget.total += 1
+    const count = (budget.perHook.get(row.hook_id) ?? 0) + 1
+    budget.perHook.set(row.hook_id, count)
+    if (count >= (budget.limits.get(row.hook_id) ?? HOURLY_DEFAULT)) budget.overLimit.add(row.hook_id)
+  }
+  return row
+}
 
 export async function sendDue(exec: Executor, deps: HookDeps): Promise<void> {
-  throw new Error("まだ無い: #32")
+  const startedAt = deps.now()
+  const mask = masker(deps.secrets)
+  const budget = await sweep(exec, deps, startedAt)
+  const worker = async () => {
+    // 取る文の結果が返るまで新しい開始かが分からないので、返っていない分も全体の数に入れて見る
+    while (budget.claims < SENDS_PER_TICK && budget.total + budget.claiming < HOURLY_TOTAL && deps.now() - startedAt < START_WITHIN_MS) {
+      budget.claims += 1
+      const claimed = await claim(exec, budget, deps.now())
+      if (!claimed) return
+      const outcome = await attempt(claimed, deps, mask)
+      const finishedAt = deps.now()
+      const { statements, stoppedEventAt } = resultStatements(claimed, outcome, finishedAt)
+      const results = await exec.batch(statements)
+      if (stoppedEventAt !== null && results[stoppedEventAt].changes > 0) deps.log(`hook ${claimed.hook_id} を止めた: consecutive_failures`)
+    }
+  }
+  const settled = await Promise.allSettled(Array.from({ length: PARALLEL_SENDS }, worker))
+  const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected")
+  if (rejected) throw rejected.reason
 }
