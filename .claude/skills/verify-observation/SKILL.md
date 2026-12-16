@@ -26,6 +26,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 - 別の作業ツリーで流している台本とは同時に流せる。`.env` と `.void` は作業ツリーごとにあり、証拠の dir は乱数の6文字で分かれる
 - replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
 - サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、pid でずらした所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて別のポートで5回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
+- 2つの作業ツリーで8本ずつを同時に流した2回（2026-12-17）では、16本中4本で立て直しが起きた。3本は、開発サーバーの inspector のポート（9229 から上で空いているもの）を2つの vite が同時に選び、片方が `EADDRINUSE` で落ちた。1本は、2つの replay-compare.sh が同じポートを選び、片方が `Port 5420 is already in use` で落ちた。どれも別のポートで立て直して PASS になった
 - webhook の delivery と repo の名前に入れる RUN は `<頭の文字><UNIX 秒>-<pid>` なので、同じ秒に始めた2本でも重ならない
 
 ## local.sh
