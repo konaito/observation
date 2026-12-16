@@ -22,8 +22,9 @@ English: [README.md](README.md)
 - どのPRがissueを指しているか、PRがどのissueを指しているかを[`/api/links`](#apilinks)で返します
 - issueに`yonabe`ラベルを付けると、[Yonabe](https://github.com/konaito/yonabe)にPRを頼めます。使わなくてもかまいません。[設定](#yonabeにprを頼む)
 - イベントが届いたとき、決めたURLの中身が変わったとき、決めた時刻に、自分の選んだ相手へHTTPの要求を送れます。使わなくてもかまいません。[Hook](#hook)
+- Gmail、Googleカレンダー、議事録、Slack、freeeを観測できます。使わなくてもかまいません。[Source](#source)
 
-GitHubからは読むだけです。Appに書き込みの権限は付けません。
+GitHubとほかのサービスからは読むだけです。Appに書き込みの権限は付けません。
 
 ## 要るもの
 
@@ -602,6 +603,54 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 - **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです
 - **`scripts/backfill-core.ts`を流すと、Hookが動くことがあります。** 24時間以内に届き、まだ共通の形の表に無かったイベントがあれば、有効なHookが送ります。困るときは、先にHookを止めてください。`scripts/backfill-items.ts`が足すissueでは動きません
 
+## Source
+
+GitHubのほかに、5つの外部サービスを読めます。どれも同じ形の行（`observation_events`、`resources`、`resource_relations`）を書くので、Hookで扱えます。設定の`sources`に足すまでは、何も読みません。
+
+| 種類 | 記録すること | 読み方 | 手順 |
+| --- | --- | --- | --- |
+| `gmail` | 選んだラベルに届いたメールと、それへの自分の返信 | 5分ごとに読む | [gmail.ja.md](docs/sources/gmail.ja.md) |
+| `gcal` | 予定の追加、変更、取り消しと、予定の開始と終わり | 5分ごとに読む | [gcal.ja.md](docs/sources/gcal.ja.md) |
+| `meeting` | 決めた送り主から届く議事録のメール | 10分ごとに読む | [meeting.ja.md](docs/sources/meeting.ja.md) |
+| `slack` | 選んだチャンネルのメッセージの投稿、編集、削除 | SlackがWorkerへ送る | [slack.ja.md](docs/sources/slack.ja.md) |
+| `freee` | 収入の取引の登録、決済、削除と、口座への入金 | 15分ごとに読む | [freee.ja.md](docs/sources/freee.ja.md) |
+
+どれもサービスに書き込みません。自分でサービスを足すときは、[docs/adding-a-source.ja.md](docs/adding-a-source.ja.md)を読みます。
+
+### 有効にする
+
+1. サービスの手順に従います。設定、認可の仕方、`bunx void secret put`で入れるsecret（`SOURCE_GOOGLE`、`SOURCE_SLACK`、`SOURCE_FREEE`）が書いてあります
+2. `observation.config.json`の`sources`に足します。読む範囲を決めるキー（`labels`、`calendars`、`senders`、`channels`、`companyId`）は必ず書きます
+3. [もう一度デプロイ](#更新)します
+
+毎分の仕事が、時刻の来たサービスを読みます。`targets`が無くても動くので、Hookを使わずに観測だけもできます。
+
+### SlackをAccessの外に出す
+
+Slackは`POST /webhook/<id>`にイベントを送ります。`<id>`は、`sources`の要素の`id`です。[手順2](#2-cloudflare-accessを前に置く)のGitHubのwebhookと同じく、このpathはログインを飛ばす必要があります。同じホスト名に、pathが`webhook/<id>`（例`webhook/slack`）のself-hostedのアプリをもう1つ作り、ポリシーを1つ付けます。動作は**Bypass**、対象は**Everyone**です。
+
+Workerが自分のログインの確かめを飛ばすのは、pathがちょうど`/webhook/<id>`で、`<id>`が`sources`にあるSlackの要素のときだけです。POSTのほかは断り、Slackの署名が合う要求だけを記録します。1MBを超える要求は断ります。
+
+### Hookに出す値
+
+種類ごとに、Hookが要求に差し込める値が決まっています。件名、アドレス、本文、金額は残しますが、既定ではHookに出しません。Hookの条件は、残した値を全部読めます。Hookに出すときは、要素の`expose`にpathを書きます。例は`"expose": ["event.payload.subject"]`です。書けるpathは、各サービスの手順にあります。ほかの人が書ける値の場所は、[有効にする前に](#有効にする前に)のとおり、`x-observation-untrusted`のheaderで示します。
+
+### 残す期間
+
+`sources`の要素の行は、`retentionDays`（既定90、1〜3650）を過ぎると消します。1時間ごとに、1つのsourceにつきEventを200件、Resourceを100件まで消すので、溜まった分は数時間かけて消えます。GitHub、`watches`、`/api/events`の行は、この仕組みでは消しません。
+
+`sources`から要素を外すと、読むのは止まりますが、行は残ります。消すときは次の台本を流します。`--apply`が無ければ数えるだけです。`--credential`を付けると、そのcredentialのfreeeのトークンも消します。ほかの要素がまだ使っていれば断ります。
+
+```sh
+bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote] [--apply]
+```
+
+### 止まったとき
+
+トークンを取り消したときや、secretが無いときは、そのSourceが止まり、`source.stopped`のEventを1つ書きます。`"trigger": {"event": "source.stopped"}`のHookで知らせを受けられます。ほかのSourceとHookは動き続けます。secretか設定を直してもう一度デプロイすると、次の1分で自分から動き始めます。理由と直し方は、各サービスの手順にあります。
+
+`GET /api/sources`は、Sourceごとに、読み方、読む範囲、状態（`active`、`failing`、`stopped`）、最後のエラー、最後にEventが届いた時刻を返します。アドレスは`o***@example.com`のように縮めて返します。読めるのは、人と、`apiClientIds`と`hookClientIds`のトークンです。
+
 ## 設定
 
 `observation.config.json`を直したら、[デプロイし直してください](#更新)。知らないキーや形の違う値があると、エラーで止まります。
@@ -624,7 +673,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
 | `links.ignoredPrefixes` | なし | 直後の`#12`を数えない語。例は、ほかの課題管理の名前です |
-| `sources` | なし | まだ作っている途中の、GitHub以外の外部サービスを観測するためのキー。今は形を検査するだけで、書いても何も読みません。形は[設計](docs/design/phase-4-sources.md)の3.2と7章にあります。`retentionDays`（保持期間）は、Hookの`delayMinutes`より長くしてください。短いと、待っている間にイベントが消え、要求は送られずに`expired`になります |
+| `sources` | なし | GitHubのほかに観測するサービス。[Source](#source)と、各サービスの手順を読みます。`retentionDays`（保持期間）は、Hookの`delayMinutes`より長くしてください。短いと、待っている間にイベントが消え、要求は送られずに`expired`になります |
 
 GitHubでリポジトリの名前を変えると、イベントは新しい名前で届き、前の行とつながらなくなります。`repoAliases`に足すと、同じリポジトリとして扱います。住所とAPIでは、どちらの名前も使えます。
 
@@ -706,7 +755,7 @@ bunx void secret put HOOK_SECRETS
 | `jobs` | 毎分の処理がどこまで進んだか。手で消すと、`watches`の変化を見落とすことがあります |
 
 - privateのリポジトリの題、本文、コメントも入ります。Hookに差し込んだ値は、`executions`にも残ります
-- 自動では何も消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
+- [Source](#source)の行は、`retentionDays`を過ぎると消します。ほかは自動では消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
 - `events`は増え続けます。D1の1つのデータベースに入るのは、無料プランで500MB、Workers Paidで10GBです
 
 ## 費用
@@ -724,7 +773,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 | Zero Trust | 50人まで0ドル | 同じ |
 
 - 配送1件が、Workerの要求1件です。D1は索引への書き込みも数えるので、1件で数行を書きます
-- Hookを使わなくても、Workerは毎分起動します。月に約43,200回で、Workerの要求に数えます。`targets`が空なら、D1を読まずに終わります
+- Hookを使わなくても、Workerは毎分起動します。月に約43,200回で、Workerの要求に数えます。`targets`と`sources`が空なら、D1を読まずに終わります
 - 毎分の起動は、Cron Triggerを1つ使います。無料プランで作れるのは、アカウント全体で5つまでです
 - `targets`を書いたときの見積もりは、イベントが1日5,000件、有効なHookが3つ、実行が1日50件で、1日に読む行が約5万3千、書く行が約3,700です。手元のデータベースで測った行数からの計算で、Cloudflareの請求で確かめた値ではありません。Hookが呼んだ相手の料金は別です
 - 無料プランで1日の上限に届くと、D1は00:00 UTCまで問い合わせを断ります。その間に失敗した配送は、自動では送り直されません
@@ -735,6 +784,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 
 - **何も設定しなければ、外からは届きません。** 設定に`access`が無い間は、Workerに外から届く住所を付けません。ログインの印が無い、期限切れ、別のアプリのもののどれかなら、Accessを通った要求でもWorkerが断ります
 - **webhookの道は、インターネットの誰からでも届きます。** 記録するのは、`X-Hub-Signature-256`が正しい要求だけです。webhookのsecretを知っている人は偽のイベントを書けるので、パスワードと同じに扱ってください
+- **`sources`にSlackを足すと、`/webhook/<id>`もインターネットの誰からでも届きます。** 記録するのは、Slackの署名が正しい要求だけです。Signing Secretを知っている人は偽のメッセージを書けます
 - **Appにできるのは、** issue、PR、metadataを読むことだけです。秘密鍵があれば、Appを入れた全部のアカウントのそれらを読めます。サーバやリポジトリには置かないでください
 - **Hookが要求を送れるのは、`targets`に書いたホストだけです。** Hookを書ける人やトークンでも、ほかのホストへは送れません。`hookClientIds`のトークンを持つ人は、イベントの中身と`HOOK_SECRETS`の値を、`targets`の相手へ送れます
 - **誰がログインできるかは、** Accessの方針で決まります。このアプリでは決めません。通った人は、privateのリポジトリも含めて全部を見られます

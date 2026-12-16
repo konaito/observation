@@ -22,8 +22,9 @@ observation is an unofficial tool. It is not affiliated with, endorsed by, or su
 - Answers which pull requests mention an issue, and which issues a pull request mentions, from [`/api/links`](#apilinks)
 - Optionally, asks [Yonabe](https://github.com/konaito/yonabe) for a pull request when you put the label `yonabe` on an issue. [Setup](#asking-yonabe-for-a-pull-request)
 - Optionally, sends an HTTP request to a place you choose when an event arrives, when the content of a URL changes, or at a set time. [Hooks](#hooks)
+- Optionally, observes Gmail, Google Calendar, meeting notes, Slack and freee. [Sources](#sources)
 
-It only reads from GitHub. The App gets no write permission.
+It only reads from GitHub and the other services. The App gets no write permission.
 
 ## What you need
 
@@ -602,6 +603,54 @@ The body can be up to 256 KB.
 - **Requests more than 24 hours after their event are not sent.** This keeps old requests from going out together after a long stop
 - **Running `scripts/backfill-core.ts` can start hooks.** If it copies an event that arrived in the last 24 hours and was missing from the shared tables, active hooks act on it. If you do not want that, stop the hooks first. The issues that `scripts/backfill-items.ts` adds start nothing
 
+## Sources
+
+Besides GitHub, observation can read five other services. Each one writes the same kind of rows (`observation_events`, `resources`, `resource_relations`), so hooks can act on them. Nothing is read until you add the service to `sources` in the settings.
+
+| Kind | What it records | How | Guide |
+| --- | --- | --- | --- |
+| `gmail` | Mail you receive in the labels you choose, and your replies to it | Reads every 5 minutes | [gmail.md](docs/sources/gmail.md) |
+| `gcal` | Events added, changed or cancelled, and when events start and end | Reads every 5 minutes | [gcal.md](docs/sources/gcal.md) |
+| `meeting` | Meeting notes sent by email from the senders you list | Reads every 10 minutes | [meeting.md](docs/sources/meeting.md) |
+| `slack` | Messages posted, edited and deleted in the channels you choose | Slack sends them to the Worker | [slack.md](docs/sources/slack.md) |
+| `freee` | Income deals registered, settled or deleted, and money arriving in your accounts | Reads every 15 minutes | [freee.md](docs/sources/freee.md) |
+
+None of them writes to the service. To add a service of your own, see [docs/adding-a-source.md](docs/adding-a-source.md).
+
+### Turning one on
+
+1. Follow the guide of the service. It shows the settings, how to authorize, and the secret to store with `bunx void secret put` (`SOURCE_GOOGLE`, `SOURCE_SLACK` or `SOURCE_FREEE`)
+2. Add the entry to `sources` in `observation.config.json`. The key that decides what is read (`labels`, `calendars`, `senders`, `channels`, `companyId`) is required, so nothing is read by default
+3. [Deploy again](#update)
+
+The job that runs every minute reads the services that are due. It runs even without `targets`, so you can observe without any hooks.
+
+### Letting Slack through Access
+
+Slack sends its events to `POST /webhook/<id>`, where `<id>` is the `id` of the entry in `sources`. Like the GitHub webhook in [step 2](#2-put-cloudflare-access-in-front), this path must skip the login. Create another self-hosted application for the same hostname with the path `webhook/<id>`, for example `webhook/slack`, and give it one policy: action **Bypass**, include **Everyone**.
+
+The Worker lets a request past its own login check only when the path is exactly `/webhook/<id>` and `<id>` is a Slack entry in `sources`. It refuses other methods, and records a request only when its Slack signature is valid. A request larger than 1 MB is refused.
+
+### What hooks can see
+
+Each kind decides which of its values a hook may insert into a request. By default, subjects, addresses, message texts and amounts are kept but not given to hooks. Hook conditions can still read all kept values. To give a value to hooks, list its path in `expose` of the entry, for example `"expose": ["event.payload.subject"]`. The guide of each service has the paths you can list. Values that someone else could have written are marked in the header `x-observation-untrusted`, as described in [Before you turn a hook on](#before-you-turn-a-hook-on).
+
+### How long rows are kept
+
+Rows of an entry in `sources` are deleted after `retentionDays` (default 90, from 1 to 3650). The job deletes up to 200 events and 100 resources of each source an hour, so a large backlog takes several hours. Rows from GitHub, `watches` and `/api/events` are never deleted this way.
+
+Removing an entry from `sources` stops reading it, but keeps its rows. To delete them, run the script below. Without `--apply` it only counts. `--credential` also deletes the stored freee tokens of that credential, and is refused while another entry still uses them.
+
+```sh
+bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote] [--apply]
+```
+
+### When a source stops
+
+If a token is revoked or a secret is missing, the source stops and writes one `source.stopped` event. A hook with `"trigger": {"event": "source.stopped"}` can tell you. Other sources and hooks keep running. Fix the secret or the settings and deploy again: the source starts again by itself on the next minute. The guide of each service lists the reasons and the fixes.
+
+`GET /api/sources` shows each source: how it is read, what it reads, whether it is `active`, `failing` or `stopped`, the last error, and when the last event arrived. Addresses in it are shortened, like `o***@example.com`. People and the tokens in `apiClientIds` and `hookClientIds` can read it.
+
 ## Settings
 
 Edit `observation.config.json`, then [deploy again](#update). An unknown key or a wrong value stops the deployment with an error.
@@ -624,7 +673,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
 | `links.ignoredPrefixes` | none | Words that stop the next `#12` from counting, for example the name of another tracker |
-| `sources` | none | For observing services other than GitHub, which is not finished yet. Today the keys are only checked, and nothing is read. The [design](docs/design/phase-4-sources.md) (in Japanese, 3.2 and chapter 7) has the format. Keep `retentionDays` longer than the `delayMinutes` of your hooks. If it is shorter, the event is deleted while the hook waits, and the request ends as `expired` without being sent |
+| `sources` | none | Services to observe besides GitHub. See [Sources](#sources) and the guide of each service. Keep `retentionDays` longer than the `delayMinutes` of your hooks. If it is shorter, the event is deleted while the hook waits, and the request ends as `expired` without being sent |
 
 When you rename a repository on GitHub, events arrive under the new name and no longer join the old rows. Add an entry to `repoAliases` to keep them together. Both names then work in addresses and in the API.
 
@@ -706,7 +755,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `jobs` | How far the job that runs every minute has got. If you delete rows by hand, changes of a watched URL can be missed |
 
 - This includes titles, texts and comments from your private repositories. Values a hook puts in a request stay in `executions` too
-- Nothing is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
+- Rows of [sources](#sources) are deleted after `retentionDays`. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
 - `events` keeps growing. A D1 database can hold 500 MB on the free plan and 10 GB on Workers Paid
 
 ## Cost
@@ -724,7 +773,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 | Zero Trust | $0 for up to 50 users | The same |
 
 - One delivery is one Worker request. It writes several rows, because D1 counts index entries too
-- The Worker starts every minute, even if you use no hooks. That is about 43,200 Worker requests a month. Without `targets` it ends without reading D1
+- The Worker starts every minute, even if you use no hooks. That is about 43,200 Worker requests a month. Without `targets` and `sources` it ends without reading D1
 - This uses one Cron Trigger. The free plan allows five for the whole account
 - With `targets`, we estimate about 53,000 rows read and 3,700 rows written a day, for 5,000 events, 3 active hooks and 50 requests sent a day. This is calculated from row counts measured on a local database, not from a Cloudflare bill. Whatever your hooks call may charge you separately
 - On the free plan, D1 refuses queries after the daily limit until 00:00 UTC. Deliveries that fail in that time are not resent by themselves
@@ -735,6 +784,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 
 - **The default is closed.** Without `access` in the settings, the Worker gets no public address. If the login token is missing, expired or for another application, the Worker refuses the request, even if Access let it through
 - **The webhook path is open to the internet.** It records only requests with a valid `X-Hub-Signature-256`. Anyone who knows your webhook secret can write false events, so treat it like a password
+- **`/webhook/<id>` is open to the internet too** when you add Slack to `sources`. It records only requests with a valid Slack signature. Anyone who knows the Signing Secret can write false messages
 - **The App can only read** issues, pull requests and metadata. Its private key can read all of them in every account that installed the App. Keep it off the server and out of the repository
 - **Hooks can send only to the hosts in `targets`.** Nobody who can write hooks, person or token, can send anywhere else. Whoever has a token in `hookClientIds` can send the content of your events, and the values in `HOOK_SECRETS`, to those hosts
 - **Who can log in** is decided by the Access policy, not by this app. Everyone it lets in sees everything, including private repositories
