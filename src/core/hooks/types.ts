@@ -1,8 +1,11 @@
-import type { Boundaries } from "../boundary"
+import { boundariesForAi, type AiBoundaries, type Boundaries } from "../boundary"
+import type { JudgeSettings } from "../judge"
 import type { Executor, Json } from "../types"
 
 export type Op = "eq" | "in" | "contains" | "gt" | "gte" | "lt" | "lte" | "exists" | "empty"
-export type Condition = { path: string; op: Op; value?: Json; not?: boolean; ignoreCase?: boolean }
+/** AI が真偽を答える条件。path、op、value は judgment.match、eq、true に決まっている（docs/design/phase-5-ai.md の3.1） */
+export type JudgeSpec = { question: string; fields: string[] }
+export type Condition = { path: string; op: Op; value?: Json; not?: boolean; ignoreCase?: boolean; judge?: JudgeSpec }
 export type ConditionGroup = Condition | { any: Condition[] }
 export type Trigger = { event: string | string[]; delayMinutes?: number } | { schedule: { cron: string; timezone: string } }
 
@@ -65,6 +68,13 @@ export type ErrorCode =
   | "rejected_by_person"
   | "approval_required"
   | "cooldown"
+  | "judged_no"
+  | "judge_refused"
+  | "judge_malformed"
+  | "judge_failed"
+  | "judge_unavailable"
+  | "judge_limited"
+  | "judge_withheld"
 export type PreparedRequest = {
   target: string
   method: string
@@ -92,10 +102,17 @@ export type HookDeps = {
   secrets: Record<string, Record<string, string>>
   readers: Record<string, SourceReader>
   boundaries: Boundaries
+  /** 無いか null なら、設定の ai か鍵が無い */
+  judge?: JudgeSettings | null
+  /** AI の判定に送る値の境界。読むときは aiBoundariesOf を通す */
+  aiBoundaries?: AiBoundaries
   fetch: (input: string, init: RequestInit) => Promise<Response>
   now: () => number
   log: (line: string) => void
 }
+
+/** 無ければ、どの source の値も AI に渡さない */
+export const aiBoundariesOf = (deps: Pick<HookDeps, "aiBoundaries">): AiBoundaries => deps.aiBoundaries ?? boundariesForAi({}, [])
 
 // executions の2つの部分索引の WHERE と同じ式。SQLite は、問い合わせの WHERE から索引の WHERE を導けるときだけ部分索引を使う（https://sqlite.org/partialindex.html）。
 // 書く所ごとに式を変えると導けなくなるので、この定数をつなぐ

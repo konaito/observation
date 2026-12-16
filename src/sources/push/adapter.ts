@@ -3,7 +3,7 @@ import type { Json, Observation, Rejection, SourceAdapter } from "../../core/typ
 export const PUSH_MAX_BYTES = 256 * 1024
 
 // Worker が自分で書く Event の type の頭。Hook は type で当たるので、外から送った Event がこれらの Hook を動かさないようにする（Phase 2 の設計の10.4）
-export const RESERVED_TYPE_HEADS: readonly string[] = ["github", "schedule", "watch", "hook", "execution", "intervention"]
+export const RESERVED_TYPE_HEADS: readonly string[] = ["github", "schedule", "watch", "hook", "execution", "intervention", "judgment"]
 
 type JsonObject = { [key: string]: Json }
 

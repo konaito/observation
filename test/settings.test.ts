@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { LOCAL_SETTINGS, parseSettings, voidConfig } from "../lib/settings"
+import { costCeiling } from "../src/core/judge"
+import { AI_LIMITS, aiIn } from "../src/judges/settings"
 
 const example = () => JSON.parse(readFileSync(new URL("../observation.config.example.json", import.meta.url), "utf8"))
 const access = { teamDomain: "https://example.cloudflareaccess.com", aud: "0".repeat(64) }
@@ -28,16 +30,25 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
       { everyMinutes: 5, retentionDays: 90, expose: [], id: "gmail", kind: "gmail", credential: "default", labels: ["INBOX"] },
       { everyMinutes: 5, retentionDays: 90, expose: [], id: "gcal", kind: "gcal", credential: "default", calendars: ["owner@example.com"], minutesSource: "meeting" },
       { everyMinutes: 10, retentionDays: 90, expose: ["event.payload.text"], id: "meeting", kind: "meeting", credential: "default", senders: ["notes@example.com"] },
-      { retentionDays: 90, expose: [], credential: "default", includeBots: false, id: "slack", kind: "slack", workspace: "example", channels: ["C0123456789"] },
+      { retentionDays: 90, expose: [], credential: "default", includeBots: false, id: "slack", kind: "slack", workspace: "example", channels: ["C0123456789"], aiAccess: false },
       { everyMinutes: 15, retentionDays: 90, expose: [], lookbackDays: 180, id: "freee", kind: "freee", credential: "default", companyId: 1234567 },
     ]),
+    AI_SETTINGS: JSON.stringify({
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      price: { inputPerMTok: 0.1, outputPerMTok: 0.5 },
+      limits: { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 300, callsPerHookPerDay: 50, testCallsPerDay: 20 },
+    }),
+    CF_ACCESS_MCP_AUD: "1".repeat(64),
+    ACCESS_MCP_PROPOSERS: "owner@example.com",
   })
 })
 test("Hook のキーを書かない設定からは、足す前と同じ vars ができ、足した名前は空になる", () => {
-  const { targets, watches, sources, ...rest } = example()
-  const { hookClientIds, eventClients, ...beforeAccess } = rest.access
-  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, SOURCES, YONABE_HOOK, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess })).worker?.vars as Record<string, string>
+  const { targets, watches, sources, ai, ...rest } = example()
+  const { hookClientIds, eventClients, mcp, ...beforeAccess } = rest.access
+  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, SOURCES, YONABE_HOOK, AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess })).worker?.vars as Record<string, string>
   expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, YONABE_HOOK]).toEqual(["", "", "", "", ""])
+  expect([AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS]).toEqual(["", "", ""])
   expect(SOURCES).toBe("[]")
   expect(before).toEqual({
     CF_ACCESS_TEAM_DOMAIN: "https://example.cloudflareaccess.com",
@@ -147,9 +158,9 @@ test("書けるトークンと Event の送り手を、vars に渡す", () => {
 })
 test("Event の送り手が名乗れない source と、1つのトークンに2つの source を断る", () => {
   const sources = (...names: unknown[]) => () => parseSettings({ ...base, access: { ...access, eventClients: names.map((source) => ({ clientId: id("0"), source })) } })
-  for (const source of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source", "execution", "intervention"]) expect(sources(source)).toThrow("reserved")
+  for (const source of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source", "execution", "intervention", "judgment"]) expect(sources(source)).toThrow("reserved")
   for (const source of ["GitHub", "Hook", "", "a:b", "a=b", "a,b", "a b", "1a", "a".repeat(40), null, undefined]) expect(sources(source)).toThrow("access.eventClients[0].source")
-  for (const source of ["ci", "githubby", "hooks", "my-watch", "executions", "my-intervention"]) expect(sources(source)).not.toThrow()
+  for (const source of ["ci", "githubby", "hooks", "my-watch", "executions", "my-intervention", "judgments"]) expect(sources(source)).not.toThrow()
   expect(sources("ci", "deploy")).toThrow("access.eventClients[1].clientId appears more than once")
 })
 test("宛先は https:// とホスト名だけ。パス、ポート、IP アドレス、localhost、自分の domain を断る", () => {
@@ -289,7 +300,7 @@ test("何を読むかを決めるキーが無いか空なら、どの種類も�
   }
 })
 test("Source の id は、Worker が使う名前、Event の送り手の source、ほかの Source と重ならない", () => {
-  for (const id of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source", "execution", "intervention", "retention"]) expect(observed({ ...gmail, id })).toThrow(`sources[0].id "${id}" is reserved`)
+  for (const id of ["github", "github-2", "github-", "schedule", "watch", "manual", "hook", "source", "execution", "intervention", "judgment", "retention"]) expect(observed({ ...gmail, id })).toThrow(`sources[0].id "${id}" is reserved`)
   for (const id of ["Gmail", "g", "", "1gmail", "-a", "gmail.work", "gmail/work", "gmail:work", "gmail_work", "%67mail", "gm ail", "gmail\n", "a".repeat(33), null, undefined, 1]) expect(observed({ ...gmail, id })).toThrow("sources[0].id must be")
   for (const id of ["gm", "gmail-work", "gmail2", "a".repeat(32), "hooks", "retention-2"]) expect(observed({ ...gmail, id })).not.toThrow()
   expect(observed(gmail, { ...slack, id: "gmail" })).toThrow('sources[1].id "gmail" appears more than once in sources')
@@ -375,5 +386,97 @@ test("認証の値を設定に書いたら止め、その値を文に出さな�
     }
     expect(message).toContain("observation.config.json: ")
     for (const secret of Object.values(secrets)) expect(message).not.toContain(secret)
+  }
+})
+
+test("sources の aiAccess は true か false だけを受け、書いたときだけ SOURCES に入れる", () => {
+  for (const aiAccess of ["true", 1, null, []]) expect(observed({ ...gmail, aiAccess })).toThrow("sources[0].aiAccess must be true or false")
+  for (const aiAccess of [true, false]) expect(sourcesIn(observed({ ...gmail, aiAccess })())[0].aiAccess).toBe(aiAccess)
+  for (const source of sourcesIn(observed(gmail, gcal, meeting, slack, freee)())) expect(source).not.toHaveProperty("aiAccess")
+})
+
+const price = { inputPerMTok: 0.1, outputPerMTok: 0.5 }
+const ai = { provider: "anthropic", model: "claude-haiku-5-5", price }
+const asked = (over: object) => () => parseSettings({ ...base, ai: { ...ai, ...over } })
+const aiVar = (settings: ReturnType<typeof parseSettings>) => (voidConfig(settings).worker?.vars as Record<string, string>).AI_SETTINGS
+test("ai は provider、model、price が要る。省いた limits は仮の値で埋めて AI_SETTINGS に渡す", () => {
+  const limits = { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 300, callsPerHookPerDay: 50, testCallsPerDay: 20 }
+  expect(JSON.parse(aiVar(asked({})()))).toEqual({ ...ai, limits })
+  expect(JSON.parse(aiVar(asked({ limits: { callsPerDay: 100 } })()))).toEqual({ ...ai, limits: { ...limits, callsPerDay: 100 } })
+  expect(JSON.parse(aiVar(asked({ baseUrl: "http://127.0.0.1:5341" })())).baseUrl).toBe("http://127.0.0.1:5341")
+  for (const key of ["provider", "model", "price"]) expect(() => parseSettings({ ...base, ai: without(ai, key) })).toThrow(`ai.${key}`)
+})
+test("Worker は AI_SETTINGS を設定と同じ形で読み、設定に ai が無ければ null になる", () => {
+  expect(aiIn({ AI_SETTINGS: aiVar(asked({})()) })).toEqual({ ...ai, provider: "anthropic", limits: AI_LIMITS })
+  for (const env of [{}, { AI_SETTINGS: aiVar(parseSettings(base)) }]) expect(aiIn(env)).toBeNull()
+})
+test("ai の形の違う値を断る", () => {
+  const cases: [object, string][] = [
+    [{ provider: "openrouter" }, "ai.provider must be one of anthropic"],
+    [{ provider: "constructor" }, "ai.provider"],
+    ...["", " claude", "claude haiku", "a".repeat(129), 1, null].map((model): [object, string] => [{ model }, "ai.model"]),
+    [{ apiKey: "x" }, '"ai.apiKey"'],
+    [{ price: { ...price, cachedPerMTok: 0.1 } }, '"ai.price.cachedPerMTok"'],
+    [{ price: { inputPerMTok: 0.1 } }, "ai.price.outputPerMTok"],
+    ...[0, -0.1, "0.1", null, Number.NaN, Number.POSITIVE_INFINITY].flatMap((v): [object, string][] => [
+      [{ price: { ...price, inputPerMTok: v } }, "ai.price.inputPerMTok must be a positive number"],
+      [{ price: { ...price, outputPerMTok: v } }, "ai.price.outputPerMTok must be a positive number"],
+    ]),
+    [{ limits: [] }, "ai.limits must be a JSON object"],
+    [{ limits: { usdPerHour: 1 } }, '"ai.limits.usdPerHour"'],
+    ...["usdPerCall", "usdPerDay"].flatMap((key) => [0, -1, 1e-10, 1_000_001, "0.5", null, Number.NaN, Number.POSITIVE_INFINITY].map((v): [object, string] => [{ limits: { [key]: v } }, `ai.limits.${key} must be a number of US dollars`])),
+    ...["callsPerDay", "callsPerHookPerDay"].flatMap((key) => [0, -1, 1.5, "5", null, Number.POSITIVE_INFINITY].map((v): [object, string] => [{ limits: { [key]: v } }, `ai.limits.${key} must be a whole number`])),
+    ...[-1, 1.5, null].map((testCallsPerDay): [object, string] => [{ limits: { testCallsPerDay } }, "ai.limits.testCallsPerDay must be a whole number"]),
+    [{ limits: { usdPerCall: 0.5, usdPerDay: 0.49 } }, "ai.limits.usdPerCall must not be more than ai.limits.usdPerDay"],
+    [{ limits: { callsPerDay: 49 } }, "ai.limits.callsPerHookPerDay must not be more than ai.limits.callsPerDay"],
+    [{ limits: { callsPerDay: 10, callsPerHookPerDay: 10 } }, "ai.limits.testCallsPerDay must not be more than ai.limits.callsPerDay"],
+  ]
+  for (const [over, message] of cases) expect(asked(over)).toThrow(message)
+  expect(() => parseSettings({ ...base, ai: null })).toThrow("ai must be a JSON object")
+  expect(asked({ limits: { callsPerDay: 1, callsPerHookPerDay: 1, testCallsPerDay: 0, usdPerDay: 1_000_000 } })).not.toThrow()
+})
+test("1回の最悪の額が usdPerCall を超える単価と上限の組を断る。100万トークンあたりでない単価の書き間違いも、ここで止まる", () => {
+  const worst = costCeiling(price)
+  expect(asked({ limits: { usdPerCall: worst / 1e9 } })).not.toThrow()
+  expect(asked({ limits: { usdPerCall: (worst - 1) / 1e9 } })).toThrow("ai.limits.usdPerCall must cover the worst cost of one call")
+  for (const wrong of [{ ...price, inputPerMTok: 100 }, { ...price, outputPerMTok: 500 }, { inputPerMTok: 1e300, outputPerMTok: 0.5 }]) expect(asked({ price: wrong })).toThrow("ai.limits.usdPerCall must cover")
+})
+test("ai.baseUrl は https:// の URL か、手元の http:// だけ", () => {
+  for (const baseUrl of ["https://gateway.example.com", "https://gateway.example.com/v1/acme", "http://localhost:5341", "http://127.0.0.1:5341", "http://127.0.0.1/"]) expect(asked({ baseUrl })).not.toThrow()
+  for (const baseUrl of ["http://gateway.example.com", "http://127.0.0.1.example.com", "http://localhost.example.com", "http://0.0.0.0", "http://[::1]", "https://127.0.0.1", "https://localhost", "https://user:pass@example.com", "https://gateway.example.com?a=1", "https://gateway.example.com/?a=1", "https://gateway.example.com#a", "https://gateway.example.com/#a", "https://GATEWAY.example.com", "https://gateway.example.com/a/../b", "//gateway.example.com", "gateway.example.com", "ftp://gateway.example.com", "", 1, null])
+    expect(asked({ baseUrl })).toThrow("ai.baseUrl must be")
+})
+
+const mcp = { aud: "1".repeat(64) }
+const withMcp = (over: object, more: object = {}) => () => parseSettings({ ...base, access: { ...access, ...more, mcp: { ...mcp, ...over } } })
+test("access.mcp は aud と提案できる呼び手を vars に渡す。proposers を省くと読むだけになる", () => {
+  const vars = (settings: ReturnType<typeof parseSettings>) => voidConfig(settings).worker?.vars
+  expect(vars(withMcp({ proposers: ["owner@example.com", id("2")] })())).toMatchObject({ CF_ACCESS_MCP_AUD: mcp.aud, ACCESS_MCP_PROPOSERS: `owner@example.com,${id("2")}` })
+  for (const over of [{}, { proposers: [] }]) expect(vars(withMcp(over)())).toMatchObject({ CF_ACCESS_MCP_AUD: mcp.aud, ACCESS_MCP_PROPOSERS: "" })
+})
+test("access.mcp.aud は、画面と API の access.aud と同じにできない。同じにすると、/mcp のトークンが人の口に届く", () => {
+  expect(withMcp({ aud: access.aud })).toThrow("access.mcp.aud must be the AUD of a separate Access application")
+  for (const aud of [undefined, "", "1".repeat(63), "G".repeat(64), null]) expect(withMcp({ aud })).toThrow("access.mcp.aud must be 64 hex characters")
+  expect(withMcp({ role: "x" })).toThrow('"access.mcp.role"')
+})
+test("access.mcp.proposers は、メールか client id だけを受け、/api/ を呼べるトークンとの重なりを断る", () => {
+  for (const proposer of ["", "owner", "a@b", "a@example.com,b@example.com", "owner@example.com\n", " owner@example.com", "0".repeat(32), 1, null]) expect(withMcp({ proposers: [proposer] })).toThrow("access.mcp.proposers[0] must be an email address or a service token client ID")
+  expect(withMcp({ proposers: "owner@example.com" })).toThrow("access.mcp.proposers must be an array")
+  for (const rooted of [{ apiClientIds: [id("2")] }, { hookClientIds: [id("2")] }, { eventClients: [{ clientId: id("2"), source: "ci" }] }]) {
+    expect(withMcp({ proposers: ["owner@example.com", id("2")] }, rooted)).toThrow("access.mcp.proposers[1] must not also be in access.apiClientIds, access.hookClientIds or access.eventClients")
+    expect(withMcp({ proposers: ["owner@example.com", id("3")] }, rooted)).not.toThrow()
+  }
+})
+test("AI の鍵を設定に書いたら止め、その値を文に出さない", () => {
+  const key = "sk-s3cr3t-value"
+  for (const input of [{ ...base, AI_API_KEY: key }, { ...base, ai: { ...ai, apiKey: key } }, { ...base, ai: { ...ai, model: `${key} ` } }, { ...base, ai: { ...ai, baseUrl: `https://${key}:x@example.com` } }, { ...base, ai: key }]) {
+    let message = ""
+    try {
+      parseSettings(input)
+    } catch (error) {
+      message = String(error)
+    }
+    expect(message).toContain("observation.config.json: ")
+    expect(message).not.toContain(key)
   }
 })
