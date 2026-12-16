@@ -101,6 +101,36 @@ local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と�
 - 503（secret が無い）は、secret を消したサーバーを立てないと出ないので送らない
 - 5MB を超える本文は chunked で送り、本文を読んだ後の上限を確かめる。content-length が5MB を超える要求には、手元の開発サーバーが 413 でなく 500（fetch failed と一時ディレクトリのパスつきのスタック）を返すので、列に入れていない
 
+## core-compare.sh
+
+```sh
+.claude/skills/verify-observation/scripts/core-compare.sh [replay-compare の証拠の dir]
+```
+
+- 設計9.2の手順5と6を行う。replay-compare.sh が残した新しい版の D1 の写し（`d1-new.sqlite`）を読むので、webhook を送り直さない
+- dir を省くと、replay-compare.sh を既定の版で流してから突き合わせる。dir を渡すときは、その `result.txt` が PASS でなければ止まる
+- 新しい版の `new-dev.log` に Core の書き込みの失敗（`core <delivery>: ...`）が1件でもあれば FAIL にする
+- 判定は `scripts/core-compare.ts` が bun:sqlite で行う。写しをさらに証拠の dir へ写して使い、replay-compare の証拠は書き換えない
+- 既存の表と Core の表の件数が同じで、0件でないこと（events と observation_events、items と resources、links と resource_relations）
+- `events` の delivery_id と received_at の組が、`observation_events` の dedup_key と received_at の組と同じこと。`items` の key と last_received_at の組が、`resources` の id と observed_at の組と同じこと。受け口が events、items、Core に同じ now を渡したかをここで見る
+- `links` の行を Core の形にした組が、`resource_relations` の組と同じこと
+- Core の3表を空にした写しで `scripts/backfill-core.ts` と同じ `backfillCore` を流し、既存の表だけから Core の表を作る。それを受け口の record が書いた表と全部の列で比べる。`observation_events` の id は書いた順で決まり、before は写した行では null なので、この2つは比べない。before が null でない行の数は `info` の行に出す
+- 手順6として、record が書いた D1 にそのまま `backfillCore` を流し、数えた行と changes がどちらも0になること
+- 結果は `core-compare.txt`。`backfill-from-empty.json` は空から写したときの文ごとの数、`backfill-again.json` は流し直したときの数。`source.txt` に元にした replay-compare の証拠と版を書く。作業に使った D1 の写しは終わりに消す
+
+## core-failure.sh
+
+```sh
+.claude/skills/verify-observation/scripts/core-failure.sh [元の版]
+```
+
+- Core の書き込みが失敗しても、webhook の応答、画面、API、既存の6表、Yonabe への要求が変わらないことを見る。元の版の既定は f89be27
+- 作業ツリーのファイル（replay-compare.sh がディレクトリを写すときと同じ一覧）を一時ディレクトリに写し、`observation_events` を消すマイグレーションを足して git の作業ツリーにする。この版を新しい版として replay-compare.sh に渡す。作業ツリーと本体の D1 には触らない
+- `observation_events` が無いので、record の batch は毎回 `no such table` で落ち、同じ batch の resources と関連も書かれない
+- 判定: replay-compare.sh が PASS であること。新しい版の `new-dev.log` の `core ` の行が、新しい版の `events` の行の数と同じで、全部が `no such table: observation_events` であること。新しい版の D1 に `observation_events` の表が無く、resources と resource_relations が0行であること
+- 結果は `result.txt`、Core の失敗のログは `core-errors.txt`、D1 の数は `d1-core.json`、足したマイグレーションと元にした版は `broken.txt`。比べた中身は replay-compare の証拠の dir にある
+- 一時ディレクトリは終わりに消す。replay-compare.sh と同じく、ほかの台本と同時に流せる
+
 ## 証拠
 
 | ファイル | 中身 |
