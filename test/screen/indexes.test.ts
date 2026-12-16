@@ -2,6 +2,8 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import type { Statement } from "../../src/core/types"
+import { readShell } from "../../src/server/screen/shell"
 import { migrationStatements, migrationTags } from "../helpers/sqlite"
 
 const SCREENS_MIGRATION = "20261216221149_curly_thunderbolt"
@@ -98,6 +100,17 @@ describe("付録 A-3 と A-4 の文は、10万行の表を全部読まない", (
     const [byEvent, byCause] = appendixStatements("A-4")
     expect(planOf(db, byEvent)).toContain("SEARCH executions USING INDEX executions_event_idx (event_id=?)")
     expect(planOf(db, byCause)).toContain("SEARCH observation_events USING INDEX observation_events_cause_idx (cause_execution_id=?)")
+  })
+
+  test("どの画面も読むナビの数と最後に動いた時刻の文も、大きい表を SCAN しない", async () => {
+    const sent: Statement[] = []
+    await readShell({ batch: async (statements) => (sent.push(...statements), statements.map(() => ({ rows: [{ n: 0 }], changes: 0 }))) }, Date.now())
+    expect(sent.length).toBe(2)
+    for (const { sql } of sent) {
+      const plan = planOf(db, sql)
+      expect({ sql, scans: plan.filter((step) => BIG.some((table) => new RegExp(`^SCAN ${table}\\b`).test(step))) }).toEqual({ sql, scans: [] })
+    }
+    expect(planOf(db, sent[0].sql).some((step) => step.includes("interventions_pending_idx"))).toBe(true)
   })
 
   test("足した索引が無い版では、A-4 の2つの文が表を全部読む", () => {
