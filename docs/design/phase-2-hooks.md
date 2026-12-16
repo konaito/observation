@@ -12,8 +12,9 @@ Phase 2で作るもの。
 - 毎分のCron。Eventの判定、送信、やり直し、時刻のEvent、Pollingをここで行う
 - `POST /api/events`
 - 重複、ループ、呼びすぎ、権限の無い書き込みを止める仕組み
+- Hookが自動で止まったことを、Eventとして書く仕組み。知らせるのは、そのEventに当たる別のHookである（7.4）
 
-Phase 2で作らないもの。AIの判定、管理画面、Yonabeの状態の取得と結果の通知、人への介入の要求、外部サービスごとのAdapter、読み取りのAPI（`GET /api/events`など）、MCPサーバーは作らない。Hookが自動で止まったことの通知も作らない。
+Phase 2で作らないもの。AIの判定、管理画面、Yonabeの状態の取得と結果の通知、人への介入の要求、外部サービスごとのAdapter、読み取りのAPI（`GET /api/events`など）、MCPサーバーは作らない。
 
 完了条件は次のとおりである。
 
@@ -30,7 +31,7 @@ Phase 2で作らないもの。AIの判定、管理画面、Yonabeの状態の�
 | Hookの置き場 | D1の`hooks`と`hook_versions`。定義はJSON | 4 |
 | 発火 | 毎分のCronが`observation_events`をidの順に読み進める。webhookのrouteは変えない | 5 |
 | Action | 設定ファイルの`targets`にある宛先だけ。秘密の値はWorkerのsecret1つに置く | 6 |
-| 失敗 | 429は時刻まで止める。直らないエラーは1回、一時的なエラーは3回まで。3件続けて失敗したらHookを止める | 7 |
+| 失敗 | 429は時刻まで止める。直らないエラーは1回、一時的なエラーは3回まで。3件続けて失敗したらHookを止め、止まったことをEventにする | 7 |
 | ループと費用 | 連鎖の深さは5まで。1つのHookは1時間20件、全体は300件まで | 8 |
 | CronとPolling | Cron Triggerは毎分の1つだけ。位置は`jobs`の表に持つ | 9 |
 | `POST /api/events` | Accessの裏に置き、サービストークンごとに`source`を決める | 10 |
@@ -54,6 +55,7 @@ VoidとCloudflareの文書から確かめたこと。URLの後の日付は、そ
 | Cronの1回は15分まで動く。時刻はUTC。足した後、届くまで最大15分かかり、その間の分は抜けうる | [Limits](https://developers.cloudflare.com/workers/platform/limits/)（2026-12-15）、[Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)（2026-11-18） |
 | Cron Triggerの数は、1つのアカウントで無料プランが5、Workers Paidが1,000 | 同じLimits |
 | D1の問い合わせは、Workerの1回の起動で無料プランが50回、Workers Paidが1,000回。`batch`は文の数にかかわらず1回と数える | [D1のLimits](https://developers.cloudflare.com/d1/platform/limits/)（2026-11-30） |
+| 1回の起動で出せるsubrequestは、無料プランが50、Workers Paidが10,000。Cloudflareのサービスへの要求は、無料プランで1,000まで | 同じLimits |
 | `batch`は1つのtransactionで流れ、途中で失敗すれば全部が取り消される | [D1 Database](https://developers.cloudflare.com/d1/worker-api/d1-database/)（2026-12-08） |
 | Queueは「少なくとも1回」届ける。無料プランは1日10,000操作で、1件に書き、読み、消すの3操作がかかる | [Delivery guarantees](https://developers.cloudflare.com/queues/reference/delivery-guarantees/)（2026-04-21）、[Queuesの料金](https://developers.cloudflare.com/queues/platform/pricing/)（2026-10-30） |
 | `global_fetch_strictly_public`が無いWorkerから同じゾーンのホスト名へ送ると、Cloudflareの安全の設定を通らずにoriginへ届く | [Compatibility flags](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)（2026-09-18） |
@@ -79,6 +81,7 @@ flowchart TB
   T1 --> E
   T2 --> E
   T3 --> E
+  T5 -->|"自動で止めたらhook.stopped"| E
   T5 --> X["登録した宛先"]
   X -.->|"causedByを付けて"| P
 ```
@@ -189,7 +192,7 @@ D1の表を採る。判定の1回の`batch`で、Hook、Event、読み進めた�
 ```
 
 - `event.`の条件は、Eventを読んだときに判定する。合えば`executions`に`waiting`の行を作り、`due_at`を待つ時刻にする
-- `resource.`の条件と、送る要求の組み立ては、`due_at`が来たときに、そのときの値で行う。合わなければ`skipped`にする
+- `resource.`の条件と、送る要求の組み立ては、`due_at`が来たときに、そのときの値で行う。合わなければ`skipped`にする。組み立てられなければ、5.3と同じく`request`がnullの`pending`にする
 - `delayMinutes`は43,200（30日）までにする
 - `delayMinutes`が無いHookは、全部の条件をEventを読んだときに判定する
 
@@ -226,6 +229,8 @@ Resourceの表を定期に全部調べる案は採らない。Event1件に1行�
 - `run`と`retry`は`executions`の行を作るか戻すだけで、送るのは次のtickである。止まっているHookには409を返す
 - 断るときの本文は`{ "error": ..., "details": [...] }`にし、定義の誤りは全部を一度に返す
 - 宛先が`targets`に無い定義は、登録の時点で400にする
+- `test`と`GET /api/executions/:id`が返す要求には、秘密の値を差し込まない。`{{secret.token}}`の文字のまま返す。差し込むと、Hookを書ける人が`test`で秘密の値を読めるためである
+- `GET /api/executions`は新しい順に返す。`hook`があれば`executions_hook_idx`で引く。`hook`が無いときは、直近の1,000件（rowidの逆順）の中から`status`で絞る。終わった実行を全部読まないためである
 
 ### 4.7 停止
 
@@ -278,7 +283,7 @@ D1は書き込みを1つずつ順に流すので、`observation_events`のidは�
 - 読み始める位置は、前に読んだidと、有効なHookの`after_event_id`の最小の、大きいほうである。Hookが無い間に積まれたEventは読み飛ばす
 - 読み終える位置は、50件に達したら最後に読んだid、達しなければ1で読んだ最大のidである
 - 3の前に落ちれば、何も書かれず、位置も進まない。次のtickが同じEventから読み直す
-- 要求の組み立てに失敗した（差し込む値が無い）ときは、送らずに`failed`の行を作る
+- 要求を組み立てられない（差し込む値が無い）ときは、`request`をnullにし、理由を`error`に書いた`pending`の行を作る。送信の段は、この行を送らずに`failed`（`template`）で終える。連続の失敗を数えてHookを止める処理と、止まったことのEventを書く処理を、送信の結果を書く1か所にまとめるためである（7.3）
 - 1回のtickで、この手順を1回だけ行う。1分に50件、1日に7万2千件まで追いつける。それより多く届いた分は、次のtickに回る
 
 ### 5.4 eventsとCoreの間で落ちたとき
@@ -288,6 +293,8 @@ webhookの受け口は、`events`に書いてから、Coreに書く。この間�
 tickは5分ごとに、`events`の前に見たidより後の行のうち、Coreに無いものを写す。文は、Phase 1の写す台本の`eventsStep(lo, hi)`をそのまま使う。処理の途中のwebhookと重ならないよう、受けてから2分たった行までを見る。重なっても、`(source, dedup_key)`の一意の索引で1行になる。
 
 - 写した行の`before`はnullになる。`event.before`を使う条件は合わない
+- 初めて動くときは、そのときの`events`の位置を覚えるだけで、写さない。それより前の欠けは`scripts/backfill-core.ts`で埋める。`events`を1回で全部読まないためである
+- 埋めたEventは新しいidを持つので、後から届いたEventより後に判定され、送られる。送る順は、受けた順と同じとは限らない（15.7）
 - Resourceと関連は埋めない。これまでどおり`scripts/backfill-core.ts`で埋める
 - この処理はGitHubだけのもので、`src/sources/github/`に置く。`POST /api/events`は、書けなければ500を返し、送り手が同じ鍵で送り直す
 - `events`への書き込みの前に落ちた分は、どこにも記録が無い。これはいまと同じで、GitHubの画面から送り直す
@@ -308,6 +315,8 @@ tickは5分ごとに、`events`の前に見たidより後の行のうち、Core�
 送信は「少なくとも1回」である。相手が受け取った後、結果を書く前に落ちると、同じ要求をもう一度送る。どの送信にも、実行のidを`Idempotency-Key`として付け、やり直しでも同じ値にする。相手がこの鍵を見れば、2回目は重複と分かる。
 
 鍵を見ない相手に2回届いては困るHookは、`maxAttempts`を1にする。途中で落ちた実行は、送り直さずに`failed`（`lost`）になる。
+
+送っている途中で落ちると、そのHookのほかの実行も、持ち時間（30秒）が切れるまで送られない。同じHookの実行は1件ずつ送るためである（9.1）。tickの40秒目近くに取った実行が落ちると、次のtickでも持ち時間が残り、さらに1分遅れうる。
 
 ## 6. Action
 
@@ -358,7 +367,8 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - 外側のキーは`targets`の名前にする。`notify`へ送る要求には、`notify`の値しか差し込めない。別の宛先の値を書いた定義は、送る先が許した相手でも届かない
 - `{{secret.<名前>}}`は`headers`の値にだけ書ける。`path`と`body`に書いた定義は登録で断る。この2つは`executions`に残るためである
 - 値は送る直前に差し込む。`executions.request`には`{{secret.token}}`の文字のまま残す
-- 応答の先頭を残すとき、秘密の値と同じ文字列があれば`***`に置き換える
+- 応答の先頭を残すとき、秘密の値と同じ文字列があれば`***`に置き換える。watchがEventのpayloadに残す本文（9.3）も同じにする。watchの本文はHookで別の宛先へ送れるので、置き換えないと、ある宛先の値が別の宛先へ届く
+- Workerのログには、要求のheaderを出さない
 - `HOOK_SECRETS`は`env.ts`で`string().optional()`にする。必須にすると、値の無い導入先のデプロイが止まる
 
 ### 6.3 差し込み
@@ -367,6 +377,7 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - `body`は、JSONの値の木の文字列を1つずつ置き換える。文字列の全体が1つの差し込みなら、数や配列の型を保つ。JSONの文として連結しないので、題に引用符があっても形は変わらない
 - `path`に差し込む値は`encodeURIComponent`を通す。`path`は`/`で始まり、組み立てた後に`..`の区切りがあれば断る
 - `headers`に差し込む値に改行か制御文字があれば断る。`host`、`content-length`、`cookie`は書けない
+- `headers`に差し込む値に`{{`があれば、送らずに`failed`（`template`）にする。秘密の値は送る直前に`{{secret.<名前>}}`の文字を置き換えるので、issueの題などに`{{secret.token}}`と書かれると、その値が秘密の値に変わり、Hookの書き手が選んでいないheaderで届くためである
 - 値が無い差し込みが1つでもあれば、送らずに`failed`（`template`）にする。欠けた要求を送らないためである
 - 組み立てた要求は64KBまでにする
 
@@ -391,7 +402,7 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 | 429、`Retry-After`の付いた403 | 時刻までHookごと止め、その後に送る。失敗に数えない | `limited` |
 | つながらない、時間切れ、408、5xx | 1分後、その5分後に送る。合わせて`maxAttempts`回まで。`Retry-After`のほうが遅ければそれに従う | `transient` |
 | 3xx、その他の4xx | 1回で`failed` | `rejected` |
-| 差し込む値が無い | 送らずに`failed` | `template` |
+| 差し込む値が無い。headerに差し込む値に`{{`がある | 送信の段が、送らずに`failed`にする | `template` |
 | 宛先か秘密の値が無い | 送らずに`failed` | `config` |
 | 送っている途中で落ち、回数が残っていない | `failed` | `lost` |
 
@@ -403,17 +414,68 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - `Retry-After`は、秒の数と日付の両方を読む。無ければ1時間、短くても5分、長くても7日にする
 - `hooks.paused_until`に時刻を書き、それまではそのHookを1件も送らない。止めるきっかけになった実行は`pending`に戻し、回数を減らす
 - 時刻が過ぎたら、待っている分を1件ずつ送る。また429なら、その1件で再び止まる
-- 待っている間に24時間を過ぎた実行は`expired`になる。長い停止の後に古い要求がまとめて送られないようにするためである
+- 待っている間に24時間を過ぎた実行は送らない。長い停止の後に古い要求がまとめて送られないようにするためである。取る文が`expires_at`を見るので、送る時刻の前でも送られない。`expired`に書き換えるのは、送る時刻が来た後である（付録A）。期限の判定を、送る時刻の来た行だけの索引の範囲で行うためである（8.3）
 - 同じ宛先のほかのHookは止めない。それぞれが1回ずつ429を受けて止まる
 
 宛先ごとに止める案もある。状態の表がもう1つ要り、減る呼び出しはHookの数だけなので、採らない。
 
 ### 7.3 Hookの自動停止
 
-- 実行が`failed`で終わるたびに、`hooks.consecutive_failures`に1を足す。`sent`で0に戻す
-- 3になったら`enabled`を0にし、`stopped_reason`に`consecutive_failures`、`stopped_at`に時刻を書く。同じ`batch`で、待っている実行を`cancelled`にする
+- 実行が`failed`で終わるたびに、`hooks.consecutive_failures`に1を足す。`sent`で0に戻す。`template`の失敗も、送信の段で`failed`にするので数える（5.3）
+- 3になったら`enabled`を0にし、`stopped_reason`に`consecutive_failures`、`stopped_at`に時刻を書く。同じ`batch`で、待っている実行を`cancelled`にし、止まったことのEventを書く（7.4）
+- 止めるのは、`enabled`が1の行だけである。人が止めた後に、送っている途中だった実行が失敗で終わっても、`stopped_reason`を書き換えず、Eventも書かない
+- 結果を書く`batch`の1つ目の文が0行のとき（持ち時間が切れ、別のtickが取り直した実行）は、数えず、止めない
 - 状態は`GET /api/hooks`の`enabled`、`stoppedReason`、`stoppedAt`、`pausedUntil`、`consecutiveFailures`で読む。最後の失敗の中身は`GET /api/executions?hook=<id>&status=failed`で読む
-- Phase 2では、止まったことを知らせない。読みに行くか、Workerのログを見る
+
+### 7.4 止まったことの知らせ
+
+Hookが自動で止まったら（`consecutive_failures`、`hourly_limit`）、止めるのと同じ`batch`で、止まったことをEventとして書く。知らせるのは、このEventに当たる別のHookである。人が`PATCH`で止めたときは書かない。気づかないまま仕事が始まらなくなるのを避けるためである。
+
+| 列 | 値 |
+| --- | --- |
+| source | `hook` |
+| type | `hook.stopped` |
+| dedup_key | `<hook_id>:<stopped_at>` |
+| resource_id | `hook:<hook_id>`。Phase 2では`resources`の行を書かない。`resource.`の条件は値が無いとして判定する |
+| actor | null |
+| occurred_at、received_at | `stopped_at` |
+| before、payload | null |
+| after | `{"hookId", "name", "version", "reason", "consecutiveFailures", "executionId", "errorCode"}` |
+| cause_execution_id、depth | null |
+
+- dedup_keyは、9.2の時刻のEvent（`<hook_id>:<予定の時刻>`）と同じ形にする。sourceが違うので、一意の索引で重ならない。2つのtickが同じ停止を書いても、`stopped_at`が同じなので1行になる
+- `reason`は`consecutive_failures`か`hourly_limit`である。`executionId`と`errorCode`は、止めるきっかけになった実行の値である。`hourly_limit`ではnullになる
+- きっかけの実行は、因果の列ではなく`after.executionId`に書く。因果の列に入れると、深さ4の連鎖で止まったHookの知らせが深さ5になり、8.1の決まりで送られない。知らせが要るのは、ループで止まったときである
+- 書く文は、`hooks`の行を読むINSERT ... SELECTである。その`batch`がHookを止めたときだけ、1行が入る（付録A）。書く`batch`は、送信の結果、`lost`の後、1時間の上限の3つである
+- 10.4で、`hook`をsourceとtypeの頭に予約する。`POST /api/events`から`hook.stopped`を送って、知らせのHookを動かせないようにするためである
+
+知らせが続かない理由。
+
+- Hookが止まるのは、有効から無効に変わる1回だけである。止める文は有効な行だけを止め、Eventは同じ`batch`で書く
+- 止まったHookは判定の対象から外れる（5.3）。知らせのHookが、自分の停止のEventで動くことは無い。有効に戻せるのは人だけで、戻した後は、その時点より後のEventだけが対象になる
+- 知らせのHookが止まると、その停止のEventは、ほかに知らせのHookがあれば、それが送る。どの段でもHookが1つずつ無効になるので、続く数は有効なHookの数（50まで）を超えない
+- 知らせのHookが止まっている間に止まった別のHookは、知らせない。`GET /api/hooks`で読む。止めたときにWorkerのログにも1行出す
+
+知らせのHookの例。
+
+```json
+{
+  "name": "Hookが止まったら知らせる",
+  "trigger": { "event": "hook.stopped" },
+  "conditions": [],
+  "action": {
+    "type": "http",
+    "target": "notify",
+    "method": "POST",
+    "path": "/messages",
+    "headers": { "authorization": "Bearer {{secret.token}}" },
+    "body": { "text": "Hookが止まった: {{event.after.name}}（{{event.after.reason}}）", "hookId": "{{event.after.hookId}}" }
+  },
+  "policy": { "maxPerHour": 50 }
+}
+```
+
+`maxPerHour`を50にするのは、有効なHookが一度に全部止まっても、知らせのHookが1時間の上限で止まらないようにするためである。`executionId`と`errorCode`は`hourly_limit`でnullになるので、例では使わない。
 
 ## 8. ループと費用
 
@@ -431,11 +493,12 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - `executions.depth`は、きっかけのEventの深さである。`causedBy`の付いたEventの深さは、その実行の深さに1を足した値にする
 - 深さが5以上のEventでは送らない。合ったHookがあれば、`skipped`（`depth_limit`）の行を1つ残す。その先のEventが生まれないので、行は増え続けない
 - さかのぼるときは、Eventの`cause_execution_id`、その実行の`event_id`の順にたどる。5段までなので、根のidを別の列に持たない
+- Hookが止まったことのEvent（7.4）は、深さを引き継がない。ループで止まったときこそ知らせが要るためである。このEventが続く数は、どの段でもHookが1つずつ無効になるので、有効なHookの数を超えない
 
 回数の上限。
 
 - 1つのHookが1時間に始められる実行は、`policy.maxPerHour`までである。既定は20、最大は300にする
-- 上限に達したHookに、送る時刻の来た実行が残っていれば、Hookを止める（`hourly_limit`）。残りは`cancelled`にする。待たせる形にしないのは、ループになったHookが上限の速さで動き続けるのを避けるためである
+- 上限に達したHookに、送る時刻の来た実行が残っていれば、Hookを止める（`hourly_limit`）。残りは`cancelled`にし、止まったことのEventを書く（7.4）。待たせる形にしないのは、ループになったHookが上限の速さで動き続けるのを避けるためである
 - 上限に達した後もEventごとに行を書くと、費用が止まらない。止めたHookは判定の対象から外れるので、行も増えない
 - 全体では1時間に300件までにする。達したら、1時間の窓が空くまでどのHookも送らない。どのHookのせいかを決められないので、Hookは止めない
 - 数えるのは`executions.started_at`で、やり直しは1件に数える。呼び出しの回数は、この3倍までになる
@@ -470,11 +533,15 @@ REQ-22のクールダウンと、金額の予算は作らない。前者は1時�
 | 埋める | idの範囲1つ | 2 |
 | 時刻のEvent | 来ているもの全部を1つの`batch`で書く | 1 |
 | Polling | 2つまで。取り合いと、結果の書き込み | 4 |
-| 判定 | Event50件まで。読む1、payloadを10件ずつ5、Resourceとdetailの1、書く1 | 8 |
-| `waiting`の判定 | 10件まで。読む1、payloadの1、Resourceとdetailの1、書く1 | 4 |
-| 送る前の片づけと、件数の読み取り | 1回ずつ。上限に達したHookを止める1を含む | 2 |
+| 判定 | Event50件まで。読む1、payloadを10件ずつ5、Resourceの1、detailの1、書く1 | 9 |
+| `waiting`の判定 | 10件まで。読む1、payloadの1、Resourceの1、detailの1、書く1 | 5 |
+| 送る前の片づけと、件数の読み取り | 片づけと件数の1、`lost`で終えた実行のHookの1（Hookが複数でも1つの`batch`にする）、上限に達したHookを止める1 | 3 |
 | 送信 | 10件まで。取る1、結果の1 | 20 |
-| 合計 | | 42 |
+| 合計 | | 45 |
+
+Resourceとdetailを別に数えるのは、detailを`SourceReader.details`が読むためである（13.1）。止まったことのEventは、止める`batch`の中の文なので、問い合わせを増やさない。
+
+外への要求は、送信の10とPollingの2で、1回のtickで12までになる。無料プランのsubrequestの50に収まる。`redirect`は`manual`なので、1回の送信は1つのsubrequestである。
 
 無料プランのCPU時間（1回10ミリ秒）に収まるかは確かめていない。
 
@@ -487,7 +554,13 @@ REQ-22のクールダウンと、金額の予算は作らない。前者は1時�
 | `SELECT max(id) FROM observation_events WHERE EXISTS (...)` | WHEREがあると、最大値を索引の端から取れず、全部の行を読む | WHEREの無い`SELECT max(id)` |
 | `SELECT max(id) FROM events WHERE received_at < ?` | 同じ | `ORDER BY received_at DESC LIMIT 1` |
 | `SELECT hook_id, count(*) ... WHERE started_at > ? GROUP BY hook_id` | GROUP BYに合う別の索引を選び、過去の実行を全部読む | `SELECT hook_id ... LIMIT 301`で読み、コードで数える |
-| `NOT EXISTS (... WHERE b.hook_id = e.hook_id AND b.status = 'sending')` | hook_idの索引を選び、そのHookの過去の実行を全部読む | `+b.hook_id = e.hook_id`と書き、動いている行だけの索引を使わせる |
+| `NOT EXISTS (... WHERE b.hook_id = e.hook_id AND b.status = 'sending')` | `executions_hook_idx`を選び、そのHookの過去の実行を全部読む | `executions_hook_active_idx`で引き、`b.due_at <= ?`を足す |
+| 前の版の`+b.hook_id = e.hook_id` | 動いている行の索引の全部を読む。`delayMinutes`の`waiting`が溜まると、取るたびにその数だけ読む | 同じ |
+| `WHERE <ACTIVE> AND status = 'sending' AND lease_until < ?`のように、`due_at`の範囲が無い文 | 動いている行の索引の全部か、表の全部を読む。`waiting`の数だけ毎回読む | `due_at <= ?`を足す。送信中の行は、取った時点で`due_at`を過ぎている |
+| 取り消しの文を、結果を書くたびに流す | Hookが有効でも、そのHookの動いている行を全部たどる | 結果が`failed`のときだけ`batch`に入れる |
+| `hook_id IN (SELECT id FROM hooks WHERE id = ? AND enabled = 0)` | ANALYZEの統計があると、表を全部読む計画に変わった | 使わない |
+
+数は15.6にある。どれも、`waiting`の無いデータでは差が出ない。テストは`waiting`を10万行入れたデータで見る（14.1）。
 
 ## 9. CronとPolling
 
@@ -515,7 +588,7 @@ tickの中の順番は3章の図のとおりである。1つの段が失敗し�
 
 | 名前 | 版、ライセンス、更新日 | 判断 |
 | --- | --- | --- |
-| croner | 11.1.0、MIT、2026-12-15 | 依存が無い。timezoneと夏時間を扱い、workerdで動いた（15.4） |
+| croner | 11.1.0、MIT、2026-12-05 | 依存が無い。timezoneと夏時間を扱い、workerdで動いた（15.4） |
 | cron-parser | 5.10.7、MIT、2026-11-25 | luxonに依存する。できることは同じ |
 
 ### 9.3 Polling
@@ -563,7 +636,7 @@ watchは、設定ファイルに書いたURLを定期に読み、変わったら
 - 変わったら、`watch.changed`のEventと、`watch:<id>`のResourceを書く。dedup_keyは`<id>:<変わった回数>`にする。ハッシュを鍵にすると、AからBになってAに戻ったときの2回目が重複になるためである
 - payloadには本文を64KBまで入れる。超えたらnullにする
 
-枠だけを作り、テスト用のAdapterで示す案もある。枠の形が実際に合うかは使ってみないと分からず、受け入れ条件の「PollingでEventが入る」も導入先で確かめられない。watchを1つ作る案を仮の答えにする（18章）。
+枠だけを作り、テスト用のAdapterで示す案もある。枠の形が実際に合うかは使ってみないと分からず、受け入れ条件の「PollingでEventが入る」も導入先で確かめられない。watchを1つ作る（18章）。
 
 ## 10. POST /api/eventsと権限
 
@@ -589,6 +662,8 @@ watchは、設定ファイルに書いたURLを定期に読み、変わったら
 
 - 一覧は`observation.config.json`の`access.hookClientIds`と`access.eventClients`に置く。既定は空で、人だけが書ける。varsの名前は`ACCESS_HOOK_CLIENT_IDS`と`ACCESS_EVENT_CLIENTS`にする
 - 判定は`src/server/access.ts`の純粋な関数にし、上の表の全部の組み合わせをテストする。middlewareは結果に従うだけにする
+- トークンの判定は、通す組み合わせの一覧にし、一覧に無い`/api/`のpathとメソッドは断る。書くpathを断る形にすると、表に無い書き方のpathが通る
+- pathは、routerが合わせるのと同じ形に直してから比べる。Hono 4.13.24では、`POST /api/%68ooks`が`/api/hooks`のrouteに届き、middlewareの`url.pathname`は`/api/%68ooks`のままだった（15.6）。直せないpath（`%`の復号に失敗するもの）は断る
 - 人が書く要求は、`content-type`が`application/json`で、`Sec-Fetch-Site`が無いか`same-origin`か`none`のときだけ通す。ログイン中のブラウザで開いた別のサイトから、Hookを登録させないためである
 - middlewareは、誰が呼んだか（メールかclient id）をcontextに置く。Hookの版の`created_by`と、Eventの`source`に使う。`DEV_NO_AUTH`で確認を飛ばしたときは、人として扱う
 
@@ -622,8 +697,8 @@ watchは、設定ファイルに書いたURLを定期に読み、変わったら
 ### 10.4 名乗ってよい名前
 
 - `source`は本文に書けない。`access.eventClients`の`{ "clientId": ..., "source": "ci" }`で、トークンごとに決める。人が送ったEventは`manual`になる（REQ-02のManual）
-- `source`に`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`は書けない。`lib/settings.ts`で断る
-- `type`の頭に`github`、`schedule`、`watch`は使えない。Hookはtypeで当たるので、外から送ったEventがGitHubのEventとして動くのを防ぐ
+- `source`に`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`は書けない。`lib/settings.ts`で断る
+- `type`の頭に`github`、`schedule`、`watch`、`hook`は使えない。Hookはtypeで当たるので、外から送ったEventがGitHubのEventや、Hookが止まったEvent（7.4）として動くのを防ぐ
 - 重複の鍵は`(source, deduplicationKey)`で、いまの一意の索引を使う。送り手は、失敗したら同じ鍵で送り直す
 
 ### 10.5 causedByとrecord
@@ -706,8 +781,8 @@ Phase 2で置き換えると、`yonabe_requests`に行が入らなくなり、�
 | id | text、主キー | `h_`と、英数字の乱数12文字 |
 | version | integer NOT NULL | いまの版 |
 | enabled | integer NOT NULL | 1か0 |
-| after_event_id | integer NOT NULL | 有効にした時点の、`observation_events`の最大のid。これより後だけが対象になる |
-| active_since | integer NOT NULL | 有効にした時刻 |
+| after_event_id | integer NOT NULL | 有効にした時点の、`observation_events`の最大のid。これより後だけが対象になる。止めたまま作ったHookでは、作った時点の値を入れ、有効にするときに書き直す |
+| active_since | integer NOT NULL | 有効にした時刻。止めたまま作ったHookでは、作った時刻 |
 | next_run_at | integer | 時刻のHookが次に動く時刻 |
 | consecutive_failures | integer NOT NULL、既定0 | 続けて失敗した数 |
 | paused_until | integer | 429で止めている時刻 |
@@ -722,28 +797,31 @@ Phase 2で置き換えると、`yonabe_requests`に行が入らなくなり、�
 | 列 | 型 | 中身 |
 | --- | --- | --- |
 | id | text、主キー | `<hook_id>:<event_id>`。`run`で明示して動かした分は`<hook_id>:m<乱数>` |
-| hook_id、hook_version、event_id | NOT NULL | 動いたHook、版、きっかけのEvent |
+| hook_id、hook_version、event_id | text、integer、integer。どれもNOT NULL | 動いたHook、版、きっかけのEvent |
 | depth | integer NOT NULL | 連鎖の深さ |
 | status | text NOT NULL | 12.2 |
 | attempts、max_attempts | integer NOT NULL | 送った回数と上限 |
 | due_at | integer NOT NULL | 次に送る、または判定する時刻 |
 | expires_at | integer NOT NULL | Eventを受けた時刻に、待つ時間と24時間を足した値 |
 | lease_until | integer | 送っているtickの持ち時間。30秒 |
-| request | text | 組み立てた要求のJSON。秘密の値は名前のまま |
-| response_status、response_excerpt | | 最後の応答 |
+| request | text | 組み立てた要求のJSON。秘密の値は名前のまま。組み立てられなかった行ではnull（5.3） |
+| response_status、response_excerpt | integer、text | 最後の応答 |
 | error_code、error | text | 7.1の値と、説明 |
 | created_at、updated_at | integer NOT NULL | |
 | started_at、finished_at | integer | 最初に送った時刻と、終わった時刻 |
 
-索引は3つにする。
+索引は4つにする。
 
 - `executions_active_idx`: `(due_at) WHERE status IN ('waiting', 'pending', 'sending')`。終わった行を含まない部分索引なので、過去の実行が増えても、送る行を引く費用は変わらない
+- `executions_hook_active_idx`: `(hook_id, due_at) WHERE status IN ('waiting', 'pending', 'sending')`。同じHookの送信中の行と、止めたHookの待っている行を引く。これが無いと、`delayMinutes`の`waiting`が溜まったときに、取るたびにその全部を読む（8.3）
 - `executions_started_idx`: `(started_at, hook_id)`。1時間の件数を数える
 - `executions_hook_idx`: `(hook_id, created_at)`。Hookごとの一覧に使う
 
+部分索引のWHEREの文字列は、`src/core/hooks/types.ts`の定数`ACTIVE`にし、索引と文で同じものを使う。文の条件が索引のWHEREと同じ文字列でないと、部分索引が使われない。
+
 明示した再実行が主キーに当たらないよう、`m`で始まる別の形のidを最初から決めておく。主キーと一意の索引は、後から変えると表の作り直しになるためである。
 
-`jobs`は、位置を進めながらくり返す仕事を持つ。主キーは`name`で、値は`tick`、`dispatch`、`catchup:github`、`poll:<name>`である。列は`position`（text）、`next_at`、`lease_until`（integer）、`failures`（integer NOT NULL、既定0）、`last_error`（text）、`updated_at`（integer NOT NULL）にする。
+`jobs`は、位置を進めながらくり返す仕事を持つ。主キーは`name`で、値は`tick`、`dispatch`、`catchup:github`、`poll:<name>`である。列は`position`（text）、`next_at`（integer）、`lease_until`（integer）、`failures`（integer NOT NULL、既定0）、`last_error`（text）、`updated_at`（integer NOT NULL）にする。
 
 `observation_events`には、`cause_execution_id`（text）と`depth`（integer）を足す。
 
@@ -754,7 +832,7 @@ Phase 2で置き換えると、`yonabe_requests`に行が入らなくなり、�
 ```mermaid
 stateDiagram-v2
   [*] --> waiting: delayMinutesあり
-  [*] --> pending: 要求ができた
+  [*] --> pending: 要求を組み立てた。できなければrequestがnull
   waiting --> pending: 時刻が来て条件に合う
   waiting --> skipped: 条件に合わない
   pending --> sending: tickが取る
@@ -784,6 +862,8 @@ stateDiagram-v2
 | HTTPのほかのAction | 定義の`action.type`に値を足す |
 
 どれも、表か、nullを許す列か、JSONのキーを足すだけで済む。
+
+送る前に人の承認を待つ状態を`status`に足すなら、その値は`ACTIVE`に入れる。2つの部分索引を消して作り直す、DROP INDEXとCREATE INDEXのマイグレーションになる。表は作り直さない。`status`にCHECKの制約を付けないのは、このためである。
 
 ## 13. インターフェース
 
@@ -822,6 +902,8 @@ export type Hook = {
 }
 
 export type ExecutionStatus = "waiting" | "pending" | "sending" | "sent" | "failed" | "skipped" | "cancelled" | "expired"
+// 部分索引のWHEREと、文の条件で同じ文字列を使う（12.1）
+export const ACTIVE = "status IN ('waiting', 'pending', 'sending')"
 export type ErrorCode = "limited" | "transient" | "rejected" | "template" | "config" | "lost" | "condition" | "depth_limit" | "hourly_limit" | "hook_stopped"
 export type PreparedRequest = { target: string; method: string; path: string; headers: Record<string, string>; body: Json | null; acceptStatus: number[] }
 
@@ -852,13 +934,13 @@ export type HookDeps = {
 | `src/core/hooks/template.ts` | `prepare(action, scope)`、`fillSecrets(headers, secrets)` | 要求を組み立てる。秘密の値を差し込む |
 | `src/core/hooks/dispatch.ts` | `dispatch(exec, deps)`、`prepareWaiting(exec, deps)` | 5.3の手順と、`waiting`の行の判定 |
 | `src/core/hooks/schedule.ts` | `nextRun(cron, timezone, after)`、`emitSchedules(exec, now)` | 9.2 |
-| `src/core/hooks/try.ts` | `tryHook(exec, deps, definition, eventId)` | 4.6の`test` |
+| `src/core/hooks/try.ts` | `tryHook(exec, deps, hook: { id, definition }, eventId: number \| null)` | 4.6の`test`。実行のidと`hook.id`の差し込みにHookのidが要る。`eventId`がnullなら、直近のEventから選ぶ |
 | `src/core/hooks/classify.ts` | `classify(status, headers, acceptStatus, now)` | 7.1の分け方 |
 | `src/core/hooks/send.ts` | `sendDue(exec, deps)` | 取る、送る、結果を書く、止める |
 | `src/core/hooks/store.ts` | `createHook`、`updateHook`、`deleteHook`、`readHooks`、`readHook`、`readExecutions`、`readExecution`、`runHook`、`retryExecution` | APIが使う読み書き |
 | `src/core/poll.ts` | `runPollers(exec, pollers, now)` | 9.3 |
 | `src/core/body.ts` | `readTextWithin(request, maxBytes)` | 10.3 |
-| `src/core/store.ts` | `executionExists(exec, id)`、`planRecord`の`causedBy` | 10.5。`accept`はDBに触らない決まりなので、`causedBy`の実行が有るかはrouteが`ingest`の前に見る |
+| `src/core/store.ts` | `executionExists(exec, id)`、`planRecord`の`causedBy` | 10.5。`accept`はDBに触らない決まりなので、`causedBy`の実行が有るかはrouteが`ingest`の前に見る。`planRecord`の1つ目の引数の型を`{ id: string; statesKeptOnTie?: readonly string[] }`に広げ、Pollerの`adapter`も渡せるようにする。SQLは変えない |
 | `src/server/tick.ts` | `tick(env, now)` | 段を順に呼ぶ。`targets`が空ならすぐ返す |
 | `src/server/hook-env.ts` | `hookDeps(env, readers)` | varsとsecretを読み、`HookDeps`を作る |
 | `src/sources/registry.ts` | `readers`、`catchUps`、`pollers(env)` | Sourceごとの部品の一覧。Coreはこれをimportせず、引数で受け取る |
@@ -875,7 +957,8 @@ export type HookDeps = {
 
 Phase 1と同じく、`Executor`を`test/helpers/sqlite.ts`のbun:sqliteに差し替える。`HookDeps`の`fetch`と`now`も差し替えられるので、時刻と応答を決めて試せる。
 
-- 付録Aの文は、`EXPLAIN QUERY PLAN`の結果に`SCAN observation_events`と`SCAN executions`（`executions_active_idx`を使うものを除く）が出ないことをテストで見る。8.3の誤りを防ぐためである
+- 付録Aの文は、`EXPLAIN QUERY PLAN`の結果に、`observation_events`と`executions`の`SCAN`が出ないことをテストで見る。別名（`e`、`b`）と、部分索引を使う`SCAN`も含める。部分索引の全部を読む`SCAN`は、`waiting`が溜まると表の全部を読むのと同じになるためである（8.3）
+- 計画は、`waiting`を10万行と、期限の来た`pending`を同じHookに1行入れたデータで見る。ANALYZEを流した場合と流さない場合の両方で見る。15.6の誤りは、`waiting`の無いデータでは計画にも数にも出なかった
 - 1回の`tick`で`Executor.batch`が呼ばれた回数を数え、上限いっぱいの入力で50回以内であることを見る
 
 ### 14.2 手元の開発サーバー
@@ -940,7 +1023,7 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 
 - cronerはworkerdで動いた。`0 9 * * 1-5`の`Asia/Tokyo`は、金曜の次に月曜の00:00 UTCを返した。夏時間の始まる日の02:30（`America/New_York`）は、03:00に当たる07:00 UTCを返した
 - `content-length`の無い2MBの本文は、265,845バイトを読んだところで413になった。`content-length`の付いた2MBの本文には、開発サーバーが500を返した。Phase 1の台本の記録と同じで、手元では3の段を確かめられない
-- 付録Aの14の文は、この文書から取り出して、12.1の表を作ったbun:sqliteで流した。どの文も、終わった実行とEventの表を全部は読まない計画になった。持ち時間の切れた実行、送信中のHookの2件目、止まったHook、期限の切れた実行、3件続いた失敗、429、1時間の上限が、決めたとおりに分かれた。D1では、この最後の形をまだ流していない
+- 付録Aの14の文は、この文書から取り出して、12.1の表を作ったbun:sqliteで流した。どの文も、終わった実行とEventの表を全部は読まない計画になった。ただし、このデータには`waiting`の行が無く、動いている行の索引を全部読む文を見落とした（15.6）。持ち時間の切れた実行、送信中のHookの2件目、止まったHook、期限の切れた実行、3件続いた失敗、429、1時間の上限が、決めたとおりに分かれた。D1では、この最後の形をまだ流していない
 
 ### 15.5 確かめていないこと
 
@@ -951,6 +1034,64 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 - 存在しないホスト名や、同じゾーンのホスト名への`fetch`の、本番での結果
 - `delayMinutes`、時刻のHook、watch、Accessの一覧、4.6のAPIは、試作に入れていない
 - 終わった実行が数十万件に増えたときに、1件を取る文にかかる時間。計画は見たが、時間は測っていない
+- 止まったことのEvent（7.4）と、15.6で直した付録Aの文は、試作に入れていない。sqlite3で文を流しただけで、D1の`rows_read`は測っていない
+- 10.2のpathの食い違いは、Honoだけで確かめた。Voidの開発サーバーでは確かめていない
+
+### 15.6 見直しで確かめたこと
+
+設計を書いた人とは別の人が、2026-12-17に確かめた。台本と出力は、本体のcheckoutの`artifacts/18/`に置き、repoには入れていない。どれも1回だけである。
+
+付録Aの文は、macOSのsqlite3 3.54.0で流し、`.stats`の数を見た。全件の走査の段数（Fullscan Steps）と、VMの段数である。D1の`rows_read`ではない。データは、`observation_events`5万行、終わった実行5,000行、期限の来た`pending`9行（うち1行は`waiting`を持つHook）、送信中1行、`delayMinutes`のHookの`waiting`10万行である。
+
+| 文 | 前の版、ANALYZEあり | 直した版、ANALYZEあり | 直した版、ANALYZEなし |
+| --- | --- | --- | --- |
+| `lost` | 105,008（VM 1,040,120） | 0（VM 68） | 0（VM 68） |
+| `expired` | 105,008（VM 1,040,112） | 0（VM 63） | 0（VM 63） |
+| 1件を取る | 840,060（VM 3,610,870） | 3（VM 663） | 0（VM 707） |
+| 取り消し（Hookが有効） | 105,008（VM 1,640,133） | 0（VM 700,034） | 0（VM 700,034） |
+
+- 直した版は、`executions_hook_active_idx`を足し、`+hook_id`をやめ、`lost`、`expired`、送信中の行を見る条件に`due_at <= ?`を足した形である
+- 索引だけを足し、送信中の行を見る条件に`due_at <= ?`を足さない形では、1件を取る文がVM 500,646段だった。`waiting`を持つHookの実行を取るときに、そのHookの`waiting`を全部たどる
+- 取り消しは、直した版でも、そのHookの動いている行を全部たどる。Hookが有効なときも同じだった。そのため、結果が`failed`のときだけ`batch`に入れる（付録A）
+- `waiting`が1万行のとき、前の版の`lost`と`expired`は、tickごとに合わせて約2万行を走査した。1日では約2,900万行になり、無料プランの1日の量（読む行500万）を超える。超えると、webhookの書き込みも失敗する
+- `waiting`の無いデータでは、前の版も直した版も差が出なかった。15.4で見落とした理由である
+
+止める文と、止まったことのEventの文。
+
+- 付録Aの`hooks`のUPDATEは、人が止めたHookでも、送っている途中だった実行が失敗で終わると、`stopped_reason`を`consecutive_failures`に、`stopped_at`をその時刻に書き換えた。`enabled = 1`を条件に足した文は書き換えなかった
+- 止めた`batch`で、7.4のEventが1行入った。同じ`batch`をもう一度流しても、1行のままだった
+- 持ち時間が切れて別のtickが取り直した実行に、遅れて戻ったtickが失敗を書くと、付録Aの前の版ではHookが止まった。1つ目の文が書いた行があることを条件にした文では、数えず、止めなかった
+
+pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、届いたrouteを比べた。
+
+| 要求 | 届いたroute | `url.pathname` |
+| --- | --- | --- |
+| `GET /api/%69tems` | `/api/items`（200） | `/api/%69tems` |
+| `POST /api/%68ooks` | `/api/hooks`（200） | `/api/%68ooks` |
+| `POST /api/items/%2e%2e/hooks` | `/api/hooks`（200） | `/api/hooks` |
+| `POST /API/hooks`、`/api//hooks`、`/api/hooks/` | どこにも届かない（404） | そのまま |
+
+書くpathを前方一致で断る形では、2行目の要求が読むトークンで通る。
+
+### 15.7 tickを途中で落として立て直す試験
+
+15.6と同じ日に、別の人がorigin/mainの642b56cの写しに試作を入れ、Void 1.14.0の開発サーバーで流した。判定と送信の文は、見直しの前の付録Aの14の文を、この文書から取り出して使った。持ち時間30秒、送信の上限10秒、1回のtickの送信10件、判定は1回のtickに1回で、設計の値のままである。埋める処理だけは、毎回のtickで動かし、待ちを3秒にした。止める位置は、試作のtickに足した止める箇所で決めた。止まっている間に位置を確かめてから、開発サーバーのプロセスとその子を`SIGKILL`で止め、同じD1で立て直した。どの試験も1回だけである。証拠は本体のcheckoutの`artifacts/18/crash/`にある。
+
+| 落とした位置 | 結果 |
+| --- | --- |
+| 判定の読む`batch`の後 | 実行は0行で、位置は進まなかった。立て直した後、2件が1回ずつ届いた |
+| 判定の書く`batch`の後 | `pending`の2行と位置が残り、次のtickで1回ずつ届いた |
+| 1件を取った後、送る前 | 持ち時間の前は、その実行も同じHookの2件目も送らなかった。持ち時間の後に1回ずつ届いた |
+| 宛先が応答を返さない間 | 持ち時間の後に、同じ`Idempotency-Key`と同じ本文で2回目を送った（5.6） |
+| 宛先が202を返した後、結果を書く前 | 同じ鍵で2回届いた（5.6） |
+| 埋める段の読む`batch`の後、書く`batch`の後 | 立て直したtickがCoreに写し、1回届いた |
+| tickを2本動かし、1件を取った片方だけを落とす | もう1本は、同じHookの2件目を送らず、別のHookの1件だけを送った。落とした分は、持ち時間の後に1回ずつ届いた |
+| 片方を判定の読む後で止め、もう1本が先に書いた後で続ける | 止めた方は位置を戻さず、書いた行は0だった |
+| `maxAttempts`が1のHookで、取った後に落とす | 送り直さず、`failed`（`lost`）になった |
+
+- 宛先には22件が届いた。2回届いた鍵は、応答の前と後で落とした2件だけだった。取りこぼし（合うEventで実行が無いもの）は0件だった
+- 埋めたEventは、後から届いたEventより後に送られた（5.4）
+- 確かめていないこと。本物のCronとD1、`batch`の途中で落とすこと、持ち時間を過ぎてから戻ったtickの結果、1時間の上限で止める文、3回落ちて`lost`になること、停止のEvent（7.4）、15.6で直した文
 
 ## 16. 実装の分け方
 
@@ -971,13 +1112,13 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 
 | | 完了条件 |
 | --- | --- |
-| A | マイグレーションが12.1のとおりで、`void db generate`を流し直しても差分が出ない。`replay-compare.sh`と`core-compare.sh`がPASS。`src/server/tick.ts`は段を呼ぶ順番まで書き、まだどこからも呼ばない |
-| B | 10.2の表の全部の組み合わせと、人が書く要求の確認をテストで見る。`/api/items`と`/api/links`への要求は、メソッドを問わずいまと同じ判定になる。6.1と10.4の断る値を`settings.test.ts`で見る。新しいキーを書かない設定から、いまと同じvarsができる（足した名前は空）。`replay-compare.sh`がPASS。READMEの英日に、足した設定のキーと`HOOK_SECRETS`の入れ方を書く |
-| C | 9つの演算、`any`、`not`、値が無いとき、継承した名前をテストで見る。5.3の手順を、書く`batch`の前で止めて流し直すテストがある。写した古い行、24時間を過ぎた行、深さ5のEventが5.5と8.1のとおりになる。8.3の計画のテストがある |
-| D | 7.1の表の全部の行、`Retry-After`の2つの形と上下の限り、3件続けた停止、1時間の上限、全体の上限、2本を重ねた取り合いをテストで見る。`executions`のどの列にも、秘密の値が残らない |
-| E | 4.6のAPIが動く。版の違う`PATCH`が409になる。`targets`が空なら、tickがD1を1回も呼ばない。1回のtickの`batch`が50回以内である。`replay-compare.sh`と`core-compare.sh`がPASS。Gの台本がPASS。READMEの英日に、APIの使い方、止め方、ループの注意、差し込む値の注意、費用、写す台本を流すときの注意を書く |
+| A | マイグレーションが12.1のとおり（索引は4つ。部分索引のWHEREは`ACTIVE`の定数から作る）で、`void db generate`を流し直しても差分が出ない。`replay-compare.sh`と`core-compare.sh`がPASS。`src/server/tick.ts`は段を呼ぶ順番まで書き、まだどこからも呼ばない |
+| B | 10.2の表の全部の組み合わせと、人が書く要求の確認をテストで見る。`/api/items`と`/api/links`への要求は、メソッドを問わずいまと同じ判定になる。読むトークンで、`POST /api/%68ooks`のように書き方を変えた書くpathが断られる（15.6）。6.1と10.4の断る値（`hook`を含む）を`settings.test.ts`で見る。新しいキーを書かない設定から、いまと同じvarsができる（足した名前は空）。`replay-compare.sh`がPASS。READMEの英日に、足した設定のキーと`HOOK_SECRETS`の入れ方を書く |
+| C | 9つの演算、`any`、`not`、値が無いとき、継承した名前をテストで見る。5.3の手順を、書く`batch`の前で止めて流し直すテストがある。写した古い行、24時間を過ぎた行、深さ5のEventが5.5と8.1のとおりになる。要求を組み立てられないEventで、`request`がnullの`pending`ができる。headerに差し込む値に`{{`があるEventも同じになる。8.3の計画のテストがあり、`waiting`が10万行あっても判定の文が`executions`を`SCAN`しないことを`EXPLAIN QUERY PLAN`で見る（14.1） |
+| D | 7.1の表の全部の行、`Retry-After`の2つの形と上下の限り、3件続けた停止、1時間の上限、全体の上限、2本を重ねた取り合いをテストで見る。`executions`のどの列にも、秘密の値が残らない。7.4のEventが、止める3つの`batch`のそれぞれで1行だけ入り、人が止めたときと、もう止まっていたときには入らない。人が止めた後に送信中の実行が失敗で終わっても、止まった理由と時刻が書き換わらない。取り直された実行に遅れて戻った結果では、失敗を数えない。`request`がnullの`pending`は、送らずに`failed`（`template`）になり、失敗に数える。`waiting`が10万行あっても、付録Aの文が`executions`を`SCAN`しないことを`EXPLAIN QUERY PLAN`で見る（14.1） |
+| E | 4.6のAPIが動く。版の違う`PATCH`が409になる。`test`の応答に秘密の値が入らない。`targets`が空なら、tickがD1を1回も呼ばない。1回のtickの`batch`が50回以内である。`replay-compare.sh`と`core-compare.sh`がPASS。Gの台本がPASS。READMEの英日に、APIの使い方、止め方、止まったことの知らせ方（7.4の例）、ループの注意、差し込む値の注意、費用、写す台本を流すときの注意を書く |
 | F | 10.3の断る順番と、10.4の名前の決まりをテストで見る。`causedBy`の無いEventの文が、変える前と同じ文字列である。深さ4の実行からのEventが深さ5になる |
-| G | 15.2の表の全部の行と、`delayMinutes`、時刻のHook、`POST /api/events`からの連鎖が深さで止まること、watchの変化と無変化を、手元の開発サーバーで判定する。yonabeのHookの要求が、いまの経路が偽のYonabeへ送る要求と同じことを見る。判定を1か所変えた版でFAILになる |
+| G | 15.2の表の全部の行と、`delayMinutes`、時刻のHook、`POST /api/events`からの連鎖が深さで止まること、watchの変化と無変化、Hookが自動で止まったときに知らせのHookが1回だけ送ることを、手元の開発サーバーで判定する。yonabeのHookの要求が、いまの経路が偽のYonabeへ送る要求と同じことを見る。判定を1か所変えた版でFAILになる |
 | H | 変わらないときにEventを作らない、初めてのときに作らない、AからBになりAに戻ったら2つ作る、書く`batch`が失敗したら位置も進まないことをテストで見る |
 
 マージの順は次のとおりである。
@@ -1020,25 +1161,27 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 | REQ-24〜REQ-26 | 後のPhase。読む権限と書く権限は、Phase 2で分ける | 10 |
 | 12章の認証、監査性、信頼性、非同期処理 | 宛先ごとの秘密の値、実行ごとの版と要求、やり直しと失敗の記録、受信と実行の分離 | 5、6、7、12 |
 
-## 18. 決める点
+## 18. 決めた点
 
-### 18.1 本人に聞く点
+#18のコメントで決めた。18.1は本人に聞いた点で、1つを仮の答えから変えた。18.2は、全部を仮の答えのとおりにした。
 
-| 点 | 仮の答え | 理由と、逆にしたとき |
+### 18.1 運用と範囲
+
+| 点 | 決めた形 | 理由と、逆にしたとき |
 | --- | --- | --- |
-| 毎分のCronを、Hookを使わない導入先にも足してよいか | よい | 1か月に43,200回の起動が増え、Cron Triggerの枠を1つ使う（無料プランは5つまで）。Voidでは設定で消せない。`targets`が空ならすぐ終わる。断るなら、Hookを使う人が`crons/tick.ts`を自分で足す形になる |
-| Eventから送るまで、最大で約1分かかってよいか | よい | 受け口を変えずに済む。数秒にするなら、webhookのrouteに1行足し、5.1の30秒の制限を受け入れる |
-| 宛先を足すときだけ、設定の変更とデプロイが要る形でよいか | よい | Hookを書く権限が漏れても、知らない相手へ送れない。APIで足せるようにするなら、6.1の案(c)になる |
-| 止まっていた間や前の版に戻していた間のEventで、24時間以内なら後から動かしてよいか | よい | 発火を失わないことを優先する。動かさないなら、時間を1時間に縮める |
-| Pollingの実物として、URLを見るwatchを1つ作るか | 作る | 枠だけだと、導入先で一度も使われないコードになる。作らないなら、Hを枠とテスト用のAdapterだけにする |
-| yonabeの経路を、Phase 2の間は残してよいか | 残す | 画面と記録が変わるためである。Phase 2の間に1つのラベルで両方を動かすと、Yonabeへの要求は2つになる |
-| Hookが自動で止まったことを、Phase 2では知らせなくてよいか | よい | APIとログで読む。知らせるなら、止まったことをEventにし、別のHookで送る形を足す |
+| 毎分のCronを、Hookを使わない導入先にも足すか | 足す。Cron Triggerの枠を1つ使うことはREADMEに書く | 1か月に43,200回の起動が増え、Cron Triggerの枠を1つ使う（無料プランは5つまで）。Voidでは設定で消せない。`targets`が空なら、D1を読まずに終わる。断るなら、Hookを使う人が`crons/tick.ts`を自分で足す形になる |
+| Eventから送るまで、最大で約1分かかってよいか | よい | 受け口を1行も変えずに済むことを優先する。数秒にするなら、webhookのrouteに1行足し、5.1の30秒の制限を受け入れる |
+| 宛先を足すときだけ、設定の変更とデプロイが要る形でよいか | よい。Hookを足す、変える、止めるには要らない | Hookを書く権限が漏れても、知らない相手へ送れない。APIで足せるようにするなら、6.1の案(c)になる |
+| 止まっていた間や前の版に戻していた間のEventで、24時間以内なら後から動かすか | 動かす | 発火を失わないことを優先する。動かさないなら、時間を1時間に縮める |
+| Pollingの実物として、URLを見るwatchを1つ作るか | 作る | 受け入れ条件の「PollingでEventが入る」を実物で確かめるためである。作らないなら、Hを枠とテスト用のAdapterだけにする |
+| yonabeの経路を、Phase 2の間は残すか | 残し、Phase 3で移す | 画面と記録が変わるためである。Phase 2の間に1つのラベルで両方を動かすと、Yonabeへの要求は2つになる |
+| Hookが自動で止まったことを知らせるか | 知らせる。止まったことをEventにし、別のHookで送る（7.4）。仮の答え（知らせない）から変えた | 気づかないまま仕事が始まらなくなるのを避けるためである |
 
 Hookの本文に書いた値は、privateのrepoの題や本文でも宛先へ送られる。既定では、宛先は空で、作ったHookは止まっている。
 
-### 18.2 親が決めてよい技術の点
+### 18.2 技術の点
 
-| 点 | 仮の答え |
+| 点 | 決めた形 |
 | --- | --- |
 | 発火の形 | idを読み進める（5.1の案(d)） |
 | 秘密の値の置き場 | `HOOK_SECRETS`の1つのJSON（6.2の案(b)） |
@@ -1054,10 +1197,11 @@ Hookの本文に書いた値は、privateのrepoの題や本文でも宛先へ�
 | `POST /api/events`の置き場 | Accessの裏。大きさは256KBまで |
 | 配り済みの読むトークン | 新しい書くAPIには使えないようにする |
 | `executions`の保持期間 | 決めない。いまの`events`と同じく、自動では消さない |
+| 止まったことのEvent | 7.4の形。深さを引き継がない。見直し（15.6）の後に決めた |
 
 ## 付録A.判定と送信のSQL
 
-`<ACTIVE>`は`status IN ('waiting', 'pending', 'sending')`である。この文字列のまま書かないと、部分索引が使われない。
+`<ACTIVE>`は`src/core/hooks/types.ts`の`ACTIVE`（`status IN ('waiting', 'pending', 'sending')`）である。この文字列のまま書かないと、部分索引が使われない。
 
 判定で読む3つの文（1つの`batch`）。
 
@@ -1087,19 +1231,19 @@ ON CONFLICT(name) DO UPDATE SET position = excluded.position, updated_at = exclu
 WHERE CAST(excluded.position AS INTEGER) > CAST(jobs.position AS INTEGER);
 ```
 
-送信の前に、片づける文と、件数を読む文を流す。
+送信の前に、片づける文と、件数を読む文を流す（1つの`batch`）。片づけの2つの文は、送る時刻の来た行だけを見る。送信中の行は、取った時点で`due_at`を過ぎている。
 
 ```sql
 UPDATE executions SET status = 'failed', error_code = 'lost', finished_at = ?, updated_at = ?
-WHERE <ACTIVE> AND status = 'sending' AND lease_until < ? AND attempts >= max_attempts RETURNING id, hook_id;
+WHERE <ACTIVE> AND due_at <= ? AND status = 'sending' AND lease_until < ? AND attempts >= max_attempts RETURNING id, hook_id;
 
 UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
-WHERE <ACTIVE> AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?);
+WHERE <ACTIVE> AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?);
 
 SELECT hook_id FROM executions WHERE started_at > ? LIMIT 301;
 ```
 
-1件を取る文。取れなければ0行になる。`NOT IN`は、1時間の上限に達したHookがあるときだけ付ける。
+1件を取る文。取れなければ0行になる。`NOT IN`は、1時間の上限に達したHookがあるときだけ付ける。`request`がnullの行は、送らずに`failed`（`template`）として結果を書く。
 
 ```sql
 UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
@@ -1109,13 +1253,13 @@ WHERE id = (
     AND (e.status = 'pending' OR (e.status = 'sending' AND e.lease_until < ? AND e.attempts < e.max_attempts))
     AND h.enabled = 1 AND coalesce(h.paused_until, 0) <= ?
     AND NOT EXISTS (SELECT 1 FROM executions b
-      WHERE b.<ACTIVE> AND +b.hook_id = e.hook_id AND b.status = 'sending' AND b.lease_until >= ?)
+      WHERE b.<ACTIVE> AND b.hook_id = e.hook_id AND b.due_at <= ? AND b.status = 'sending' AND b.lease_until >= ?)
     AND e.hook_id NOT IN (?)
   ORDER BY e.due_at, e.event_id LIMIT 1)
 RETURNING id, hook_id, hook_version, attempts, max_attempts, request;
 ```
 
-結果を書く3つの文（1つの`batch`）。`?1`は新しいstatus、`?2`は`failed`なら1、`?3`は429で止める時刻、`?4`は今、`?5`はHookのidである。1つ目の最後の条件は、持ち時間が切れて別のtickが取り直した実行を、遅れて戻ったtickが書き換えないためにある。
+結果を書く文（1つの`batch`）。2つ目から4つ目の文の番号は、`?1`が新しいstatus、`?2`が`failed`なら1、`?3`が429で止める時刻、`?4`が今、`?5`がHookのid、`?6`が実行のid、`?7`が`error_code`である。1つ目の文は`updated_at`を`?4`と同じ値にする。1つ目の最後の条件は、持ち時間が切れて別のtickが取り直した実行を、遅れて戻ったtickが書き換えないためにある。
 
 ```sql
 UPDATE executions SET status = ?, response_status = ?, response_excerpt = ?, error_code = ?, error = ?, due_at = coalesce(?, due_at),
@@ -1125,25 +1269,40 @@ WHERE id = ? AND status = 'sending' AND attempts = ?;
 UPDATE hooks SET
   consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,
   paused_until = coalesce(?3, paused_until),
-  enabled = CASE WHEN ?2 = 1 AND consecutive_failures + 1 >= 3 THEN 0 ELSE enabled END,
-  stopped_reason = CASE WHEN ?2 = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,
-  stopped_at = CASE WHEN ?2 = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END
-WHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL);
+  enabled = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 0 ELSE enabled END,
+  stopped_reason = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures' ELSE stopped_reason END,
+  stopped_at = CASE WHEN ?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= 3 THEN ?4 ELSE stopped_at END
+WHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)
+  AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND updated_at = ?4 AND lease_until IS NULL);
 
-UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', finished_at = ?, updated_at = ?
-WHERE <ACTIVE> AND +hook_id = ? AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?) = 0;
+-- 止まったことのEvent（7.4）。このbatchがHookを止めたときだけ1行が入る
+INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload)
+SELECT 'hook', 'hook.stopped', h.id || ':' || h.stopped_at, 'hook:' || h.id, NULL, h.stopped_at, h.stopped_at, NULL,
+  json_object('hookId', h.id, 'name', json_extract(v.definition, '$.name'), 'version', h.version, 'reason', h.stopped_reason,
+    'consecutiveFailures', h.consecutive_failures, 'executionId', ?6, 'errorCode', ?7),
+  NULL
+FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
+WHERE h.id = ?5 AND h.enabled = 0 AND h.stopped_at = ?4 AND h.stopped_reason IS NOT NULL
+ON CONFLICT(source, dedup_key) DO NOTHING;
+
+UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', finished_at = ?4, updated_at = ?4
+WHERE <ACTIVE> AND hook_id = ?5 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?5) = 0;
 ```
 
-- 2つ目の文は、1つ目が0行だったときも流れる。持ち時間（30秒）は送信の上限（10秒）より長いので、普通は起きない。起きると、連続の失敗を1つ多く数える
-- `lost`で終わらせた行のHookにも、2つ目と3つ目の文を流す
+- 2つ目の`enabled = 1`は、もう止まっているHookを止め直さないためにある。人が止めた後に送信中の実行が失敗で終わっても、`stopped_reason`と`stopped_at`を書き換えず、Eventも書かない
+- 2つ目の最後の条件は、1つ目の文がこの実行を書いたときだけ数えるためにある。取り直された実行には、別のtickの持ち時間が入っている
+- 3つ目と4つ目の文は、結果が`failed`のときだけ`batch`に入れる。4つ目は、Hookが有効なときも、そのHookの動いている行を全部たどるためである（15.6）
+- `lost`で終えた行のHookには、Hookごとに2つ目から4つ目の文を並べ、1つの`batch`で流す。2つ目の最後の条件は`EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'failed' AND error_code = 'lost' AND finished_at = ?4)`に替え、`?4`は`lost`の文の時刻にする
 
-1時間の上限に達したHookを止める2つの文（1つの`batch`）。送っている途中の実行は取り消さず、結果を書かせる。
+1時間の上限に達したHookを止める3つの文（1つの`batch`）。送っている途中の実行は取り消さず、結果を書かせる。
 
 ```sql
-UPDATE hooks SET enabled = 0, stopped_reason = 'hourly_limit', stopped_at = ?
-WHERE id = ? AND enabled = 1
-  AND EXISTS (SELECT 1 FROM executions WHERE <ACTIVE> AND +hook_id = ? AND status = 'pending' AND due_at <= ?);
+UPDATE hooks SET enabled = 0, stopped_reason = 'hourly_limit', stopped_at = ?4
+WHERE id = ?5 AND enabled = 1
+  AND EXISTS (SELECT 1 FROM executions WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at <= ?4);
 
-UPDATE executions SET status = 'cancelled', error_code = 'hourly_limit', finished_at = ?, updated_at = ?
-WHERE <ACTIVE> AND +hook_id = ? AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?) = 0;
+-- 上の止まったことのEventの文と同じ。?6と?7はnull
+
+UPDATE executions SET status = 'cancelled', error_code = 'hourly_limit', finished_at = ?4, updated_at = ?4
+WHERE <ACTIVE> AND hook_id = ?5 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?5) = 0;
 ```
