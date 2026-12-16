@@ -306,7 +306,7 @@ describe("前の middleware との違い", () => {
   const EXTRA: Record<string, string>[] = [{}, { "content-type": "text/plain", "sec-fetch-site": "cross-site" }]
   // 数万の要求を送るので、bun の既定の5秒では遅い機械で足りない
   const MANY = 60_000
-  const EXISTING = ["/", "/item", "/stats", "/api/items", "/api/links", "/webhook/github", "/__void/ping", "/__void/migrate/app", "/nothing", "/mcp"]
+  const EXISTING = ["/", "/item", "/stats", "/api/items", "/api/links", "/webhook/github", "/__void/ping", "/__void/migrate/app", "/nothing"]
 
   const respell = (path: string) => {
     const last = path.length - 1
@@ -386,7 +386,7 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
   const MCP_WHO: McpWho[] = ["oauth", "proposer", "token", "proposer-token", "nameless"]
   const ALL_WHO: Who[] = ["person", "api", "hook", "event", "unlisted", "nameless", "other-key", "broken", "none"]
   const withMcp = () => ({ ...env, CF_ACCESS_MCP_AUD: MCP_AUD, ACCESS_MCP_PROPOSERS: "owner@example.com,drafter.access" })
-  const mcp = (who: McpWho, method: string, path: string, vars = withMcp()) => ask(now, method, path, { ...mcpHeaders[who], ...JSON_BODY }, vars)
+  const mcp = (who: McpWho, method: string, path: string, vars: Record<string, string> = withMcp()) => ask(now, method, path, { ...mcpHeaders[who], ...JSON_BODY }, vars)
 
   test("/mcp の aud の JWT は、email があっても無くても agent にし、proposers にある呼び手だけに提案の権限を付ける", async () => {
     const callers: [McpWho, string | null, "read" | "propose"][] = [
@@ -430,6 +430,17 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
             } else expect({ path, method, who, status: answer.status }).toEqual({ path, method, who, status: 403 })
           }
     expect(reached).toBeGreaterThan(0)
+  })
+
+  test("access.mcp が無ければ、/mcp は誰がどう送っても、route の無い path と同じに判定する", async () => {
+    const gate = ({ passed, status, caller }: Answer) => ({ passed, caller, status: passed ? "passed" : status })
+    for (const method of METHODS)
+      for (const who of ALL_WHO)
+        for (const vars of [env, { ...env, DEV_NO_AUTH: "1" }]) {
+          const sent = { ...headers[who], ...JSON_BODY }
+          expect({ method, who, ...gate(await ask(now, method, "/mcp", sent, vars)) }).toEqual({ method, who, ...gate(await ask(now, method, "/nothing", sent, vars)) })
+        }
+    for (const who of MCP_WHO) expect({ who, ...gate(await mcp(who, "POST", "/mcp", env)) }).toEqual({ who, ...gate(await mcp(who, "POST", "/nothing", env)) })
   })
 
   test("access.mcp を足しても、/mcp の外の口の応答は変わらない", async () => {
