@@ -57,24 +57,42 @@ function judge(inherited: Verdict, patterns: Pattern[], depth: number): Verdict 
   return { exposed: rules.every((r) => r.exposed), untrusted: rules.some((r) => r.untrusted), forced }
 }
 
-/** 残す値を返す。何も残らなければ undefined。untrusted には、残した値のうち未信頼の値の path を、上から足す */
-function filter(value: Json, path: string[], verdict: Verdict, patterns: Pattern[], untrusted: string[]): Json | undefined {
+/** untrusted は残した値のうち未信頼の値の path、withheld は除いた値の path */
+type Marks = { untrusted: string[]; withheld: string[] }
+
+/**
+ * 残す値を返す。何も残らなければ undefined。marks に path を上から足す。
+ * 入れ物ごと除いたときは、中の path を並べずに入れ物の path だけを withheld に足す。中のキーの名前と数を出さないため
+ */
+function filter(value: Json, path: string[], verdict: Verdict, patterns: Pattern[], marks: Marks): Json | undefined {
   const depth = path.length
   const deeper = patterns.filter(({ segments }) => segments.length > depth)
   const shown = verdict.exposed || verdict.forced
   if (!isContainer(value) || deeper.length === 0) {
-    if (shown && verdict.untrusted) untrusted.push(path.join("."))
+    if (shown && verdict.untrusted) marks.untrusted.push(path.join("."))
+    if (!shown && value !== null) marks.withheld.push(path.join("."))
     return shown ? value : undefined
   }
+  const inner: Marks = { untrusted: marks.untrusted, withheld: [] }
   const visit = (key: string, child: Json) => {
     const next = under(deeper, depth, key)
-    return filter(child, [...path, key], judge(verdict, next, depth + 1), next, untrusted)
+    return filter(child, [...path, key], judge(verdict, next, depth + 1), next, inner)
   }
-  if (Array.isArray(value)) {
-    const kept = value.map((child, i) => visit(String(i), child))
-    // 番号がずれると、別の要素を読む
-    return shown || kept.some((child) => child !== undefined) ? kept.map((child) => child ?? null) : undefined
-  }
+  const left = Array.isArray(value) ? keptItems(value, shown, visit) : keptEntries(value, shown, visit)
+  if (left === undefined) marks.withheld.push(path.join("."))
+  else marks.withheld.push(...inner.withheld)
+  return left
+}
+
+type Visit = (key: string, child: Json) => Json | undefined
+
+function keptItems(value: Json[], shown: boolean, visit: Visit): Json[] | undefined {
+  const kept = value.map((child, i) => visit(String(i), child))
+  // 番号がずれると、別の要素を読む
+  return shown || kept.some((child) => child !== undefined) ? kept.map((child) => child ?? null) : undefined
+}
+
+function keptEntries(value: JsonObject, shown: boolean, visit: Visit): JsonObject | undefined {
   const kept = Object.entries(value).flatMap(([key, child]): [string, Json][] => {
     const left = visit(key, child)
     return left === undefined ? [] : [[key, left]]
@@ -92,7 +110,7 @@ const boundaryOf = (boundaries: Boundaries, source: Json | undefined): Boundary 
 /** source の決まりが無いか。AI の判定と MCP は、AiBoundaries にこれを聞き、true の source は type や id も AI に渡さない */
 export const isUnknownSource = (boundaries: Boundaries, source: Json | undefined): boolean => boundaryOf(boundaries, source) === undefined
 
-function exposeSide(root: "event" | "resource", value: JsonObject, boundary: Boundary | undefined, untrusted: string[]): JsonObject {
+function exposeSide(root: "event" | "resource", value: JsonObject, boundary: Boundary | undefined, marks: Marks): JsonObject {
   const patterns = under(boundary ? patternsOf(boundary) : [], 0, root)
   const verdict = judge(boundary ? NO_RULE : NO_BOUNDARY, patterns, 1)
   const kept = Object.entries(value).flatMap(([key, child]): [string, Json][] => {
@@ -100,7 +118,7 @@ function exposeSide(root: "event" | "resource", value: JsonObject, boundary: Bou
     if (OWN.includes(path)) return [[key, child]]
     const next = under(patterns, 1, key)
     const own = judge(verdict, next, 2)
-    const left = filter(child, [root, key], ALWAYS_EXPOSED.includes(path) ? { ...own, forced: true } : own, next, untrusted)
+    const left = filter(child, [root, key], ALWAYS_EXPOSED.includes(path) ? { ...own, forced: true } : own, next, marks)
     return left === undefined ? [] : [[key, left]]
   })
   return Object.fromEntries(kept)
@@ -112,20 +130,25 @@ function exposeSide(root: "event" | "resource", value: JsonObject, boundary: Bou
  * 決まりが無い source では、Source の中身を持つ値を1つも出さない
  */
 export function exposeScope<S extends Sides>(scope: S, boundaries: Boundaries): Exposed<S> {
-  const untrusted: string[] = []
+  const { scope: left, marks } = exposeMarked(scope, boundaries)
+  return { scope: left, untrusted: marks.untrusted }
+}
+
+function exposeMarked<S extends Sides>(scope: S, boundaries: Boundaries): { scope: S; marks: Marks } {
+  const marks: Marks = { untrusted: [], withheld: [] }
   return {
     scope: {
       ...scope,
-      event: exposeSide("event", scope.event, boundaryOf(boundaries, scope.event.source), untrusted),
-      resource: scope.resource && exposeSide("resource", scope.resource, boundaryOf(boundaries, scope.resource.source), untrusted),
+      event: exposeSide("event", scope.event, boundaryOf(boundaries, scope.event.source), marks),
+      resource: scope.resource && exposeSide("resource", scope.resource, boundaryOf(boundaries, scope.resource.source), marks),
     },
-    untrusted,
+    marks,
   }
 }
 
 /** Resource の値のうち、その source の決まりで出してよいものだけを返す。Hook の外で Resource を返す API が使う */
 export function exposeResource(resource: { source: string } & Record<string, Json>, boundaries: Boundaries): Record<string, Json> {
-  return exposeSide("resource", resource, boundaryOf(boundaries, resource.source), [])
+  return exposeSide("resource", resource, boundaryOf(boundaries, resource.source), { untrusted: [], withheld: [] })
 }
 
 /** 値が決まりで除かれたときの理由。「値が無い」と分けるため */
@@ -136,5 +159,5 @@ export function withheldReason(scope: Scope, boundaries: Boundaries, path: strin
 
 /** exposeScope が除いた値の path を、上から並べる。null の値と、値の無い path は入れない */
 export function withheldPaths(scope: Sides, boundaries: Boundaries): string[] {
-  throw new Error("まだ無い: #77")
+  return exposeMarked(scope, boundaries).marks.withheld
 }
