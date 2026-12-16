@@ -124,16 +124,16 @@ export async function withHookResults<R extends PendingRow>(exec: Executor, hook
   if (pending.length === 0) return
   const [found] = await exec.batch([{ sql: lookupSql(pending.length), params: [hookId, GITHUB_SOURCE, ...pending.map((r) => r.deliveryId)] }])
   const byDelivery = new Map((found.rows as HookFound[]).map((f) => [f.delivery_id, f]))
-  const writes = []
+  const copies: { row: R; copy: HookCopy }[] = []
   for (const row of pending) {
     const r = hookResultOf(byDelivery.get(row.deliveryId), hookId, now)
-    if ("note" in r) {
-      row.hook = r.note
-      continue
-    }
-    const c = r.copy
-    writes.push({ sql: COPY_SQL, params: [c.outcome, c.httpStatus, c.attempts, c.reason, c.runId, now, row.deliveryId] })
-    Object.assign(row, { outcome: c.outcome, httpStatus: c.httpStatus, attempts: c.attempts, reason: c.reason, runId: c.runId, updatedAt: now })
+    if ("note" in r) row.hook = r.note
+    else copies.push({ row, copy: r.copy })
   }
-  if (writes.length > 0) await exec.batch(writes)
+  if (copies.length === 0) return
+  const written = await exec.batch(copies.map(({ row, copy: c }) => ({ sql: COPY_SQL, params: [c.outcome, c.httpStatus, c.attempts, c.reason, c.runId, now, row.deliveryId] })))
+  // 読んだ後に受け口の経路が書き終えた行は D1 に残った値が正しい。手元だけ写すと、次に開いたときに表示が戻る
+  copies.forEach(({ row, copy: c }, i) => {
+    if (written[i].changes > 0) Object.assign(row, { outcome: c.outcome, httpStatus: c.httpStatus, attempts: c.attempts, reason: c.reason, runId: c.runId, updatedAt: now })
+  })
 }

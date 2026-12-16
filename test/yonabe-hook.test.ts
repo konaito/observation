@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { drizzle } from "drizzle-orm/bun-sqlite"
+import { Hono, type Handler } from "hono"
 import { d1Executor } from "../src/core/d1"
 import { hookResultOf, lookupSql, withHookResults, type HookFound } from "../src/server/yonabe-hook"
 import { migratedDatabase, sqliteD1 } from "./helpers/sqlite"
@@ -17,6 +18,7 @@ const current = new Proxy({} as ReturnType<typeof drizzle>, {
 })
 mock.module("void/db", () => ({ ...real, db: current }))
 const { linkYonabePr, startYonabe, yonabeRowsFor } = await import("../src/server/yonabe-db")
+const item = await import("../routes/item")
 
 const HOOK = "h_0123456789ab"
 const SECRETS = { YONABE_ACCESS_CLIENT_ID: "cid.access", YONABE_ACCESS_CLIENT_SECRET: "csec", YONABE_API_TOKEN: "yon_x" }
@@ -315,6 +317,7 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     const { binding } = sqliteD1(sqlite)
     await withHookResults(d1Executor(binding), HOOK, stale, NOW)
     expect(rowsOf()[0]).toMatchObject({ outcome: "accepted", run_id: "r_old" })
+    expect(stale[0]).toMatchObject({ outcome: "pending", runId: null })
   })
 
   test("YONABE_* の秘密の値が無くても、写した結果と run の id が出る。あれば run を読み直して PR とブランチを埋める", async () => {
@@ -383,5 +386,51 @@ describe("引き方", () => {
       run_id: null, run_state: null, result: null, hook_id: HOOK, enabled: 1, paused_until: null, stopped_reason: null, after_event_id: 0, active_since: 0, dispatched: 1,
     }
     expect(hookResultOf(found, HOOK, NOW)).toEqual({ copy: { outcome: "failed", httpStatus: null, attempts: 1, reason: "something", runId: null } })
+  })
+})
+
+describe("/item の表", () => {
+  async function page(env: Record<string, string>) {
+    sqlite.query("INSERT INTO events (delivery_id, event, action, repo, number, received_at, payload_bytes) VALUES ('e-1', 'issues', 'labeled', ?, 7, 0, 0)").run(REPO)
+    const app = new Hono()
+    app.get("/item", item.GET as unknown as Handler)
+    const { binding } = sqliteD1(sqlite)
+    const res = await app.request(`/item?repo=${REPO}&number=7`, {}, { ...BASE_ENV, ...env, DB: binding })
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    return [...html.matchAll(/<tr data-delivery="([^"]+)"([^>]*)>([\s\S]*?)<\/tr>/g)].map((m) => ({ delivery: m[1], attrs: m[2], cells: m[3].replace(/<[^>]+>/g, "|") }))
+  }
+
+  test("yonabe.hook があれば、写していない行に data-hook と文言を出し、写した行には出さない", async () => {
+    addHook()
+    dispatchedTo(1_000)
+    await label("d-copied", { YONABE_HOOK: HOOK })
+    await label("d-waiting", { YONABE_HOOK: HOOK })
+    addExecution(addEvent("d-copied"), { status: "sent", responseStatus: 202, runId: "r_1", runState: "queued" })
+    addExecution(addEvent("d-waiting"), { status: "waiting", approval: "pending" })
+    const rows = await page({ YONABE_HOOK: HOOK })
+    const waiting = rows.find((r) => r.delivery === "d-waiting")!
+    expect(waiting.attrs).toContain('data-outcome="pending"')
+    expect(waiting.attrs).toContain('data-hook="approval"')
+    expect(waiting.cells).toContain("Hook に任せた")
+    expect(waiting.cells).toContain("承認待ち")
+    expect(waiting.cells).not.toContain("送信中")
+    const copied = rows.find((r) => r.delivery === "d-copied")!
+    expect(copied.attrs).toContain('data-outcome="accepted"')
+    expect(copied.attrs).not.toContain("data-hook")
+    expect(copied.cells).toContain("受け付けた")
+    expect(copied.cells).toContain("r_1")
+  })
+
+  test("yonabe.hook が無ければ、pending の行は今までどおり「送信中」で、data-hook を付けない", async () => {
+    addHook()
+    sqlite
+      .query("INSERT INTO yonabe_requests (delivery_id, repo, number, target_repo, sender, outcome, attempts, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'pending', 0, 0, 0)")
+      .run(REPO, REPO)
+    addExecution(addEvent("d-1"), { status: "waiting", approval: "pending" })
+    const [row] = await page({})
+    expect(row.attrs).toBe(' data-outcome="pending" data-run-state=""')
+    expect(row.cells).toContain("送信中")
+    expect(row.cells).not.toContain("Hook")
   })
 })
