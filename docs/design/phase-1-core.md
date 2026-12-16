@@ -1,74 +1,83 @@
-# Phase 1 の設計: Resource、Event、Relation、Source Adapter
+# Phase 1の設計: Resource、Event、Relation、Source Adapter
 
-この文書は、[要件定義](../requirements.md)の Phase 1（Observation Core の抽象化）の設計である。対象の issue は #2 で、要件は REQ-01、REQ-03〜REQ-08 のうち Resource、Event、Relation、Source Adapter の共通化に当たる部分である。実装はこの文書の分け方（11章）で行う。
+この文書は、[要件定義](../requirements.md)のPhase 1（Observation Coreの抽象化）の設計である。対象のissueは#2で、要件はREQ-01、REQ-03〜REQ-08のうちResource、Event、Relation、Source Adapterの共通化に当たる部分である。実装はこの文書の分け方（11章）で行う。
 
 ## 1. 範囲
 
-Phase 1 で作るもの。
+Phase 1で作るもの。
 
-- Core の3つの表（resources、observation_events、resource_relations）と、そのマイグレーション
-- Core の型、書き込み、読み取り、Source を問わない受け口の関数（`src/core/`）
-- GitHub の Source Adapter（`src/sources/github/`）。いまの webhook の受け口は、既存の表を書いた後に Core の表も書く
-- 過去の行を Core の表へ写す台本（`scripts/backfill-core.ts`）
-- テスト用の2つ目の Adapter と、旧版と新版の応答を比べる台本
+- Coreの3つの表（resources、observation_events、resource_relations）と、そのマイグレーション
+- Coreの型、書き込み、読み取り、Sourceを問わない受け口の関数（`src/core/`）
+- GitHubのSource Adapter（`src/sources/github/`）。いまのwebhookの受け口は、既存の表を書いた後にCoreの表も書く
+- 過去の行をCoreの表へ写す台本（`scripts/backfill-core.ts`）
+- テスト用の2つ目のAdapterと、旧版と新版の応答を比べる台本
 
-Phase 1 で作らないもの。Hook、Polling、Cron、`POST /api/events`、外部への実行、AI の判定、新しい管理画面は作らない。`GET /api/resources` などの読み取りの API と、`routes/webhook/[source].ts` のような Source を問わない受け口の route も作らない（13章）。
+Phase 1で作らないもの。Hook、Polling、Cron、`POST /api/events`、外部への実行、AIの判定、新しい管理画面は作らない。`GET /api/resources`などの読み取りのAPIと、`routes/webhook/[source].ts`のようなSourceを問わない受け口のrouteも作らない（13章）。
 
-完了条件は #2 のとおりである。
+完了条件は#2のとおりである。
 
-- いまの GitHub の webhook、画面、/api/items、/api/links が、同じ入力に同じ結果を返す
-- 新しい観測対象を、Core のコードを変えずに Adapter を足すだけで扱えることを、テストで示す
-- 異なる観測対象の Resource 同士を関連付けられる
-- いまの版のデータが入った D1 に新しいマイグレーションを当て、既存の行が残り、共通の形でも読める
+- いまのGitHubのwebhook、画面、/api/items、/api/linksが、同じ入力に同じ結果を返す
+- 新しい観測対象を、Coreのコードを変えずにAdapterを足すだけで扱えることを、テストで示す
+- 異なる観測対象のResource同士を関連付けられる
+- いまの版のデータが入ったD1に新しいマイグレーションを当て、既存の行が残り、共通の形でも読める
 
 ## 2. 動かせない条件
 
-いまのコード、Void 1.14.0 の文書と実装、Cloudflare D1 の公式の文書から、次を前提にする。
+いまのコード、Void 1.14.0の文書と実装、Cloudflare D1の公式の文書から、次を前提にする。
 
-- webhook の応答は、既存の `events` の行の id を返す（`{"ok":true,"stored":true,"id":N}`）。この id の出どころは `events` への INSERT のまま残す
-- 断るときの応答と順番も変えない。503（secret が無い）、413、401、400（header が無い）、400（JSON でない）、202（許可していないアカウント）、200 の重複の順に判定する
-- `void deploy` は、マイグレーションを当ててから新しい Worker を出す。Worker の readiness が通らなければ前の版に戻すが、D1 は戻さない。`void project rollback` も D1 を戻さない。前の版のコードは、いつでも新しい D1 の上で動く必要がある
-- そのため、マイグレーションは表と索引を足すだけにする。既存の表の名前、列、NOT NULL、索引は変えない。Worker の vars、secret、binding（`DB`）の名前も変えない
-- Phase 1 の間、新版も events、items、item_meta、links、foreign_installations、yonabe_requests をいまと同じ中身で書き続ける。前の版に戻したとき、前の版の画面と API がそのまま読めるようにするためである
-- 本番のマイグレーションは、1つのファイルを1回の D1 の batch で流す（Void の `d1-handler` の実装）。D1 の1回の問い合わせの上限30秒は batch 全体にかかる
-- D1 の上限は、1文 100KB、束縛のパラメータ 100個、1行 2MB、1回の問い合わせ 30秒である。課金の rows written は、索引の行も1行と数える
+- webhookの応答は、既存の`events`の行のidを返す（`{"ok":true,"stored":true,"id":N}`）。このidの出どころは`events`へのINSERTのまま残す
+- 断るときの応答と順番も変えない。503（secretが無い）、413、401、400（headerが無い）、400（JSONでない）、202（許可していないアカウント）、200の重複の順に判定する
+- `void deploy`は、マイグレーションを当ててから新しいWorkerを出す。Workerのreadinessが通らなければ前の版に戻すが、D1は戻さない。`void project rollback`もD1を戻さない。前の版のコードは、いつでも新しいD1の上で動く必要がある
+- そのため、マイグレーションは表と索引を足すだけにする。既存の表の名前、列、NOT NULL、索引は変えない。Workerのvars、secret、binding（`DB`）の名前も変えない
+- Phase 1の間、新版もevents、items、item_meta、links、foreign_installations、yonabe_requestsをいまと同じ中身で書き続ける。前の版に戻したとき、前の版の画面とAPIがそのまま読めるようにするためである
+- 本番のマイグレーションは、1つのファイルを1回のD1のbatchで流す（Voidの`d1-handler`の実装）。D1の1回の問い合わせの上限30秒はbatch全体にかかる
+- D1の上限は、1文100KB、束縛のパラメータ100個、1行2MB、1回の問い合わせ30秒である。課金のrows writtenは、索引の行も1行と数える
 
 ## 3. 表の置き方の比較
 
 ### 3.1 比べた案
 
-- 案(a): Core の表を新しく足し、既存の表から写す。既存の表は GitHub の Adapter の表として残す
-- 案(b): 既存の events、items、links に列（source、type など）を足し、共通の形を兼ねさせる
-- 案(c): 既存の表の上に SQLite の view を作り、Core はそれを読む。新しい Source の行だけ新しい表に置く
+- 案(a): Coreの表を新しく足し、既存の表から写す。既存の表はGitHubのAdapterの表として残す
+- 案(b): 既存のevents、items、linksに列（source、typeなど）を足し、共通の形を兼ねさせる
+- 案(c): 既存の表の上にSQLiteのviewを作り、Coreはそれを読む。新しいSourceの行だけ新しい表に置く
 
 ### 3.2 比較
 
-| 軸 | 案(a) 新しい表 | 案(b) 既存の表に列を足す |
+| 軸 | 案(a)新しい表 | 案(b)既存の表に列を足す |
 | --- | --- | --- |
-| 既存の行の移し方 | 要約の列から INSERT で写す。payload は写さない | 足した列を UPDATE で埋める。行は payload ごと書き直される |
-| 移すときの書き込み量（手元の測定、5万行） | WAL 20.7MB、DB は 11.0MB 増える | WAL 195.7MB、DB の大きさは変わらない |
-| 1件の webhook の rows written | いまより5〜6行増える（3.3） | 新しい列に索引を張らなければ増えない |
-| 2つ目の Source の行 | Core の表にだけ入る。旧版の画面と API に出ない | items と events に入り、旧版の応答が変わる（手元で22の応答のうち4つが変わった） |
-| 異なる Source の間の関連 | resource_relations の id で持てる | links の4列が GitHub の repo と番号で NOT NULL なので持てない。NOT NULL を外すと表の作り直しになる |
+| 既存の行の移し方 | 要約の列からINSERTで写す。payloadは写さない | 足した列をUPDATEで埋める。行はpayloadごと書き直される |
+| 移すときのrows written（見積もり、5万行） | 約18.5万行。events 5万行が1行3つ（表と索引2つ）、resources 1万行が2つ、関連5千行が3つ | 約6万行。events 5万行とitems 1万行のUPDATEが1行1つ |
+| 移すときに書くバイト数（手元の測定、5万行） | WAL 20.7MB、DBは11.0MB増える | WAL 195.7MB、DBの大きさは変わらない |
+| 1件のwebhookのrows written | いまより5〜6行増える（3.3） | 新しい列に索引を張らなければ増えない |
+| 2つ目のSourceの行 | Coreの表にだけ入る。旧版の画面とAPIに出ない | itemsとeventsに入り、旧版の応答が変わる。手元ではeventsに1行入れただけで、22の応答のうち3つが変わった |
+| 異なるSourceの間の関連 | resource_relationsのidで持てる | linksの4列がGitHubのrepoと番号でNOT NULLなので持てない。NOT NULLを外すと表の作り直しになる |
 | 二重書きのずれ | 起きうる。台本を流し直せば既存の表に合わせて埋まる（8章） | 1行なので起きない |
-| 戻し方 | 前の版は新しい表を読まないので、そのまま動く | 前の版は source の列で絞らないので、2つ目の Source の行が画面に出る |
-| コードの量 | Core の書き込み、Adapter、写す台本が要る | 既存の問い合わせに source の絞り込みを足し、items の key の形も変える |
+| 戻し方 | 前の版は新しい表を読まないので、そのまま動く | 前の版はsourceの列で絞らないので、2つ目のSourceの行が画面に出る |
+| コードの量 | Coreの書き込み、Adapter、写す台本が要る | 既存の問い合わせにsourceの絞り込みを足し、itemsのkeyの形も変える |
 
-案(b)は、2つ目の Source の行を入れた時点で、旧版の `/?state=all`、`/?state=open`、`/api/items?kind=all&state=all`、`/stats` の応答が変わった（10.4）。戻したときに既存の応答を保てないので採らない。links は、GitHub の repo と番号の列が NOT NULL で、異なる Source の間の関連を持てない。表ごとに分けて評価しても、events と items と links のどれも案(b)では条件を満たさない。
+移すときのrows writtenは案(b)のほうが少ない。案(b)のUPDATEは1行を1行と数えるが、SQLiteはpayloadごと行を書き直すので、書くバイト数は案(a)の約10倍になる。
 
-案(c)は、Event の type を読むたびに SQL の CASE で作るので、type での絞り込みに索引が使えない。100MB を超える events を毎回すべて読むことになる。対応の決まりが SQL と TypeScript の2か所にでき、新しい Source の行は別の表になるので、読む側は union を書くことになる。これも採らない。
+決め手は、前の版に戻したときの応答である。案(b)では、2つ目のSourceの行を既存の表に入れた時点で、旧版の応答が変わる。表ごとに分けて確かめた（10.4）。
+
+- eventsだけに1行入れると、`/?state=all`と`/?state=open`の「最後に受けた時刻」と、`/stats`の件数が変わった
+- itemsとeventsに1行ずつ入れると、上の3つに`/api/items?kind=all&state=all`が加わった
+- linksは、GitHubのrepoと番号の4列がNOT NULLで、異なるSourceの間の関連を入れられない
+
+新版のコードはsourceの列で絞れても、戻した旧版は絞らない。events、items、linksのどれも、案(b)では2章の条件を満たさない。
+
+案(c)は、Eventのtypeを読むたびにSQLのCASEで作るので、typeでの絞り込みに索引が使えない。100MBを超えるeventsを毎回すべて読むことになる。対応の決まりがSQLとTypeScriptの2か所にでき、新しいSourceの行は別の表になるので、読む側はunionを書くことになる。これも採らない。
 
 案(a)を採る。
 
-### 3.3 1件の webhook で増える書き込み
+### 3.3 1件のwebhookで増える書き込み
 
-D1 は索引の行も rows written に数える。案(a)で1件の delivery が増やす行は次のとおりである。
+D1は索引の行もrows writtenに数える。案(a)で1件のdeliveryが増やす行を、手元のD1のbindingの`meta.rows_written`で1回測った（10.6）。
 
-- observation_events の INSERT: 表の1行、索引2つ、AUTOINCREMENT の sqlite_sequence の更新で、およそ4行
-- resources の upsert: 既にある行の更新なら1行、新しい行なら主キーの索引と合わせて2行
-- resource_relations の入れ直し: PR の本文を持つ delivery だけ。消す行と足す行が、それぞれ表と索引2つで3行ずつ
+- observation_eventsのINSERT: 4行（表、索引2つ、AUTOINCREMENTのsqlite_sequence）
+- resourcesのupsert: 新しい行なら2行、既にある行の更新なら1行
+- resource_relationsの入れ直し: PRの本文を持つdeliveryだけ。足す1行が3行、消す1行が1行だった
 
-PR の本文を持たない delivery では、合わせて5〜6行である。`routes/stats.tsx` のコメントのとおり events が1日に数千件増える導入先では、1日に1万〜3万行、1か月に30万〜90万行ほど増える。Workers Paid で月の料金に含まれる rows written は5,000万行である。この数字は見積もりで、手元の D1 は rows written を返さなかったので測っていない。
+PRの本文を持たないdeliveryでは、合わせて5〜6行である。`routes/stats.tsx`のコメントのとおりeventsが1日に数千件増える導入先では、1日に1万〜3万行、1か月に30万〜90万行ほど増える。Workers Paidで月の料金に含まれるrows writtenは5,000万行である。1日の件数は見積もりである。
 
 ## 4. 表の定義
 
@@ -78,23 +87,23 @@ PR の本文を持たない delivery では、合わせて5〜6行である。`r
 
 | 列 | 型 | 中身 |
 | --- | --- | --- |
-| id | text 主キー | `<source>:<external_id>`。例 `github:example/repo#12` |
-| source | text NOT NULL | Source の id。GitHub は `github` |
-| type | text NOT NULL | Source の中での種類。GitHub は `issue` か `pr` |
-| external_id | text NOT NULL | Source の中で一意の名前。GitHub は items.key と同じ `<owner>/<repo>#<number>` |
+| id | text、主キー | `<source>:<external_id>`。例`github:example/repo#12` |
+| source | text NOT NULL | Sourceのid。GitHubは`github` |
+| type | text NOT NULL | Sourceの中での種類。GitHubは`issue`か`pr` |
+| external_id | text NOT NULL | Sourceの中で一意の名前。GitHubはitems.keyと同じ`<owner>/<repo>#<number>` |
 | title | text | 題 |
-| url | text | 元のサービスでの URL |
-| state | text | GitHub は items.state と同じ値（open、closed、merged、deleted、transferred） |
-| data | text NOT NULL | 共通の列に入らない値の JSON。GitHub は `{"repo","number","author"}` |
-| created_at | integer | Source が作った時刻（UTC の Unix ミリ秒）。分からなければ null |
-| updated_at | integer NOT NULL | Source の更新時刻（ミリ秒）。古い版で上書きしないための比較に使う |
-| observed_at | integer NOT NULL | この行を最後に書いた Worker の時刻（ミリ秒） |
+| url | text | 元のサービスでのURL |
+| state | text | GitHubはitems.stateと同じ値（open、closed、merged、deleted、transferred） |
+| data | text NOT NULL | 共通の列に入らない値のJSON。GitHubは`{"repo":…,"number":…,"author":…}`をこのキーの順で書く |
+| created_at | integer | Sourceが作った時刻（UTCのUnixミリ秒）。分からなければnull |
+| updated_at | integer NOT NULL | Sourceの更新時刻（ミリ秒）。古い版で上書きしないための比較に使う |
+| observed_at | integer NOT NULL | この行を最後に書いたWorkerの時刻（ミリ秒）。GitHubはitems.last_received_atと同じ値 |
 
-- id を `<source>:<external_id>` と決めて作るので、関連の相手がまだ観測されていなくても id を指せる。いまの links も、items に無い issue を指せる
-- type を id に入れない。GitHub の本文の `Closes #12` からは、12 が issue か PR か分からないためである。GitHub では issue と PR が同じ番号の空間を使う
-- GitHub の external_id の repo は、REPO_ALIASES の stored の名前にする。items と links と同じ名前である
-- 時刻は Core の表ではすべて整数のミリ秒にする。Source ごとに ISO 8601 の書き方（秒まで、ミリ秒まで）が違っても、並べ替えと比較が正しくなる。読み取りの関数は、要件の型どおり ISO 8601 の文字列で返す
-- 索引は主キーだけにする。Source や更新時刻で一覧にする読み取りは Phase 1 に無い。後の Phase で `CREATE INDEX` を足しても表は作り直さない
+- idを`<source>:<external_id>`と決めて作るので、関連の相手がまだ観測されていなくてもidを指せる。いまのlinksも、itemsに無いissueを指せる
+- typeをidに入れない。GitHubの本文の`Closes #12`からは、12がissueかPRか分からないためである。GitHubではissueとPRが同じ番号の空間を使う
+- GitHubのexternal_idのrepoは、REPO_ALIASESのstoredの名前にする。itemsとlinksと同じ名前である
+- 時刻はCoreの表ではすべて整数のミリ秒にする。SourceごとにISO 8601の書き方（秒まで、ミリ秒まで）が違っても、並べ替えと比較が正しくなる。読み取りの関数は、要件の型どおりISO 8601の文字列で返す
+- 索引は主キーだけにする。Sourceや更新時刻で一覧にする読み取りはPhase 1に無い。後のPhaseで`CREATE INDEX`を足しても表は作り直さない
 
 ### 4.2 observation_events
 
@@ -102,51 +111,52 @@ PR の本文を持たない delivery では、合わせて5〜6行である。`r
 
 | 列 | 型 | 中身 |
 | --- | --- | --- |
-| id | integer 主キー AUTOINCREMENT | 追記の順の番号 |
-| source | text NOT NULL | Source の id |
-| type | text NOT NULL | `github.issue.created` の形（6章） |
-| dedup_key | text NOT NULL | 重複を見分ける鍵。GitHub は X-GitHub-Delivery |
-| resource_id | text | 結びつく Resource の id。無い Event（ping など）は null |
+| id | integer主キーAUTOINCREMENT | 追記の順の番号 |
+| source | text NOT NULL | Sourceのid |
+| type | text NOT NULL | `github.issue.created`の形（6章） |
+| dedup_key | text NOT NULL | 重複を見分ける鍵。GitHubはX-GitHub-Delivery |
+| resource_id | text | 結びつくResourceのid。無いEvent（pingなど）はnull |
 | actor | text | 変化を起こした人 |
 | occurred_at | integer NOT NULL | 変化が起きた時刻（ミリ秒） |
-| received_at | integer NOT NULL | Worker が受けた時刻（ミリ秒） |
-| before | text | 変化の前の値の JSON（6.3） |
-| after | text | 変化の後の値の JSON（6.3） |
-| payload | text | 受けた本文。Core の外に本文を持つ Source では null |
+| received_at | integer NOT NULL | Workerが受けた時刻（ミリ秒） |
+| before | text | 変化の前の値のJSON（6.3） |
+| after | text | 変化の後の値のJSON（6.3） |
+| payload | text | 受けた本文。Coreの外に本文を持つSourceではnull |
 
-- 索引は `(source, dedup_key)` の一意の索引と、`(resource_id, occurred_at)` の2つにする。後者は Resource ごとの履歴を、表を全部読まずに引くために使う
-- id を AUTOINCREMENT にするのは、行を消した後に同じ id が再び使われないようにするためである。Phase 2 で過去の Event を読み直すとき（REQ-08）、id を読み進めの位置に使える
-- GitHub の Event の payload は null にする。本文は既存の events.payload にあり、Adapter の `loadPayload` が delivery の id で読む。100MB を超える本文を写さない
-- 写した過去の行は、新版が出た後の行より大きい id を持つ。並べるときは occurred_at か received_at を使う
+- 索引は`(source, dedup_key)`の一意の索引と、`(resource_id, occurred_at)`の2つにする。後者はResourceごとの履歴を、表を全部読まずに引くために使う
+- idをAUTOINCREMENTにするのは、行を消した後に同じidが再び使われないようにするためである。Phase 2で過去のEventを読み直すとき（REQ-08）、idを読み進めの位置に使える
+- GitHubのEventのpayloadはnullにする。本文は既存のevents.payloadにあり、Adapterの`loadPayload`がdeliveryのidで読む。100MBを超える本文を写さない
+- 写した過去の行は、新版が出た後の行より大きいidを持つ。並べるときはoccurred_atかreceived_atを使う
+- `ON CONFLICT DO NOTHING`と`INSERT OR IGNORE`は、入れなかった行の分もAUTOINCREMENTの番号を進める（手元で確かめた）。写すSQLは`NOT EXISTS`で既にある行を先に除き、番号を進めない。`ingest`が受けた重複は番号を1つ進めるが、idに抜けができるだけである
 
 ### 4.3 resource_relations
 
-Resource の間の関連を持つ（REQ-05）。
+Resourceの間の関連を持つ（REQ-05）。
 
 | 列 | 型 | 中身 |
 | --- | --- | --- |
-| from_id | text NOT NULL | 関連を言っている側の Resource の id（PR の本文なら PR） |
-| origin | text NOT NULL | 関連をどこから導いたか。入れ直す範囲の鍵になる。GitHub の PR の本文は `github.body` |
-| to_id | text NOT NULL | 指されている側の Resource の id |
+| from_id | text NOT NULL | 関連を言っている側のResourceのid（PRの本文ならPR） |
+| origin | text NOT NULL | 関連をどこから導いたか。入れ直す範囲の鍵になる。GitHubのPRの本文は`github.body` |
+| to_id | text NOT NULL | 指されている側のResourceのid |
 | type | text NOT NULL | 関連の種類（7章） |
 
-- 主キーは `(from_id, origin, to_id, type)`。from_id から引く読み取りと、`(from_id, origin)` で消す入れ直しの両方にこの索引を使う
-- `(to_id)` の索引を張る。いまの `/api/links?issue=` と同じ向きの読み取りに使う
-- origin を主キーに入れるのは、REQ-02 の Manual（人や AI が明示的に登録する）や別の Source が同じ Resource から関連を足しても、PR の本文の入れ直しがそれを消さないようにするためである。後から主キーを変えると表の作り直しになるので、いま入れる
+- 主キーは`(from_id, origin, to_id, type)`。from_idから引く読み取りと、`(from_id, origin)`で消す入れ直しの両方にこの索引を使う
+- `(to_id)`の索引を張る。いまの`/api/links?issue=`と同じ向きの読み取りに使う
+- originを主キーに入れるのは、REQ-02のManual（人やAIが明示的に登録する）や別のSourceが同じResourceから関連を足しても、PRの本文の入れ直しがそれを消さないようにするためである。後から主キーを変えると表の作り直しになるので、いま入れる
 
 ### 4.4 Source
 
-Phase 1 では Source の表を作らない。Source はコードの Adapter として登録し、各表の source の列は文字列で持つ。Phase 1 の Source には、実行時に変える設定が無い。GitHub の秘密の値は、いまどおり Worker の secret（`GITHUB_WEBHOOK_SECRET`）にある。REQ-01 の登録や、Source ごとの認証情報（12章の非機能要件）が要る Phase で、`sources` の表を、主キーを既存の source の値（`github`）に合わせて足す。既存の行は書き換えない。
+Phase 1ではSourceの表を作らない。SourceはコードのAdapterとして登録し、各表のsourceの列は文字列で持つ。Phase 1のSourceには、実行時に変える設定が無い。GitHubの秘密の値は、いまどおりWorkerのsecret（`GITHUB_WEBHOOK_SECRET`）にある。REQ-01の登録や、Sourceごとの認証情報（12章の非機能要件）が要るPhaseで、`sources`の表を、主キーを既存のsourceの値（`github`）に合わせて足す。既存の行は書き換えない。
 
 ### 4.5 マイグレーション
 
-`db/schema.ts` に3つの表を足して `bunx void db generate` を走らせると、CREATE TABLE と CREATE INDEX だけの SQL が1つできる。手元で作った SQL を [10章](#10-手元で確かめた結果)の確認に使った。マイグレーションでは行を写さない。写すのは8章の台本である。
+`db/schema.ts`に3つの表を足して`bunx void db generate`を走らせると、CREATE TABLEとCREATE INDEXだけのSQLが1つできる。手元で作ったSQLを[10章](#10-手元で確かめた結果)の確認に使った。マイグレーションでは行を写さない。写すのは8章の台本である。
 
-## 5. Source Adapter のインターフェース
+## 5. Source Adapterのインターフェース
 
 ### 5.1 型
 
-`src/core/types.ts` に置く。
+`src/core/types.ts`に置く。
 
 ```ts
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
@@ -198,287 +208,291 @@ export type SourceAdapter<Env, Accepted> = {
 }
 ```
 
-- `accept` は受け口の認証（署名の確認）と本文の読み取りを行い、DB に触らない。断るときの status と本文を Adapter が決める。GitHub は2章の順と文言をそのまま返す
-- `normalize` は受け取った1件を Event と Resource と Relation の下書きにし、DB に触らない。1件から複数の Resource を返してよい（GitHub の transferred は移した元と移し先の2つ）
-- 重複の鍵は `EventDraft.dedupKey` で Adapter が決める
-- `statesKeptOnTie` は、同じ updatedAt の下書きが後から来ても上書きしない state である。GitHub は `["transferred"]` にする。いまの items の決まりと同じで、移した issue の行が同じ時刻の別の delivery で open に戻らないようにするためである
-- `loadPayload` は、本文を Core の外に持つ Source だけが書く
+- `accept`は受け口の認証（署名の確認）と本文の読み取りを行い、DBに触らない。断るときのstatusと本文をAdapterが決める。GitHubは2章の順と文言をそのまま返す
+- `normalize`は受け取った1件をEventとResourceとRelationの下書きにし、DBに触らない。1件から複数のResourceを返してよい（GitHubのtransferredは移した元と移し先の2つ）
+- 重複の鍵は`EventDraft.dedupKey`でAdapterが決める
+- `statesKeptOnTie`は、同じupdatedAtの下書きが後から来ても上書きしないstateである。GitHubは`["transferred"]`にする。いまのitemsの決まりと同じで、移したissueの行が同じ時刻の別のdeliveryでopenに戻らないようにするためである
+- `loadPayload`は、本文をCoreの外に持つSourceだけが書く。Coreの`readEvents`は、payloadがnullの行についてこれを呼び、REQ-06のpayloadを返す
 
-### 5.2 Core の関数
+### 5.2 Coreの関数
 
 | ファイル | 関数 | 中身 |
 | --- | --- | --- |
-| `src/core/ids.ts` | `resourceId(source, externalId)` | `<source>:<externalId>` を返す |
-| `src/core/store.ts` | `planRecord(adapter, observation, receivedAt)` | 書き込みの文の列を作る純粋な関数。1件の delivery を1回の batch にする |
-| `src/core/store.ts` | `record(exec, adapter, observation, receivedAt)` | 上の文を流し、Event ごとの新規か重複か、Resource ごとの書いたか書かなかったかを返す |
-| `src/core/store.ts` | `readResource`、`readEvents`、`readRelations` | 共通の形で読む。履歴は `(resource_id, occurred_at)`、関連は主キーと `(to_id)` の索引で引き、件数に上限を付ける |
-| `src/core/store.ts` | `assertD1Limits(statement)` | 束縛が 100 個、文が 100KB を超える文を、流す前に投げる |
-| `src/core/intake.ts` | `ingest(adapter, request, env, exec, receivedAt)` | `accept`、`normalize`、`record` を順に呼び、status と本文を返す |
-| `src/core/d1.ts` | `d1Executor(binding)` | D1 の binding の `batch` で `Executor` を作る |
+| `src/core/ids.ts` | `resourceId(source, externalId)` | `<source>:<externalId>`を返す |
+| `src/core/store.ts` | `planRecord(adapter, observation, receivedAt)` | 書き込みの文の列を作る純粋な関数。1件のdeliveryを1回のbatchにする |
+| `src/core/store.ts` | `record(exec, adapter, observation, receivedAt)` | 上の文を流し、Eventごとの新規か重複か、Resourceごとの書いたか書かなかったかを返す |
+| `src/core/store.ts` | `readResource`、`readEvents`、`readRelations` | 共通の形で読む。履歴は`(resource_id, occurred_at)`、関連は主キーと`(to_id)`の索引で引き、件数に上限を付ける。`readEvents`はAdapterを引数に取り、`loadPayload`でpayloadを埋める |
+| `src/core/store.ts` | `assertD1Limits(statement)` | 束縛が100個、文が100KBを超える文を、流す前に投げる |
+| `src/core/intake.ts` | `ingest(adapter, request, env, exec, receivedAt)` | `accept`、`normalize`、`record`を順に呼び、statusと本文を返す |
+| `src/core/d1.ts` | `d1Executor(binding)` | D1のbindingの`batch`で`Executor`を作る |
 
-`record` の1回の batch の中身は次の順である。
+`record`の1回のbatchの中身は次の順である。
 
-1. Event ごとに `INSERT ... ON CONFLICT(source, dedup_key) DO NOTHING RETURNING id`
-2. Resource ごとに upsert。`excluded.updated_at >= resources.updated_at` のときだけ書く。同じ updated_at で、いまの state が `statesKeptOnTie` にあれば state を残す。created_at は `coalesce(excluded.created_at, resources.created_at)` にし、null で消さない
-3. `relationSets` の組ごとに、`(from_id, origin)` の行を消して入れ直す。消す文と足す文には「resources のいまの updated_at がこの下書きの updatedAt と等しい」という条件を付ける。古い delivery は2で書かれないので、関連も入れ直さない。足す文は1文24行まで（4列と条件の2つで束縛が100以内）
+1. Eventごとに`INSERT ... ON CONFLICT(source, dedup_key) DO NOTHING RETURNING id`
+2. Resourceごとにupsert。`excluded.updated_at >= resources.updated_at`のときだけ書く。同じupdated_atで、いまのstateが`statesKeptOnTie`にあればstateを残す。created_atは`coalesce(excluded.created_at, resources.created_at)`にし、nullで消さない
+3. `relationSets`の組ごとに、`(from_id, origin)`の行を消して入れ直す。消す文と足す文には「resourcesのいまのupdated_atがこの下書きのupdatedAtと等しい」という条件を付ける。古いdeliveryは2で書かれないので、関連も入れ直さない。足す文は1文24行まで（4列と条件の2つで束縛が100以内）
 
-D1 の batch は1つの transaction として流れる。2と3が同じ batch にあるので、新しい版の関連を古い版の delivery が後から上書きすることはない。いまの links にはこの順の決まりが無く、古い delivery の入れ直しが後から流れうる。このずれは8章の台本が links に合わせて直す。
+D1のbatchは1つのtransactionとして流れる。2と3が同じbatchにあるので、新しい版の関連を古い版のdeliveryが後から上書きすることはない。いまのlinksにはこの順の決まりが無く、古いdeliveryの入れ直しが後から流れうる。このずれは8章の台本がlinksに合わせて直す。
 
-### 5.3 Core と GitHub の Adapter の線
+### 5.3 CoreとGitHubのAdapterの線
 
-`src/core/` には Source の名前を書かない。`src/core/` の中に `github` の文字列が無いことと、`src/core/` が `src/sources/` と `src/server/` を import しないことを、テストで確かめる（11章の issue 2）。
+`src/core/`にはSourceの名前を書かない。`src/core/`の中に`github`の文字列が無いことと、`src/core/`が`src/sources/`と`src/server/`をimportしないことを、テストで確かめる（11章のissue 2）。
 
-GitHub だけの決まりは、次の場所に残す。
+GitHubだけの決まりは、次の場所に残す。
 
 | 決まり | 置き場 |
 | --- | --- |
-| X-Hub-Signature-256 の確認、本文の大きさ、header、JSON の読み取り | `src/sources/github/adapter.ts` の `accept` |
-| ALLOWED_ACCOUNTS と foreign_installations | `routes/webhook/github.ts`（いまのまま） |
+| X-Hub-Signature-256の確認、本文の大きさ、header、JSONの読み取り | `src/sources/github/adapter.ts`の`accept` |
+| ALLOWED_ACCOUNTSとforeign_installations | `routes/webhook/github.ts`（いまのまま） |
 | 既存の表（events、items、item_meta、links）への書き込み | `routes/webhook/github.ts`（いまのまま） |
-| REPO_ALIASES の stored の名前 | `src/sources/github/map.ts` が external_id に使う |
-| PR の本文からの参照の抜き出し（BARE_REF_REPOS、IGNORED_REF_PREFIXES） | `src/server/links.ts` の `extractLinks` を `map.ts` から呼ぶ |
-| transferred の移し先の行と、同じ時刻で open に戻さない決まり | `map.ts` が2つ目の Resource を返し、`statesKeptOnTie` で止める |
-| closed_at と merged_at の「キーが無ければ上書きしない」 | items にだけある。Phase 1 の Resource はこの2つを持たない |
-| Yonabe | `routes/webhook/github.ts` と `src/server/yonabe*.ts`（いまのまま） |
-| 900KB を超える本文を null にする決まり | 既存の events の書き込み（いまのまま）。Core の payload はいつも null |
+| REPO_ALIASESのstoredの名前 | `src/sources/github/map.ts`がexternal_idに使う |
+| PRの本文からの参照の抜き出し（BARE_REF_REPOS、IGNORED_REF_PREFIXES） | `src/server/links.ts`の`extractLinks`を`map.ts`から呼ぶ |
+| transferredの移し先の行と、同じ時刻でopenに戻さない決まり | `map.ts`が2つ目のResourceを返し、`statesKeptOnTie`で止める |
+| closed_atとmerged_atの「キーが無ければ上書きしない」 | itemsにだけある。Phase 1のResourceはこの2つを持たない |
+| Yonabe | `routes/webhook/github.ts`と`src/server/yonabe*.ts`（いまのまま） |
+| 900KBを超える本文をnullにする決まり | 既存のeventsの書き込み（いまのまま）。Coreのpayloadはいつもnull |
 
-`src/server/github.ts`、`links.ts`、`repos.ts` は動かさない。動かすと既存の route の import がすべて変わるためである。`src/sources/github/` はそれらを import して使う。
+`src/server/github.ts`、`links.ts`、`repos.ts`は動かさない。動かすと既存のrouteのimportがすべて変わるためである。`src/sources/github/`はそれらをimportして使う。
 
-### 5.4 GitHub の受け口の流れ
+### 5.4 GitHubの受け口の流れ
 
-`routes/webhook/github.ts` は次の順にする。
+`routes/webhook/github.ts`は次の順にする。
 
-1. `github.accept` で断るものを断る（いまと同じ status と本文を、`c.json` で返す）
-2. いまの処理をそのまま行う。許可していないアカウント、events の INSERT と重複、items、item_meta、links、transferred、Yonabe
-3. 重複でなければ、2の Yonabe の前に `record(d1Executor(env.DB), github, github.normalize(...), now)` を呼ぶ。失敗は `console.error` に残し、応答は変えない
+1. `github.accept`で断るものを断る（いまと同じstatusと本文を、`c.json`で返す）
+2. いまの処理をそのまま行う。許可していないアカウント、eventsのINSERTと重複、items、item_meta、links、transferred、Yonabe
+3. 重複でなければ、2のYonabeの前に`record(d1Executor(env.DB), github, github.normalize(...), now)`を呼ぶ。`now`はeventsとitemsに書いたのと同じ値を渡す。失敗は`console.error`に残し、応答は変えない
 
-Core の書き込みは応答の前に同期で行う。`waitUntil` に回すと、手元の開発サーバーに ExecutionContext が無く、試験で順番が変わるためである。増える時間は D1 の batch の1往復である。
+Coreの書き込みは応答の前に同期で行う。`waitUntil`に回すと、手元の開発サーバーにExecutionContextが無く、試験で順番が変わるためである。増える時間はD1のbatchの1往復である。
 
-2つ目の Adapter は `ingest` を通す。`ingest` の応答は、受けた Event が1件でも新しければ `{"ok":true,"stored":true}`、全部が重複なら `{"ok":true,"stored":false,"reason":"duplicate"}` にする。
+2つ目のAdapterは`ingest`を通す。`ingest`の応答は、受けたEventが1件でも新しければ`{"ok":true,"stored":true}`、全部が重複なら`{"ok":true,"stored":false,"reason":"duplicate"}`にする。
 
 ## 6. Event
 
-### 6.1 type の名前
+### 6.1 typeの名前
 
-`<source>.<Resource の type>.<動き>` の形にする。GitHub の Event の type は、既存の events の列（event、action、kind、state）だけから決まる。
+`<source>.<Resource の type>.<動き>`の形にする。GitHubのEventのtypeは、既存のeventsの列（event、action、kind、state）だけから決まる。
 
-| GitHub の event | action | 条件 | type |
+| GitHubのevent | action | 条件 | type |
 | --- | --- | --- | --- |
 | issues | opened | | `github.issue.created` |
-| issues | それ以外 | | `github.issue.<action>`（closed、reopened、edited、labeled、transferred、deleted など） |
+| issues | それ以外 | | `github.issue.<action>`（closed、reopened、edited、labeled、transferred、deletedなど） |
 | pull_request | opened | | `github.pr.created` |
-| pull_request | closed | state が merged | `github.pr.merged` |
+| pull_request | closed | stateがmerged | `github.pr.merged` |
 | pull_request | closed | それ以外 | `github.pr.closed` |
-| pull_request | それ以外 | | `github.pr.<action>`（edited、synchronize、reopened、labeled など） |
-| issue_comment | created、edited、deleted | issue へのコメント | `github.issue.comment_<action>` |
-| issue_comment | 同上 | PR へのコメント | `github.pr.comment_<action>` |
-| pull_request_review | submitted など | | `github.pr.review_<action>` |
-| pull_request_review_comment | created など | | `github.pr.review_comment_<action>` |
-| 上に無い event で、issue か PR に結びつくもの | | | `github.<kind>.<event から issue_ か pull_request_ を除いた名前>_<action>` |
+| pull_request | それ以外 | | `github.pr.<action>`（edited、synchronize、reopened、labeledなど） |
+| issue_comment | created、edited、deleted | issueへのコメント | `github.issue.comment_<action>` |
+| issue_comment | 同上 | PRへのコメント | `github.pr.comment_<action>` |
+| pull_request_review | submittedなど | | `github.pr.review_<action>` |
+| pull_request_review_comment | createdなど | | `github.pr.review_comment_<action>` |
+| 上に無いeventで、issueかPRに結びつくもの | | | `github.<kind>.<event から issue_ か pull_request_ を除いた名前>_<action>` |
 | ping | なし | | `github.ping` |
-| installation、installation_repositories | created、added など | | `github.<event>.<action>` |
-| 上に無い event で、issue か PR に結びつかないもの | | | `github.<event>`。action があれば `.<action>` を付ける |
+| installation、installation_repositories | created、addedなど | | `github.<event>.<action>` |
+| 上に無いeventで、issueかPRに結びつかないもの | | | `github.<event>`。actionがあれば`.<action>`を付ける |
 
 - 表に無い組み合わせも、最後の2行のどちらかに必ず当たる
-- issues と pull_request で action が無いときは `unknown` を置く
-- merged は action ではない。いまの `summarize` が出す state（pull_request.merged か merged_at を見る）で決める
-- 「issue か PR に結びつく」は、いまの events.kind が null でないことと同じである
+- issuesとpull_requestでactionが無いときは`unknown`を置く
+- mergedはactionではない。いまの`summarize`が出すstate（pull_request.mergedかmerged_atを見る）で決める
+- 「issueかPRに結びつく」は、いまのevents.kindがnullでないことと同じである
 
-### 6.2 重複の鍵と古い delivery
+### 6.2 重複の鍵と古いdelivery
 
-- 重複の鍵は X-GitHub-Delivery で、`(source, dedup_key)` の一意の索引で止める。GitHub の再送は同じ delivery の id で来る
-- 既存の events がすでに重複の判定をしているので、GitHub の受け口では重複の delivery の Core への書き込みは起きない。Core の一意の索引は、写す台本と2つ目の Adapter のためにある
-- GitHub の updated_at が古い delivery も、Event としては積む（いまの events と同じ）。Resource は上書きせず、関連も入れ直さない（5.2）
-- occurred_at は、issue か PR に結びつく Event では GitHub の updated_at、結びつかない Event では received_at にする
+- 重複の鍵はX-GitHub-Deliveryで、`(source, dedup_key)`の一意の索引で止める。GitHubの再送は同じdeliveryのidで来る
+- 既存のeventsがすでに重複の判定をしているので、GitHubの受け口では重複のdeliveryのCoreへの書き込みは起きない。Coreの一意の索引は、写す台本と2つ目のAdapterのためにある
+- GitHubのupdated_atが古いdeliveryも、Eventとしては積む（いまのeventsと同じ）。Resourceは上書きせず、関連も入れ直さない（5.2）
+- occurred_atは、issueかPRに結びつくEventではGitHubのupdated_at、結びつかないEventではreceived_atにする
 
-### 6.3 before と after
+### 6.3 beforeとafter
 
-- after は、issue か PR に結びつく Event で `{"title": <題>, "state": <状態>}` にする。値はその delivery が送ってきたもので、D1 のいまの行ではない。古い delivery の after は、その時点の値になる
-- before は、GitHub が `changes.title.from` を送ってきたときだけ `{"title": <前の題>}` にし、それ以外は null にする。前の state は Event の type から分かるので入れない
-- 本文、ラベル、assignee は before と after に入れない。それぞれ payload と item_meta にある
-- after と before を DB を読まずに決めるので、届く順が前後しても、写す台本で作っても、同じ値になる。ただし写した過去の行の before はいつも null である。写すときに payload を読まないためである
+- afterは、issueかPRに結びつくEventで`{"title": <題>, "state": <状態>}`にする。値はそのdeliveryが送ってきたもので、D1のいまの行ではない。古いdeliveryのafterは、その時点の値になる
+- beforeは、GitHubが`changes.title.from`を送ってきたときだけ`{"title": <前の題>}`にし、それ以外はnullにする。前のstateはEventのtypeから分かるので入れない
+- 本文、ラベル、assigneeはbeforeとafterに入れない。それぞれpayloadとitem_metaにある
+- afterとbeforeをDBを読まずに決めるので、届く順が前後しても、写す台本で作っても、同じ値になる。ただし写した過去の行のbeforeはいつもnullである。写すときにpayloadを読まないためである
 
 ## 7. Relation
 
 ### 7.1 種類と向き
 
-- 向きは、関連を言っている Resource から、指されている Resource へ向ける。PR の本文が issue を指すなら、from が PR、to が issue である
-- GitHub の種類は、いまの links.kind と同じ `closes`、`refs`、`mention` にする。名前を変えると、写すときと比べるときに対応表が要るためである。要件の例（generated、derived_from、resolved_by など）は、それぞれの Source が同じ形で使う
-- origin は `github.body` にする
+- 向きは、関連を言っているResourceから、指されているResourceへ向ける。PRの本文がissueを指すなら、fromがPR、toがissueである
+- GitHubの種類は、いまのlinks.kindと同じ`closes`、`refs`、`mention`にする。名前を変えると、写すときと比べるときに対応表が要るためである。要件の例（generated、derived_from、resolved_byなど）は、それぞれのSourceが同じ形で使う
+- originは`github.body`にする
 
-### 7.2 いまの links の決まりを保つ
+### 7.2 いまのlinksの決まりを保つ
 
-| いまの links の決まり | 共通の形での置き場 |
+| いまのlinksの決まり | 共通の形での置き場 |
 | --- | --- |
-| PR の本文を持つ delivery を受けるたびに、その PR の行を全部消して入れ直す | ResourceDraft.relationSets に origin `github.body` の組を渡すと、`(from_id, origin)` の行を入れ直す。本文に参照が無ければ relations を `[]` にする |
-| 本文のキーが無い payload では触らない | relationSets を渡さない |
-| items を書かなかった古い delivery では触らない | 5.2 の updated_at の条件 |
-| 同じ issue を何度も書いた PR は強い方の1行 | `extractLinks` がいまどおり1行にする |
-| 指す issue が items に無くてもよい | to_id は id の文字列で、resources の行が無くてもよい |
+| PRの本文を持つdeliveryを受けるたびに、そのPRの行を全部消して入れ直す | ResourceDraft.relationSetsにorigin `github.body`の組を渡すと、`(from_id, origin)`の行を入れ直す。本文に参照が無ければrelationsを`[]`にする |
+| 本文のキーが無いpayloadでは触らない | relationSetsを渡さない |
+| itemsを書かなかった古いdeliveryでは触らない | 5.2のupdated_atの条件 |
+| 同じissueを何度も書いたPRは強い方の1行 | `extractLinks`がいまどおり1行にする |
+| 指すissueがitemsに無くてもよい | to_idはidの文字列で、resourcesの行が無くてもよい |
 
-### 7.3 異なる Source の間の関連
+### 7.3 異なるSourceの間の関連
 
-to_id は `<source>:<external_id>` なので、別の Source の Resource も指せる。テスト用の Adapter は、`test:thing-1` から `github:example/repo#1` への `refs` を書き、`readRelations("github:example/repo#1")` の to の側にそれが出ることを確かめる（11章の issue 2）。
+to_idは`<source>:<external_id>`なので、別のSourceのResourceも指せる。テスト用のAdapterは、`test:thing-1`から`github:example/repo#1`への`refs`を書き、`readRelations("github:example/repo#1")`のtoの側にそれが出ることを確かめる（11章のissue 2）。
 
-別の Source が GitHub の Resource を指すとき、id の作り方（stored の repo の名前）を知っている必要がある。GitHub の URL から id を作る関数は、実際の2つ目の Source を足す Phase 4 で GitHub の Adapter に足す。
+別のSourceがGitHubのResourceを指すとき、idの作り方（storedのrepoの名前）を知っている必要がある。GitHubのURLからidを作る関数は、実際の2つ目のSourceを足すPhase 4でGitHubのAdapterに足す。
 
 ## 8. 移し方
 
 ### 8.1 順番
 
-1. 新しい版を出す。`void deploy` がマイグレーション（表と索引を足すだけ）を当て、その後に新しい Worker を出す。当ててから出るまでの間は前の版が動き、既存の表だけを書く
-2. 新しい版が、既存の表と Core の表の両方を書き始める
-3. `bun scripts/backfill-core.ts --remote` で、Core の表に無い分と古い分を数える。`--apply` を付けると写す。何度流してもよい
-4. 前の版に戻したとき（8.4）と、Core の書き込みが失敗した `console.error` を見たときも、3を流し直す
+1. 新しい版を出す。`void deploy`がマイグレーション（表と索引を足すだけ）を当て、その後に新しいWorkerを出す。当ててから出るまでの間は前の版が動き、既存の表だけを書く
+2. 新しい版が、既存の表とCoreの表の両方を書き始める
+3. `bun scripts/backfill-core.ts --remote`で、Coreの表に無い分と古い分を数える。`--apply`を付けると写す。何度流してもよい
+4. 前の版に戻したとき（8.4）と、Coreの書き込みが失敗した`console.error`を見たときも、3を流し直す
 
 ### 8.2 写し方
 
-写す台本は既存の表を正とし、SQL の文で D1 の中で写す。payload は読まない。手元で使った文は付録 A にある。
+写す台本は既存の表を正とし、SQLの文でD1の中で写す。payloadは読まない。手元で使った文は付録Aにある。
 
-- events から observation_events へ。id の範囲（1文5,000行）ごとに `INSERT OR IGNORE ... SELECT ... FROM events`。台本を始めた時点の最大の id までを写す。それより後の行は新しい版が書いている
-- items から resources へ。key の範囲（1文1,000行）ごとに upsert。条件は5.2の2と同じで、古い版では書かない。同じ版で中身も同じなら書かない
-- links から resource_relations へ。links に無い `github.body` の行を消す文と、links の行を `INSERT OR IGNORE` で足す文の2つ。どちらも1文の中で links のいまの中身を読むので、途中で webhook が links を書き換えても、最後は links と同じになる
+- eventsからobservation_eventsへ。idの範囲（1文5,000行）ごとに`INSERT OR IGNORE ... SELECT ... FROM events WHERE ... AND NOT EXISTS (...)`。台本を始めた時点の最大のidまでを写す。それより後の行は新しい版が書いている
+- itemsからresourcesへ。keyの範囲（1文1,000行）ごとにupsert。条件は5.2の2と同じで、古い版では書かない。同じ版で中身も同じなら書かない
+- linksからresource_relationsへ。linksに無い`github.body`の行を消す文と、linksの行を`INSERT OR IGNORE`で足す文の2つ。どちらも1文の中でlinksのいまの中身を読むので、途中でwebhookがlinksを書き換えても、最後はlinksと同じになる
 
-1回目と2回目で結果は同じになり、2回目の changes は0になる（10.3）。
+1回目と2回目で結果は同じになり、2回目のchangesは0になる（10.3）。
 
-SQL での対応（type、id、after）は、`src/sources/github/map.ts` の TypeScript の対応と同じでなければならない。同じ行を両方に通して比べるテストを置く（11章の issue 3）。
+SQLでの対応（type、id、after）は、`src/sources/github/map.ts`のTypeScriptの対応と同じでなければならない。同じ行を両方に通して比べるテストを置く（11章のissue 3）。
 
 ### 8.3 途中で止まったとき
 
 - 写す台本はどの文で止まっても、既存の表には書かないので、既存の機能は動き続ける。流し直せば続きから埋まる
-- Core の書き込みが失敗しても、既存の表はもう書き終わっていて、応答も変わらない。欠けた行は8.1の3で埋まる
-- Core の表が欠けていても、Phase 1 では画面も API も Core の表を読まない
+- Coreの書き込みが失敗しても、既存の表はもう書き終わっていて、応答も変わらない。欠けた行は8.1の3で埋まる
+- Coreの表が欠けていても、Phase 1では画面もAPIもCoreの表を読まない
 
 ### 8.4 戻すとき
 
-- `void project rollback` で前の版の Worker に戻す。D1 は戻さない。前の版は Core の表を読まず、既存の表をいまどおり書くので、そのまま動く（10.5）
-- 戻している間の webhook は既存の表にだけ入る。再び新しい版を出した後に8.1の3を流すと、欠けた Event、古い Resource、links と違う関連が埋まる（10.5）
-- コードを前のコミットに戻して出し直すときは、`db/migrations/` の新しいファイルと `db/schema.ts` の3つの表を残し、コードだけを戻すコミットを作る。手元の `void dev` は、適用済みのマイグレーションのファイルが無いと警告を出す（10.5）。本番の `void deploy` が同じ理由で止まるかは確かめていない
-- `void db restore` は、戻した時点より後の書き込みを捨てるので使わない
+- `void project rollback`で前の版のWorkerに戻す。D1は戻さない。前の版はCoreの表を読まず、既存の表をいまどおり書くので、そのまま動く（10.5）
+- 戻している間のwebhookは既存の表にだけ入る。再び新しい版を出した後に8.1の3を流すと、欠けたEvent、古いResource、linksと違う関連が埋まる（10.5）
+- コードを前のコミットに戻して出し直すときは、`db/migrations/`の新しいファイルと`db/schema.ts`の3つの表を残し、コードだけを戻すコミットを作る。手元の`void dev`は、適用済みのマイグレーションのファイルが無いと警告を出す（10.5）。本番の`void deploy`が同じ理由で止まるかは確かめていない
+- `void db restore`は、戻した時点より後の書き込みを捨てるので使わない
 
 ## 9. 確かめ方
 
-### 9.1 D1 の要らないテスト
+### 9.1 D1の要らないテスト
 
-`bun test` は Worker も D1 も無しで動く。Core の書き込みを `planRecord`（文の列を作る純粋な関数）と `Executor`（流す部分）に分け、テストでは bun:sqlite に `db/migrations/` の SQL を当てた `Executor` を使う（`test/helpers/sqlite.ts`）。D1 と同じ SQLite の文がそのまま流れ、`assertD1Limits` で文の大きさと束縛の数も確かめる。手元の D1 の SQLite は 3.54.1、bun:sqlite は 3.54.0 で、5.2の upsert と入れ直しの文がどちらでも通った（10.6）。
+`bun test`はWorkerもD1も無しで動く。Coreの書き込みを`planRecord`（文の列を作る純粋な関数）と`Executor`（流す部分）に分け、テストではbun:sqliteに`db/migrations/`のSQLを当てた`Executor`を使う（`test/helpers/sqlite.ts`）。D1と同じSQLiteの文がそのまま流れ、`assertD1Limits`で文の大きさと束縛の数も確かめる。手元のD1のSQLiteは3.54.1、bun:sqliteは3.54.0である。5.2のupsertと入れ直しの文は、bun:sqliteと、手元の開発サーバーの`env.DB.batch`の両方で通った（10.6）。
 
 ### 9.2 旧版と新版の応答を比べる
 
-`.claude/skills/verify-observation/scripts/replay-compare.sh` を足す。
+`.claude/skills/verify-observation/scripts/replay-compare.sh`を足す。
 
-1. 比べる元の版を `git archive` で一時ディレクトリに出し、いまの版と別々の手元の D1 で開発サーバーを2つ立てる。元の版は引数で渡し、既定は Phase 1 の前の main（f89be27）にする
-2. 同じ webhook の列を、同じ delivery の id で両方に送る。列には、改名した repo、transferred と同じ時刻の closed、遅れて届いた古い opened、merged、review、deleted、許可していないアカウント、重複、違う署名、署名なし、JSON でない本文を入れる
-3. 各 webhook の status、content-type、本文と、画面と API の GET の応答を残す。画面の JST の時刻は伏せる
-4. 2つの結果を diff し、1バイトでも違えば FAIL にする
-5. いまの版の D1 で、resources と items、resource_relations と links、observation_events と events を突き合わせる
+1. 比べる元の版を`git archive`で一時ディレクトリに出し、いまの版と別々の手元のD1で開発サーバーを2つ立てる。元の版は引数で渡し、既定はPhase 1の前のmain（f89be27）にする
+2. 同じwebhookの列を、同じdeliveryのidで両方に送る。列には、改名したrepo、transferredと同じ時刻のclosed、遅れて届いた古いopened、merged、review、deleted、許可していないアカウント、重複、違う署名、署名なし、deliveryのheaderが無いもの、5MBを超える本文、JSONでない本文を入れる
+3. 各webhookのstatus、content-type、本文と、画面とAPIのGETの応答を残す。画面のJSTの時刻は伏せる
+4. 2つの結果をdiffし、1バイトでも違えばFAILにする
+5. いまの版のD1で、resourcesとitems、resource_relationsとlinks、observation_eventsとeventsを突き合わせる
+6. いまの版のD1で写す台本を流し、changesが0になることを確かめる。新版の`record`が書いた行と、台本が写す行が同じであることの確かめになる
 
-手元で使った webhook の列と GET の一覧（10.2）を、この台本の元にする。
+手元で使ったwebhookの列とGETの一覧（10.2）を、この台本の元にする。
 
-### 9.3 Core を変えずに2つ目の Adapter を足す
+### 9.3 Coreを変えずに2つ目のAdapterを足す
 
-`test/fixtures/test-adapter.ts` に、`src/core/` だけを import する Adapter を置く。`x-test-token` の header で認証し、JSON の本文から Resource と Event と関連を作る。テストでは次を確かめる。
+`test/fixtures/test-adapter.ts`に、`src/core/`だけをimportするAdapterを置く。`x-test-token`のheaderで認証し、JSONの本文からResourceとEventと関連を作る。テストでは次を確かめる。
 
-- `ingest` で受けると、`test:thing-1` の Resource、`test.thing.updated` の Event、`github:example/repo#1` への関連が読める
-- 同じ本文の再送は重複になり、古い updatedAt の本文は Resource を上書きしない
-- token が違えば Adapter の決めた status で断られ、何も書かれない
-- このテストのために `src/core/` を変えていないことは、PR の差分で見る
+- `ingest`で受けると、`test:thing-1`のResource、`test.thing.updated`のEvent、`github:example/repo#1`への関連が読める
+- 同じ本文の再送は重複になり、古いupdatedAtの本文はResourceを上書きしない
+- tokenが違えばAdapterの決めたstatusで断られ、何も書かれない
+- このテストのために`src/core/`を変えていないことは、PRの差分で見る
 
 ## 10. 手元で確かめた結果
 
-改名の前の版（4ba3cdb、以下「旧版」）の写しを repo の外に作り、手元の D1 で確かめた。改名（#3）は名前だけを変え、表と受け口の処理は同じである。どの測定も1回だけである。手元の D1 は本番の D1 より速く、本番の時間はこれより長い。証拠と使い捨ての台本は、本体の checkout の `artifacts/phase1-design/` に置き、repo には入れていない。
+改名の前の版（4ba3cdb、以下「旧版」）の写しをrepoの外に作り、手元のD1で確かめた。改名（#3）は名前だけを変え、表と受け口の処理は同じである。どの測定も1回だけである。手元のD1は本番のD1より速く、本番の時間はこれより長い。証拠と使い捨ての台本は、本体のcheckoutの`artifacts/phase1-design/`に置き、repoには入れていない。
 
 ### 10.1 作り物のデータ
 
-- 旧版の開発サーバーに、署名つきの webhook を22件送った（9.2の列）
-- そのうえで、手元の D1 の SQLite に直接、events 50,000行（payload は1行2.9KB ほど）、items 10,000行、item_meta 10,000行、links 4,950行を足した。DB は 204MB になった
-- 合わせて events 50,016行、items 10,006行、item_meta 10,006行、links 4,951行
+- 旧版の開発サーバーに、署名つきのwebhookを22件送った（9.2の列）
+- そのうえで、手元のD1のSQLiteに直接、events 50,000行（payloadは1行2.9KBほど）、items 10,000行、item_meta 10,000行、links 4,950行を足した。DBは204MBになった
+- 合わせてevents 50,016行、items 10,006行、item_meta 10,006行、links 4,951行
 
 ### 10.2 マイグレーション
 
-- 4.5の SQL を `bunx void db migrate` で当てた。0.26秒で終わった
-- 当てた後も、events、items、item_meta、links の件数は当てる前と同じだった
+- 4.5のSQLを`bunx void db migrate`で当てた。0.26秒で終わった
+- 当てた後も、events、items、item_meta、linksの件数は当てる前と同じだった
 
 ### 10.3 写す台本
 
 | 項目 | 1回目 | 2回目 |
 | --- | --- | --- |
 | 文の数 | 24 | 24 |
-| 1文の最大の大きさ | 1,207 バイト（束縛なし） | 同じ |
-| SQL の時間の合計 | 563 ミリ秒 | 213 ミリ秒 |
-| 1文の最大の時間 | 69 ミリ秒（events 5,000行） | 23 ミリ秒 |
-| 台本の時間 | 9.1秒（`void db execute` の起動が1文あたり0.35秒ほど） | 9.3秒 |
+| 1文の最大の大きさ | 1,289バイト（束縛なし） | 同じ |
+| SQLの時間の合計 | 705ミリ秒 | 147ミリ秒 |
+| 1文の最大の時間 | 95ミリ秒（events 5,000行） | 16ミリ秒 |
+| 台本の時間 | 12.3秒（`void db execute`の起動が1文あたり0.4秒ほど） | 9.9秒 |
 | changes | 64,973（50,016 + 10,006 + 4,951） | 0 |
 
-- 写した後の件数は、observation_events 50,016、resources 10,006、resource_relations 4,951 で、既存の表と同じだった
-- DB は 204.1MB から 218.8MB になった
-- 共通の形で読むと、改名した repo の行は stored の名前（`github:example/old-name#3`）にまとまり、題は新しい名前で受けた edited のものだった。transferred の元の行は transferred のまま、移し先は open だった。同じ時刻に届いた closed の Event は after が closed で、Resource は transferred のままだった。PR の関連は links と同じ1行（closes）だった。merged は `github.pr.merged`、review は `github.pr.review_submitted`、ping は resource_id が null の `github.ping` になった
+- 付録AのSQLで流した。写した後の件数は、observation_events 50,016、resources 10,006、resource_relations 4,951で、既存の表と同じだった。2回流した後もobservation_eventsのAUTOINCREMENTの番号は50,016のままだった
+- DBは204.1MBから218.8MBになった
+- 共通の形で読むと、改名したrepoの行はstoredの名前（`github:example/old-name#3`）にまとまり、題は新しい名前で受けたeditedのものだった。transferredの元の行はtransferredのまま、移し先はopenだった。同じ時刻に届いたclosedのEventはafterがclosedで、Resourceはtransferredのままだった。PRの関連はlinksと同じ1行（closes）だった。mergedは`github.pr.merged`、reviewは`github.pr.review_submitted`、pingはresource_idがnullの`github.ping`になった
 
 ### 10.4 案(b)の確かめ
 
-- 同じ 204MB の写しで、案(a)の INSERT と案(b)の UPDATE（events に6列を足して埋める）を、WAL の自動の書き出しを止めて流した。案(a)は WAL 20.7MB、348ミリ秒、DB は 11.0MB 増えた。案(b)は WAL 195.7MB、485ミリ秒で、events を payload ごとほぼ全部書き直した
-- 案(b)の形で、2つ目の Source の行を items と events に1行ずつ入れ、旧版のコードで22の GET を取った。元の D1 の応答と比べると、`/?state=all`、`/?state=open`、`/api/items?kind=all&state=all`、`/stats` の4つが変わった
+- 同じ204MBの写しで、案(a)のINSERTと案(b)のUPDATE（eventsに6列を足して埋める）を、bun:sqliteでWALの自動の書き出しを止めて流した。案(a)はWAL 20.7MB、399ミリ秒、DBは11.0MB増えた。案(b)はWAL 195.7MB、515ミリ秒で、eventsをpayloadごとほぼ全部書き直した
+- 案(b)の形で、eventsにsourceの列を足し、2つ目のSourceの行を1行だけ入れた。旧版のコードで22のGETを時刻を伏せずに取り、元のD1の応答と比べた。`/?state=all`と`/?state=open`の「最後に受けた時刻」と、`/stats`の件数の3つが変わった
+- itemsとeventsに1行ずつ入れたときは、上の3つに`/api/items?kind=all&state=all`が加わり、4つが変わった
 
 ### 10.5 戻すとき
 
-- 写した後の D1 の上で、旧版のコード（新しいマイグレーションのファイルが無い）を動かし、22の GET を取った。マイグレーションを当てる前の D1 で取った応答と、JST の時刻を伏せて比べると、1バイトも違わなかった
-- このとき `void dev` は「適用済みのマイグレーションのファイルが手元に無い」という Migration error をログに出したが、応答は返した
-- 戻した版に webhook を2件送り（issue の題の edited、PR の本文から参照を消した edited）、写す台本を流し直した。changes は5で、Event が2件増え、Resource が2件新しい版になり、links から消えた関連が1行消えた
+- 写した後のD1の上で、旧版のコード（新しいマイグレーションのファイルが無い）を動かし、22のGETを取った。マイグレーションを当てる前のD1で取った応答と、JSTの時刻を伏せて比べると、1バイトも違わなかった
+- このとき`void dev`は「適用済みのマイグレーションのファイルが手元に無い」というMigration errorをログに出したが、応答は返した
+- 戻した版にwebhookを2件送り（issueの題のedited、PRの本文から参照を消したedited）、写す台本を流し直した。changesは5で、Eventが2件増え、Resourceが2件新しい版になり、linksから消えた関連が1行消えた
 
 ### 10.6 テストの継ぎ目
 
-bun:sqlite に `db/migrations/` の7つの SQL を当て、5.2の upsert と関連の入れ直しを1つの transaction で流した。新しい版（updated_at 2）の後に古い版（updated_at 1）を流しても、関連は新しい版のまま残った。transferred の後に同じ updated_at の closed を流しても、state は transferred のまま残った。
+bun:sqliteに`db/migrations/`の7つのSQLを当て、5.2のupsertと関連の入れ直しを1つのtransactionで流した。新しい版（updated_at 2）の後に古い版（updated_at 1）を流しても、関連は新しい版のまま残った。transferredの後に同じupdated_atのclosedを流しても、stateはtransferredのまま残った。
+
+同じ文を、手元の開発サーバーに足した使い捨てのrouteから`env.DB.batch`で流した。結果はbun:sqliteと同じで、古い版ではResourceも関連も書かれなかった。空の組を渡すと関連は全部外れた。このとき`meta.rows_written`は、EventのINSERTが4、Resourceの新しい行が2、更新が1、関連を足す1行が3、消す1行が1だった。
 
 ## 11. 実装の分け方
 
-先に issue 1 で型とファイルの骨組みを入れ、残りの3つを3人が同時に進める。issue 2〜4 は互いに同じファイルを触らない。issue 1 が関数の形だけを置いたファイルは、下の表でそのファイルを持つ issue が、issue 1 のマージの後に中身で置き換える。型を変える必要が出たら、変える人がその変更だけの PR を先に出す。
+先にissue 1で型とファイルの骨組みを入れ、残りの3つを3人が同時に進める。issue 2〜4は互いに同じファイルを触らない。issue 1が関数の形だけを置いたファイルは、下の表でそのファイルを持つissueが、issue 1のマージの後に中身で置き換える。型を変える必要が出たら、変える人がその変更だけのPRを先に出す。
 
-issue 1 が置く関数の形は、5.1の型と5.2の表に加えて次の2つである。
+issue 1が置く関数の形は、5.1の型と5.2の表に加えて次の2つである。
 
-- `src/sources/github/map.ts`: `eventType(event, action, kind, state): string` と、`toObservation(deliveryId, event, payload, rules, receivedAt): Observation`
-- `src/sources/github/adapter.ts`: `github: SourceAdapter<GithubEnv, GithubAccepted>`。`normalize` は `toObservation` を呼ぶだけにする
+- `src/sources/github/map.ts`: `eventType(event, action, kind, state): string`と、`toObservation(deliveryId, event, payload, rules, receivedAt): Observation`
+- `src/sources/github/adapter.ts`: `github: SourceAdapter<GithubEnv, GithubAccepted>`。`normalize`は`toObservation`を呼ぶだけにする
 
-| | issue 1 骨組み | issue 2 Core | issue 3 GitHub の対応と写す台本 | issue 4 GitHub の受け口 |
+| | issue 1骨組み | issue 2 Core | issue 3 GitHubの対応と写す台本 | issue 4 GitHubの受け口 |
 | --- | --- | --- | --- | --- |
-| 触るファイル | `db/schema.ts`、`db/migrations/`（生成したファイルと meta）、`src/core/types.ts`、`src/core/ids.ts`、`src/core/store.ts`・`intake.ts`・`d1.ts`（関数の形だけで中身は throw）、`src/sources/github/map.ts`・`adapter.ts`（同じ）、`test/helpers/sqlite.ts`、`test/core/schema.test.ts`、`AGENTS.md` | `src/core/store.ts`、`src/core/intake.ts`、`src/core/d1.ts`、`test/core/*.test.ts`（schema.test.ts を除く）、`test/fixtures/test-adapter.ts` | `src/sources/github/map.ts`、`src/sources/github/backfill-sql.ts`、`scripts/backfill-core.ts`、`test/sources/github/map.test.ts`、`test/sources/github/backfill.test.ts`、`README.md`、`README.ja.md` | `src/sources/github/adapter.ts`、`routes/webhook/github.ts`、`test/sources/github/adapter.test.ts`、`.claude/skills/verify-observation/`（replay-compare.sh、webhook の列、SKILL.md） |
-| 完了条件 | マイグレーションが CREATE だけで、`void db generate` を流し直しても差分が出ない。`test/helpers/sqlite.ts` で全部のマイグレーションが当たる。typecheck、test、build が通る | 5.2の関数がそろう。9.1と9.3のテストが通る。`src/core/` に github の文字列が無く、`src/sources/` と `src/server/` を import しないことをテストで見る | 6.1の表の全部の行を map.test.ts で確かめる。8.2の SQL と map.ts の対応が同じ行で一致する。写す台本の2回目の changes が0になる。戻している間の書き込みを埋めるテストがある | 2章の断る順と本文が変わらないことを adapter.test.ts で確かめる。9.2の台本で旧版と新版の応答が1バイトも違わない。いまの verify-observation の3つの台本が通る |
-| 依存 | なし | issue 1 | issue 1 | issue 1。9.2の台本を流すには issue 2 と 3 が要る |
+| 触るファイル | `db/schema.ts`、`db/migrations/`（生成したファイルとmeta）、`src/core/types.ts`、`src/core/ids.ts`、`src/core/store.ts`・`intake.ts`・`d1.ts`（関数の形だけで中身はthrow）、`src/sources/github/map.ts`・`adapter.ts`（同じ）、`test/helpers/sqlite.ts`、`test/core/schema.test.ts`、`AGENTS.md` | `src/core/store.ts`、`src/core/intake.ts`、`src/core/d1.ts`、`test/core/*.test.ts`（schema.test.tsを除く）、`test/fixtures/test-adapter.ts` | `src/sources/github/map.ts`、`src/sources/github/backfill-sql.ts`、`scripts/backfill-core.ts`、`test/sources/github/map.test.ts`、`test/sources/github/backfill.test.ts`、`README.md`、`README.ja.md` | `src/sources/github/adapter.ts`、`routes/webhook/github.ts`、`test/sources/github/adapter.test.ts`、`.claude/skills/verify-observation/`（replay-compare.sh、webhookの列、SKILL.md） |
+| 完了条件 | マイグレーションがCREATEだけで、`void db generate`を流し直しても差分が出ない。`test/helpers/sqlite.ts`で全部のマイグレーションが当たる。typecheck、test、buildが通る | 5.2の関数がそろう。9.1と9.3のテストが通る。`src/core/`にgithubの文字列が無く、`src/sources/`と`src/server/`をimportしないことをテストで見る | 6.1の表の全部の行をmap.test.tsで確かめる。8.2のSQLとmap.tsの対応が同じ行で一致する。写す台本の2回目のchangesが0になる。戻している間の書き込みを埋めるテストがある | 2章の断る順と本文が変わらないことをadapter.test.tsで確かめる。9.2の台本で旧版と新版の応答が1バイトも違わない。いまのverify-observationの3つの台本が通る |
+| 依存 | なし | issue 1 | issue 1 | issue 1。9.2の台本を流すにはissue 2と3が要る |
 | マージの順 | 1番目 | 2番目か3番目 | 2番目か3番目 | 4番目 |
 
-- issue 4 は issue 1 のブランチから始め、`accept` と `loadPayload` とテストを先に書く。issue 2 と 3 がマージされたら取り込み、`record` を呼ぶ行を足して9.2の台本を流す
-- 写す台本の手順（8.1）は issue 3 が README に書く。導入先が新しい版に移るときに流すためである
-- AGENTS.md には、Core は `src/core/`、Source ごとの処理は `src/sources/<id>/` に置き、Core に Source の名前を書かないという決まりを足す（issue 1）
-- どの issue も D1 を読み書きするので、PR 本文の cloudflare-do-safety の欄に、全件の読み取りと上限の無いループが無いことを書く。写す台本は items の key を全部読むが、手で流す1回きりの台本で、Worker の中では流さない
+- issue 4はissue 1のブランチから始め、`accept`と`loadPayload`とテストを先に書く。issue 2と3がマージされたら取り込み、`record`を呼ぶ行を足して9.2の台本を流す
+- 写す台本の手順（8.1）はissue 3がREADMEに書く。導入先が新しい版に移るときに流すためである
+- AGENTS.mdには、Coreは`src/core/`、Sourceごとの処理は`src/sources/<id>/`に置き、CoreにSourceの名前を書かないという決まりを足す（issue 1）
+- どのissueもD1を読み書きするので、PR本文のcloudflare-do-safetyの欄に、全件の読み取りと上限の無いループが無いことを書く。写す台本はitemsのkeyを全部読むが、手で流す1回きりの台本で、Workerの中では流さない
 
-## 12. 後の Phase で表を作り直さずに済むか
+## 12. 後のPhaseで表を作り直さずに済むか
 
 | Phase | 要る変更 | 表の作り直し |
 | --- | --- | --- |
-| 2 Hook | hooks と executions の表を足す。type で読む索引 `(type, id)` を足す。因果の id と連鎖の深さ（REQ-22）は observation_events に NULL 可の列で足す。Polling、Cron、`POST /api/events` は、それぞれの Adapter が `record` を呼ぶ。Source ごとの設定と認証情報は `sources` の表に置く | 要らない（表と索引と NULL 可の列を足すだけ） |
-| 2 Hook の発火 | 発火は `record` の戻り値から行い、表を読み回さない。写す台本は `record` を通らないので、過去の行で Hook は動かない | 要らない |
-| 3 Execution | Yonabe を Source にし、run を Resource、結果を Event、run から PR への関連を resource_relations に置く（REQ-20） | 要らない |
-| 4 外部サービス | Adapter を足す。`routes/webhook/[source].ts` と、Access を通さない受け口の一覧（いまは `middleware/01.access.ts` が `/webhook/github` だけを通す）が要る。導入先の Access の設定にも同じ道を足す必要がある | 要らない |
-| 5 AI | resources と observation_events を読む。Resource の data に Source ごとの値を足す | 要らない |
-| 6 Dashboard | 読み取りの API（REQ-23）を足し、一覧に要る索引を足す | 要らない |
-| 非機能要件の権限、データ管理 | resources と observation_events は source の列を持ち、resource_relations は origin の頭で Source が分かるので、Source ごとに絞れる。保持期間で消すときは received_at の索引を足す | 要らない |
+| 2 Hook | hooksとexecutionsの表を足す。typeで読む索引`(type, id)`を足す。因果のidと連鎖の深さ（REQ-22）はobservation_eventsにNULL可の列で足す。Polling、Cron、`POST /api/events`は、それぞれのAdapterが`record`を呼ぶ。Sourceごとの設定と認証情報は`sources`の表に置く | 要らない（表と索引とNULL可の列を足すだけ） |
+| 2 Hookの発火 | 発火は`record`の戻り値から行い、表を読み回さない。写す台本は`record`を通らないので、過去の行でHookは動かない | 要らない |
+| 3 Execution | YonabeをSourceにし、runをResource、結果をEvent、runからPRへの関連をresource_relationsに置く（REQ-20） | 要らない |
+| 4外部サービス | Adapterを足す。`routes/webhook/[source].ts`と、Accessを通さない受け口の一覧（いまは`middleware/01.access.ts`が`/webhook/github`だけを通す）が要る。導入先のAccessの設定にも同じ道を足す必要がある | 要らない |
+| 5 AI | resourcesとobservation_eventsを読む。ResourceのdataにSourceごとの値を足す | 要らない |
+| 6 Dashboard | 読み取りのAPI（REQ-23）を足し、一覧に要る索引を足す | 要らない |
+| 非機能要件の権限、データ管理 | resourcesとobservation_eventsはsourceの列を持ち、resource_relationsはoriginの頭でSourceが分かるので、Sourceごとに絞れる。保持期間で消すときはreceived_atの索引を足す | 要らない |
 
-Phase 1 の表に、作り直しが要る形（後から変える主キー、外す NOT NULL）は無い。resource_relations の主キーに origin を入れたのは、このためである（4.3）。
+Phase 1の表に、作り直しが要る形（後から変える主キー、外すNOT NULL）は無い。resource_relationsの主キーにoriginを入れたのは、このためである（4.3）。
 
 ## 13. 決めきれていない点
 
 次は本人の判断が要る。括弧の中は、この文書が仮に置いたものである。
 
-- source の値は Adapter の種類か、導入ごとの実体か（実体の id とし、Phase 1 では種類と同じ `github` にする。同じ種類の Source を2つ持つときは `github-2` のように分ける）
-- Source の表を Phase 1 で作るか（作らない。4.4）
-- 「共通の形でも読める」を、新しい API なしにテストと台本で示してよいか（よいとする。`GET /api/resources` などは REQ-23 の Phase で作る）
-- GitHub の関連の種類を `closes`、`refs`、`mention` のままにするか、要件の例のような名前に寄せるか（そのままにする。7.1）
-- 前のコミットを `void deploy` で出し直したとき、本番の D1 のマイグレーションの記録とファイルの食い違いで止まるか（確かめていない。8.4のとおり、コードだけを戻すコミットで出し直す）
-- Core の書き込みを応答の前に同期で行う（5.4）。応答が D1 の1往復ぶん遅くなる。webhook の応答時間に決まりがあれば、`waitUntil` に回すかを決め直す
+- sourceの値はAdapterの種類か、導入ごとの実体か（実体のidとし、Phase 1では種類と同じ`github`にする。同じ種類のSourceを2つ持つときは`github-2`のように分ける）
+- Sourceの表をPhase 1で作るか（作らない。4.4）
+- 「共通の形でも読める」を、新しいAPIなしにテストと台本で示してよいか（よいとする。`GET /api/resources`などはREQ-23のPhaseで作る）
+- GitHubの関連の種類を`closes`、`refs`、`mention`のままにするか、要件の例のような名前に寄せるか（そのままにする。7.1）
+- 前のコミットを`void deploy`で出し直したとき、本番のD1のマイグレーションの記録とファイルの食い違いで止まるか（確かめていない。8.4のとおり、コードだけを戻すコミットで出し直す）
+- Coreの書き込みを応答の前に同期で行う（5.4）。応答がD1の1往復ぶん遅くなる。webhookの応答時間に決まりがあれば、`waitUntil`に回すかを決め直す
 
-## 付録 A. 手元で流した写す SQL
+## 付録A.手元で流した写すSQL
 
-10.3で流した文である。`<lo>`、`<hi>`、`<after>`、`<upto>` は台本が埋める。issue 3 はこれを `src/sources/github/backfill-sql.ts` に移し、map.ts の対応と同じ結果になることをテストで確かめる。
+10.3で流した文である。`<lo>`、`<hi>`、`<after>`、`<upto>`は台本が埋める。issue 3はこれを`src/sources/github/backfill-sql.ts`に移し、map.tsの対応と同じ結果になることをテストで確かめる。
 
-events から observation_events へ（id の範囲ごと）。
+eventsからobservation_eventsへ（idの範囲ごと）。
 
 ```sql
 INSERT OR IGNORE INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload)
@@ -502,10 +516,11 @@ SELECT 'github',
   NULL,
   CASE WHEN e.kind IS NOT NULL THEN json_object('title', e.title, 'state', e.state) END,
   NULL
-FROM events e WHERE e.id BETWEEN <lo> AND <hi>;
+FROM events e WHERE e.id BETWEEN <lo> AND <hi>
+  AND NOT EXISTS (SELECT 1 FROM observation_events o WHERE o.source = 'github' AND o.dedup_key = e.delivery_id);
 ```
 
-items から resources へ（key の範囲ごと）。
+itemsからresourcesへ（keyの範囲ごと）。
 
 ```sql
 INSERT INTO resources (id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at)
@@ -526,7 +541,7 @@ WHERE excluded.updated_at > resources.updated_at
       IS NOT (resources.type, resources.title, resources.url, resources.state, resources.data, resources.observed_at));
 ```
 
-links から resource_relations へ（2つの文）。
+linksからresource_relationsへ（2つの文）。
 
 ```sql
 DELETE FROM resource_relations WHERE origin = 'github.body' AND NOT EXISTS (
@@ -542,6 +557,6 @@ SELECT 'github:' || l.pr_repo || '#' || l.pr_number, 'github.body', 'github:' ||
 FROM links l WHERE true;
 ```
 
-- 8 は `github:` の長さに1を足した位置である。repo の名前に `#` は入らない
-- 台本は文字列を SQL に埋めるとき、`'` を `''` にする（`scripts/lib/d1.ts` の `q`）
-- links が多い導入先では、2つの文を pr_repo の範囲で分ける
+- 8は`github:`の長さに1を足した位置である。repoの名前に`#`は入らない
+- 台本は文字列をSQLに埋めるとき、`'`を`''`にする（`scripts/lib/d1.ts`の`q`）
+- linksが多い導入先では、2つの文をpr_repoの範囲で分ける
