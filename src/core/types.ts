@@ -31,6 +31,8 @@ export type EventDraft = {
   before: { [key: string]: Json } | null
   after: { [key: string]: Json } | null
   payload: string | null
+  // 送り手が申告する、この Event を起こした実行の id。深さはその実行の深さに1を足した値になる
+  causedBy?: string
 }
 
 export type Observation = { events: EventDraft[]; resources: ResourceDraft[] }
@@ -38,10 +40,14 @@ export type Observation = { events: EventDraft[]; resources: ResourceDraft[] }
 export type IncomingRequest = { headers: Headers; body: string }
 export type Rejection = { status: number; body: { [key: string]: Json } }
 
-export type SourceAdapter<Env, Accepted> = {
+// 書くときに要る Adapter の部分。受け口を持たない Poller も同じ文で書く
+export type AdapterIdentity = {
   // source の値。導入ごとの実体の id で、type の頭（Adapter の種類）とは別
   id: string
   statesKeptOnTie?: readonly string[]
+}
+
+export type SourceAdapter<Env, Accepted> = AdapterIdentity & {
   accept(request: IncomingRequest, env: Env): Promise<{ ok: true; value: Accepted } | { ok: false; rejection: Rejection }>
   normalize(accepted: Accepted, env: Env, receivedAt: number): Observation
 }

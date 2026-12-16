@@ -103,6 +103,16 @@ describe("planRecord", () => {
       expect(statements.slice(1).reduce((sum, s) => sum + (s.params.length - 2) / 4, 0)).toBe(n)
     }
   })
+
+  test("causedBy の無い Event と Resource と関連の文は、Phase 2 の前と1文字も変わらない", () => {
+    const statements = planRecord({ id: "test" }, { events: [event()], resources: [resource({ relationSets: [refs(TEST_ORIGIN, "other:1")] })] }, 9_000)
+    expect(statements.map((s) => s.sql)).toEqual([
+      "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(source, dedup_key) DO NOTHING RETURNING id",
+      "INSERT INTO resources (id, source, type, external_id, title, url, state, data, created_at, updated_at, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET type = excluded.type, title = excluded.title, url = excluded.url, state = excluded.state, data = excluded.data, created_at = coalesce(excluded.created_at, resources.created_at), updated_at = excluded.updated_at, observed_at = excluded.observed_at WHERE excluded.updated_at >= resources.updated_at RETURNING id",
+      "DELETE FROM resource_relations WHERE from_id = ? AND origin = ? AND (SELECT updated_at FROM resources WHERE id = ?) = ?",
+      "INSERT INTO resource_relations (from_id, origin, to_id, type) SELECT column1, column2, column3, column4 FROM (VALUES (?, ?, ?, ?)) WHERE (SELECT updated_at FROM resources WHERE id = ?) = ? ON CONFLICT DO NOTHING",
+    ])
+  })
 })
 
 describe("record", () => {
