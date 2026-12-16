@@ -166,6 +166,19 @@ describe("承認待ちにする道", () => {
   })
 })
 
+describe("待っている間に定義が変わる", () => {
+  test("delayMinutes で待っている間に、いまの版へ policy.approval を足すと、待った後に承認待ちになる", async () => {
+    const w = world()
+    const hookId = await w.hook(definitionOf({ target: "open", delay: 10 }))
+    const id = `${hookId}:${w.event()}`
+    await w.tick()
+    await updateHook(w.exec, hookId, { version: 1, definition: definitionOf({ target: "open", delay: 10, policy: { approval: true } }), createdBy: null }, w.clock.t)
+    w.clock.t = NOW + 10 * MINUTE
+    await w.tick()
+    expect([w.execution(id).status, w.execution(id).approval, w.calls.length]).toEqual(["waiting", "pending", 0])
+  })
+})
+
 describe("承認の後", () => {
   test("承認した要求と、送った要求が1バイトも違わない。承認した後に送れずに retry しても同じ", async () => {
     const { db, exec, execution, id, approvalId, calls, clock, tick, answer, reply, deps } = await waitingOne()
@@ -291,6 +304,14 @@ describe("retry は承認を飛ばせない", () => {
     const { exec, id, hookId, clock, deps, calls, execution } = await waitingOne({ target: "open" }, undefined, 400)
     expect([calls.length, execution(id).status]).toEqual([1, "failed"])
     await updateHook(exec, hookId, { version: 1, definition: definitionOf({ target: "open", policy: { approval: true } }), createdBy: null }, clock.t)
+    expect(await retryExecution(exec, id, clock.t + 1, deps.targets)).toMatchObject({ ok: true, execution: { status: "waiting", approval: "pending" } })
+  })
+
+  test("人がいまの版で policy.approval を外しても、承認を求めた版で作った実行の retry は承認待ちに戻る", async () => {
+    const { exec, id, hookId, clock, deps, tick } = await waitingOne({ target: "open", policy: { approval: true } })
+    clock.t = NOW + ANSWER_WITHIN_MS
+    await tick()
+    expect(await updateHook(exec, hookId, { version: 1, definition: definitionOf({ target: "open" }), createdBy: null }, clock.t)).toMatchObject({ ok: true })
     expect(await retryExecution(exec, id, clock.t + 1, deps.targets)).toMatchObject({ ok: true, execution: { status: "waiting", approval: "pending" } })
   })
 

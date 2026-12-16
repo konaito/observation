@@ -246,6 +246,18 @@ describe("respond", () => {
       expect(eventsOf(db).filter((e) => e.type === "intervention.resolved").map((e) => e.actor)).toEqual(["a@example.com"])
     })
 
+  test("質問に2人が同時に答えても、先の1人の答えだけが残る。後の人には409と先の答えが返る", async () => {
+    const { db, exec, interventionId } = await questioned()
+    const [first, second] = await Promise.all([
+      answer(exec, interventionId, "answer", NOW + 5, "a@example.com", "Aにする"),
+      answer(exec, interventionId, "answer", NOW + 5, "b@example.com", "Bにする"),
+    ])
+    expect(first).toMatchObject({ ok: true })
+    expect(second).toMatchObject({ ok: false, status: 409, intervention: { text: "Aにする", respondedBy: "a@example.com" } })
+    expect(rowsOf(db)).toMatchObject([{ text: "Aにする", responded_by: "a@example.com" }])
+    expect(eventsOf(db).filter((e) => e.type === "intervention.resolved").map((e) => e.after.text)).toEqual(["Aにする"])
+  })
+
   test("期限の1ミリ秒前は答えられ、期限ちょうどは409。承認でも質問でも同じ", async () => {
     const opened = async (kind: "approval" | "question") => {
       if (kind === "approval") {
