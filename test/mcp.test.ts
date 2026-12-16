@@ -25,6 +25,7 @@ const common = { credential: "default", everyMinutes: 5, retentionDays: 90, expo
 const SOURCES = [
   { ...common, id: "mail", kind: "gmail", labels: ["INBOX"] },
   { ...common, id: "chat", kind: "slack", workspace: "example", channels: ["C0123456789"], includeBots: false },
+  { ...common, id: "meet", kind: "meeting", senders: ["notes@example.com"], aiAccess: true },
 ]
 const MCP_AUD = "1".repeat(64)
 const TARGETS = '{"notify":{"origin":"https://notify.example.com"},"gate":{"origin":"https://gate.example.com","approval":true}}'
@@ -83,6 +84,10 @@ function addExecution(db: Database, row: ExecutionRow) {
   ).run(row.id, row.hook, row.event, Date.now() + 86_400_000, row.request === undefined ? null : JSON.stringify(row.request), row.excerpt ?? null, row.error ?? null, row.runId ?? null, row.result === undefined ? null : JSON.stringify(row.result))
 }
 
+function addRelation(db: Database, from: string, to: string) {
+  db.prepare("INSERT INTO resource_relations (from_id, origin, to_id, type) VALUES (?, 'test.links', ?, 'mentions')").run(from, to)
+}
+
 function addIntervention(db: Database, execution: string, question: string, text: string | null = null) {
   db.prepare("INSERT INTO interventions (id, execution_id, kind, status, question, text, created_at, expires_at) VALUES (?, ?, 'question', 'pending', ?, ?, 1, ?)").run(`${execution}:question`, execution, question, text, Date.now() + 86_400_000)
 }
@@ -110,6 +115,8 @@ async function seed(w: ReturnType<typeof world>) {
     result: { url: "https://run.example.com/1", artifactUrls: [], error: null, checkError: null },
     runId: "run-1",
   })
+  addRelation(w.db, "chat:C0123456789/1", "mail:t1")
+  addRelation(w.db, "mail:t1", "chat:C0123456789/1")
   for (const id of ["mail", "cross", "gone"]) addIntervention(w.db, `${hook}:${id}`, SECRET_QUESTION, SECRET_ANSWER)
   addIntervention(w.db, `${hook}:chat`, "ここを直してよいか", "直してよい")
   return { hook, mailEvent, chatEvent, crossEvent }
@@ -381,6 +388,94 @@ describe("path を AI に渡せるか", () => {
       for (const path of untrusted) expect(usable).toContain(path)
       for (const path of usable) expect(usable.some((u) => path.startsWith(`${u}.`))).toBe(false)
     }
+  })
+})
+
+describe("読む5つの道具は、AI に渡さない source の値を返さない（7.4 の表）", () => {
+  test("list_events、get_event、search_resources、get_resource、list_relations", async () => {
+    const w = world()
+    const { mailEvent, chatEvent, crossEvent } = await seed(w)
+    const events = value(await w.use("list_events", { limit: 50 })).items as Record<string, any>[]
+    expect(events.map((e) => e.id).sort()).toEqual([chatEvent, crossEvent].sort())
+    const cross = events.find((e) => e.id === crossEvent)!
+    expect(cross.resourceId).toBeNull()
+    expect(cross.withheld[0]).toBe("event.resourceId")
+    for (const args of [{ source: "mail" }, { resource: "mail:t1" }, { type: "gmail.*" }]) expect(value(await w.use("list_events", args)).items).toEqual([])
+    expect(JSON.parse(error(await w.use("get_event", { id: mailEvent }))).error).toBe("その id の Event は無い")
+    const chat = value(await w.use("get_event", { id: chatEvent })).event
+    expect(chat.payload).toEqual({ channel: "C0123456789" })
+    expect(chat.withheld).toContain("event.payload.text")
+
+    const resources = value(await w.use("search_resources", {})).items as { id: string }[]
+    expect(resources.map((r) => r.id)).toEqual(["chat:C0123456789/1"])
+    for (const args of [{ q: "secret" }, { source: "mail" }]) expect(value(await w.use("search_resources", args)).items).toEqual([])
+    expect(JSON.parse(error(await w.use("get_resource", { id: "mail:t1" }))).error).toBe("その id の Resource は無い")
+    const detail = value(await w.use("get_resource", { id: "chat:C0123456789/1" }))
+    expect(detail.relations).toEqual([])
+    expect(detail.events.map((e: { id: number }) => e.id)).toEqual([chatEvent])
+    for (const depth of ["1", "2", 2]) expect(value(await w.use("list_relations", { resource: "chat:C0123456789/1", depth })).relations).toEqual([])
+    expect(value(await w.use("list_relations", { resource: "mail:t1" }))).toEqual({ relations: [], truncated: false })
+    noSecrets(w.outputs)
+  })
+
+  test("数で渡した引数も、文字列にして読む API と同じ検査を通す", async () => {
+    const w = world()
+    await seed(w)
+    expect(value(await w.use("list_events", { limit: 1 })).items).toHaveLength(1)
+    expect(JSON.parse(error(await w.use("list_events", { limit: 0 }))).details).toEqual([{ path: "limit", message: "1〜200の整数にする" }])
+    expect(JSON.parse(error(await w.use("list_events", { limit: true }))).details).toEqual([{ path: "limit", message: "文字列か数にする" }])
+  })
+})
+
+describe("REQ-24 の5つの操作（9.3 の表）", () => {
+  test("道具だけで、今日の仕事、判断が要る仕事、顧客の活動、Hook の登録、自動化の停止ができる", async () => {
+    const w = world()
+    const { hook } = await seed(w)
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    // q で探せるのは、題を出す source の Resource だけ（8.2）。slack の題は出さないので、GitHub の issue にする
+    addResource(w.db, "github:example/acme#1", "github", "acme の見積もり")
+    addRelation(w.db, "github:example/acme#1", "chat:C0123456789/1")
+    const acmeEvent = addEvent(w.db, { source: "github", type: "github.issues.opened", resource: "github:example/acme#1", payload: { action: "opened" } })
+    const meetEvent = addEvent(w.db, { source: "meet", type: "meeting.transcript.ready", payload: { documentId: "d1", documentUrl: "https://docs.example.com/d1", text: "議事録" } })
+
+    // 今日発生した仕事を教えて
+    const today = value(await w.use("list_events", { since: start.toISOString() })).items.map((e: { id: number }) => e.id)
+    expect(today).toEqual(expect.arrayContaining([acmeEvent, meetEvent]))
+    expect(value(await w.use("list_executions", {})).executions.length).toBeGreaterThan(0)
+
+    // 今、自分の判断が必要な仕事は何？
+    const pending = value(await w.use("list_interventions", { status: "pending" })).interventions
+    expect(pending.find((i: { executionId: string }) => i.executionId === `${hook}:chat`)).toMatchObject({ question: "ここを直してよいか" })
+
+    // この顧客に関連するすべての活動を調べて
+    const [customer] = value(await w.use("search_resources", { q: "ACME" })).items
+    expect(customer).toMatchObject({ id: "github:example/acme#1", title: "acme の見積もり", untrusted: ["resource.title"] })
+    expect(value(await w.use("get_resource", { id: customer.id })).events.map((e: { id: number }) => e.id)).toEqual([acmeEvent])
+    expect(value(await w.use("list_relations", { resource: customer.id })).relations).toEqual([{ fromId: customer.id, toId: "chat:C0123456789/1", type: "mentions", origin: "test.links" }])
+    expect(value(await w.use("list_events", { resource: customer.id })).items.map((e: { id: number }) => e.id)).toEqual([acmeEvent])
+
+    // 会議終了後に提案書を作る Hook を登録して
+    const described = value(await w.use("describe"))
+    const meet = described.sources.find((s: { source: string }) => s.source === "meet")
+    expect(meet.usable).toEqual(expect.arrayContaining(["event.payload.documentUrl"]))
+    const proposal = definition({
+      name: "会議の後に提案書を作る",
+      trigger: { event: "meeting.transcript.ready" },
+      conditions: [{ path: "event.payload.documentId", op: "exists" }],
+      action: { type: "http", target: "notify", method: "POST", path: "/proposals", body: { minutes: "{{event.payload.documentUrl}}" } },
+    })
+    const created = value(await w.use("create_hook", { definition: proposal })).hook
+    expect(created.enabled).toBe(false)
+    expect(value(await w.use("test_hook", { id: created.id, eventId: meetEvent })).results).toMatchObject([{ evaluation: { matched: true }, request: { path: "/proposals", body: { minutes: "https://docs.example.com/d1" } } }])
+
+    // この業務の自動化を一時停止して
+    const running = (await addHook(w.call.exec, w.call.hooks, person, { definition: definition({ name: "acme の自動化" }), enabled: true })).body.hook as { id: string }
+    const target = value(await w.use("list_hooks")).hooks.find((h: { definition: { name: string } }) => h.definition.name === "acme の自動化")
+    expect(target).toMatchObject({ id: running.id, enabled: true })
+    expect(value(await w.use("pause_hook", { id: running.id })).hook.enabled).toBe(false)
+    expect(w.db.query("SELECT count(*) AS n FROM hooks WHERE enabled = 1").get()).toEqual({ n: 0 })
+    noSecrets(w.outputs)
   })
 })
 
