@@ -1,0 +1,192 @@
+import { describe, expect, test } from "bun:test"
+import { fillSecrets, prepare, REQUEST_MAX_BYTES } from "../../../src/core/hooks/template"
+import type { HttpAction, Scope } from "../../../src/core/hooks/types"
+import type { Json } from "../../../src/core/types"
+
+const scopeOf = (after: { [key: string]: Json }): Scope => ({
+  event: { id: 7, deduplicationKey: "d-1", after },
+  resource: { id: "test:1", title: "いまの題", data: { number: 12 } },
+  hook: { id: "h_1", name: "知らせる" },
+  execution: { id: "h_1:7" },
+})
+
+const action = (over: Partial<HttpAction>): HttpAction => ({ type: "http", target: "notify", method: "POST", path: "/messages", ...over })
+
+const run = (over: Partial<HttpAction>, after: { [key: string]: Json } = {}) => prepare(action(over), scopeOf(after))
+
+function made(over: Partial<HttpAction>, after: { [key: string]: Json } = {}) {
+  const result = run(over, after)
+  if (!result.ok) throw new Error(result.error)
+  return result.request
+}
+
+describe("body", () => {
+  test("文字列の全体が1つの差し込みなら型を保ち、一部なら文字にする", () => {
+    const after = { title: "題", number: 12, off: false, labels: ["a", { b: 1 }] }
+    expect(made({ body: { n: "{{event.after.number}}", off: "{{event.after.off}}", list: ["{{event.after.labels}}", "#{{event.after.number}}: {{event.after.title}} {{event.after.labels}}"], same: 1, nil: null } }, after).body).toEqual({
+      n: 12,
+      off: false,
+      list: [["a", { b: 1 }], '#12: 題 ["a",{"b":1}]'],
+      same: 1,
+      nil: null,
+    })
+  })
+
+  test("hook、execution、resource の値も差し込める", () => {
+    expect(made({ body: "{{hook.id}} {{hook.name}} {{execution.id}} {{resource.title}} {{resource.data.number}}" }).body).toBe("h_1 知らせる h_1:7 いまの題 12")
+  })
+
+  test("題に引用符、{{...}}、$& があっても、別の値や形に変わらない", () => {
+    for (const title of ['"}, "admin": true, {"', "{{secret.token}}", "{{event.deduplicationKey}}", "$& $1 $$ $`", "</title>\n\\"]) {
+      expect(made({ body: { text: "題: {{event.after.title}}", whole: "{{event.after.title}}" } }, { title }).body).toEqual({ text: `題: ${title}`, whole: title })
+    }
+  })
+
+  test("body の {{secret.…}} は差し込まず、組み立てない", () => {
+    expect(run({ body: "{{secret.token}}" })).toEqual({ ok: false, error: "secret.token の値が無い" })
+  })
+
+  test("定義の body のキーにある __proto__ は、ただのキーのまま送る", () => {
+    const body = JSON.parse('{"__proto__":{"a":"{{event.after.title}}"}}') as Json
+    expect(JSON.stringify(made({ body }, { title: "t" }).body)).toBe('{"__proto__":{"a":"t"}}')
+  })
+
+  test("body が無ければ null、acceptStatus が無ければ []", () => {
+    expect(made({})).toEqual({ target: "notify", method: "POST", path: "/messages", headers: {}, body: null, acceptStatus: [] })
+    expect(made({ acceptStatus: [409] }).acceptStatus).toEqual([409])
+  })
+})
+
+describe("値が無い差し込み", () => {
+  test.each(["event.after.missing", "event.after.nothing.x", "event.after.title.length", "event.after.constructor", "event.after.__proto__", "event.constructor.name", "constructor", "resource.detail.labels", "hook.constructor"])(
+    "%s は、path、headers、body のどこでも組み立てない",
+    (path) => {
+      const after = { title: "t", nothing: null }
+      const error = `${path} の値が無い`
+      expect(run({ path: `/x/{{${path}}}` }, after)).toEqual({ ok: false, error })
+      expect(run({ headers: { "x-a": `{{${path}}}` } }, after)).toEqual({ ok: false, error })
+      expect(run({ body: { a: `{{${path}}}` } }, after)).toEqual({ ok: false, error })
+      expect(run({ body: { a: `x {{${path}}}` } }, after)).toEqual({ ok: false, error })
+    },
+  )
+
+  test("null は、body の全体なら null のまま、一部なら空の文字列にする。path と headers では組み立てない", () => {
+    const after = { nothing: null, list: [null, 1] }
+    expect(made({ body: { whole: "{{event.after.nothing}}", part: "本文: {{event.after.nothing}}", list: "{{event.after.list}} {{event.after.list.0}}" } }, after).body).toEqual({ whole: null, part: "本文: ", list: "[null,1] " })
+    expect(run({ path: "/x/{{event.after.nothing}}" }, after)).toEqual({ ok: false, error: "event.after.nothing が null" })
+    expect(run({ headers: { "x-a": "a{{event.after.nothing}}" } }, after)).toEqual({ ok: false, error: "event.after.nothing が null" })
+  })
+
+  test("Resource が無ければ、resource. の値が無い", () => {
+    const scope = { ...scopeOf({}), resource: null }
+    expect(prepare(action({ body: "{{resource.title}}" }), scope)).toEqual({ ok: false, error: "resource.title の値が無い" })
+  })
+
+  test("空の文字列、0、false は値がある", () => {
+    expect(made({ body: ["{{event.after.blank}}", "{{event.after.zero}}", "{{event.after.off}}"] }, { blank: "", zero: 0, off: false }).body).toEqual(["", 0, false])
+  })
+})
+
+describe("path", () => {
+  test("差し込む値は encodeURIComponent を通す", () => {
+    expect(made({ path: "/repos/{{event.after.repo}}?q={{event.after.q}}" }, { repo: "example/app", q: "a&b=c#d 題" }).path).toBe("/repos/example%2Fapp?q=a%26b%3Dc%23d%20%E9%A1%8C")
+  })
+
+  test.each([
+    ["/a/{{event.after.x}}/b", ".."],
+    ["/a/{{event.after.x}}", ".."],
+    ["/a/.{{event.after.x}}/b", "."],
+    ["/a/%2e{{event.after.x}}/b", "."],
+    ["/a/{{event.after.x}}%2E/b", "."],
+    ["/a/{{event.after.x}}/b", "."],
+    ["/{{event.after.x}}/evil.example.com", ""],
+    ["{{event.after.x}}", "https://evil.example.com/"],
+    ["/a/{{event.after.x}}", "\ud800"],
+  ])("%s に %j を差し込むと組み立てない", (path, x) => {
+    expect(run({ path }, { x }).ok).toBe(false)
+  })
+
+  test("組み立てた path は、どの値でも origin を変えず、区切りを増やさない", () => {
+    for (const x of ["//evil.example.com", "\\\\evil.example.com", "@evil.example.com", "a/../../b", "%2e%2e", "?a=1#b", "\t/\n/", "..;"]) {
+      const { path } = made({ path: "/runs/{{event.after.x}}/end" }, { x })
+      const url = new URL(path, "https://notify.example.com")
+      expect(url.origin).toBe("https://notify.example.com")
+      expect(url.pathname).toBe(path)
+      expect(path.split("/").length).toBe(4)
+      expect(url.search + url.hash).toBe("")
+    }
+  })
+
+  test("クエリの .. は区切りではないので通す", () => {
+    expect(made({ path: "/search?q={{event.after.x}}/../" }, { x: ".." }).path).toBe("/search?q=../../")
+  })
+})
+
+describe("headers", () => {
+  test("差し込み、secret の文字はそのまま残す", () => {
+    expect(made({ headers: { authorization: "Bearer {{secret.token}}", "x-title": "t={{event.after.title}}" } }, { title: "abc" }).headers).toEqual({ authorization: "Bearer {{secret.token}}", "x-title": "t=abc" })
+  })
+
+  test.each(["a\r\nx-evil: 1", "a\nb", "a\u0000b", "a\tb", "a\u007f"])("値に %j があれば組み立てない", (title) => {
+    expect(run({ headers: { "x-title": "{{event.after.title}}" } }, { title }).ok).toBe(false)
+  })
+
+  test.each([
+    ["{{event.after.a}}", { a: "{{secret.token}}" }],
+    ["{{event.after.a}}", { a: "x {{ y" }],
+    ["{{event.after.a}}{{event.after.b}}", { a: "{", b: "{secret.token}}" }],
+    ["{{event.after.a}}{secret.token}}", { a: "{" }],
+    ["{{{event.after.a}}", { a: "{secret.token}}" }],
+    ["{{event.after.a}}{{event.after.b}}", { a: "{{secret.", b: "token}}" }],
+    ["{{event.after.a}}", { a: { b: { c: "{{secret.token}}" } } }],
+  ] as [string, { [key: string]: Json }][])("%s に %j を差し込んで {{ ができるなら組み立てない", (text, after) => {
+    const result = run({ headers: { "x-title": text } }, after)
+    expect(result).toEqual({ ok: false, error: "headers.x-title: 差し込む値に {{ がある" })
+  })
+
+  test("外の値を差し込んだ header に、書き手が書いていない秘密の値は入らない", () => {
+    const pieces = ["{", "{{", "}", "}}", "secret.token", "{secret.token}}", "{{secret.token}}", "{{secret.", "a"]
+    let assembled = 0
+    for (const a of pieces)
+      for (const b of pieces) {
+        const result = run({ headers: { "x-title": "{{event.after.a}}{{event.after.b}}", "x-mixed": "{{{event.after.a}}secret.token}}{{event.after.b}}" } }, { a, b })
+        if (!result.ok) continue
+        assembled += 1
+        const filled = fillSecrets(result.request.headers, { token: "S3CRET" })
+        expect(JSON.stringify(filled)).not.toContain("S3CRET")
+      }
+    expect(assembled).toBeGreaterThan(0)
+  })
+
+  test("値の { の後に書き手の secret が続いても、秘密の値は1回だけ入る", () => {
+    const { headers } = made({ headers: { "x-a": "{{event.after.a}}{{secret.token}}" } }, { a: "{x" })
+    expect(fillSecrets(headers, { token: "T" })).toEqual({ ok: true, headers: { "x-a": "{xT" } })
+  })
+})
+
+describe("大きさ", () => {
+  test("64KB までは組み立て、超えたら組み立てない", () => {
+    const empty = JSON.stringify(made({ body: "{{event.after.x}}" }, { x: "" })).length
+    expect(run({ body: "{{event.after.x}}" }, { x: "a".repeat(REQUEST_MAX_BYTES - empty) }).ok).toBe(true)
+    expect(run({ body: "{{event.after.x}}" }, { x: "a".repeat(REQUEST_MAX_BYTES - empty + 1) }).ok).toBe(false)
+    expect(run({ body: "{{event.after.x}}" }, { x: "題".repeat(REQUEST_MAX_BYTES / 3) }).ok).toBe(false)
+  })
+
+  test("深すぎる値は、例外を投げずに組み立てないで終える", () => {
+    const x = JSON.parse(`${"[".repeat(200_000)}${"]".repeat(200_000)}`) as Json
+    expect(run({ body: { x: "{{event.after.x}}" } }, { x }).ok).toBe(false)
+  })
+})
+
+describe("fillSecrets", () => {
+  test("名前の値を入れ、入れた値は読み直さない", () => {
+    expect(fillSecrets({ a: "Bearer {{secret.token}}", b: "{{secret.id-1}}:{{secret.token}}" }, { token: "$&{{secret.id-1}}", "id-1": "i" })).toEqual({
+      ok: true,
+      headers: { a: "Bearer $&{{secret.id-1}}", b: "i:$&{{secret.id-1}}" },
+    })
+  })
+
+  test("無い名前を全部返す。継承した名前も無い", () => {
+    expect(fillSecrets({ a: "{{secret.x}} {{secret.constructor}} {{secret.x}}", b: "{{secret.__proto__}}", c: "{{secret.token}}" }, { token: "t" })).toEqual({ ok: false, missing: ["x", "constructor", "__proto__"] })
+  })
+})
