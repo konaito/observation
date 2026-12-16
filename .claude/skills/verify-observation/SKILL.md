@@ -1,6 +1,6 @@
 ---
 name: verify-observation
-description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Cloudflare のアカウントも GitHub App も要らない。
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
 # verify-observation
@@ -14,8 +14,11 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/local.sh` | `observation.config.example.json` | 署名、追記、一覧、履歴、links、改名した repo、items、統計 |
 | `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける | yonabe ラベルの条件、やり直し、記録、画面 |
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
+| `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
 
 どの台本も環境変数 `OBSERVATION_CONFIG` で設定ファイルを渡すので、自分の `observation.config.json` があっても結果は変わらない。
+
+local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1 を使うので、1本ずつ順に流す。replay-compare.sh は作業ツリーの `.env` と `.void` に触らないので、ほかの台本と同時に流せる。
 
 ## local.sh
 
@@ -53,6 +56,51 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 - 必須の値だけの設定ファイルを証拠のディレクトリに作って使う。`.env` があれば止まる
 - 判定: yonabe ラベルの webhook を積んでも `yonabe_requests` に行が無く、`/item` に Yonabe の表が出ない。`repo=` の無い `/api/links?issue=1` が 400、付ければ PR を返す。PR の本文の `Closes #1` だけを数え、番号だけの行と文の途中の `#N` は数えない。許可していないアカウントの webhook を積まない
 
+## replay-compare.sh
+
+```sh
+.claude/skills/verify-observation/scripts/replay-compare.sh [元の版] [新しい版]
+```
+
+- 版には、コミット（ref）か git の作業ツリーのディレクトリを渡す。コミットは `git archive` で出す。ディレクトリは `git ls-files --cached --others --exclude-standard` にあるファイルを写すので、まだコミットしていない変更と新しいファイルが入り、`.env`、`.void`、`observation.config.json` は入らない
+- 既定は、元の版が f89be27（Phase 1 の前の main）、新しい版がこの台本のある作業ツリー
+- Launch: 2つの版を別々の一時ディレクトリに出し、それぞれで `bun install`、`bunx void db migrate`、偽の Yonabe、`bunx vite --strictPort` を立てる。ポートは 5400〜5459 の空きを使い、立てた pid がそのポートで LISTEN していることを確かめる。手元の D1 は一時ディレクトリの `.void` にでき、毎回空から始まる
+- Drive: `scripts/replay-seq.ts` の webhook の列（64件）を、同じ delivery の id と同じバイト列で両方に同時に送る。yonabe ラベルを送った後は、両方の `yonabe_requests` の pending が消えるまで待つ。その後、同じ一覧の GET（70件）を両方に同時に送る
+- 列に入れたもの: ping、許可していないアカウント（installation、installation_repositories、それ以外、アカウントの無い ping 以外）、ラベルと assignee の変更、遅れて届いた古い labeled、issue と PR へのコメント、close と reopen、transferred と同じ時刻の closed、遅れて届いた移し先の opened、deleted、改名した repo（repoAliases）の PR の opened と edited、本文の参照の追加と削除、遅れて届いた古い opened、番号だけの参照（bareRefRepos、ignoredPrefixes、PR の後の番号）、review、review comment、merged、参照が20件と17件の PR、本文の無い PR、bot の issue、重複（同じ本文と違う本文）、違う署名、署名なし、`sha256=` の無い署名、delivery の header なし、event の header なし、JSON でない本文、5MB を超える本文（署名ありと署名なし）、900KB ちょうどと900KB を超える本文、yonabe ラベル（受け付け、再送、他人、閉じた issue、PR、別のラベル、422、done の run、run のブランチの PR）
+- 列の時刻は、走らせた時刻の70分前から5分おきに作る。2つの版には同じ値を送る
+- 判定: 元の版の応答が、各 webhook の期待（status と本文の一部）と合うこと（`expect.txt`）。元の版の D1 が、900KB の境目、断った webhook、`foreign_installations`、17件の links、改名、番号だけの参照、transferred、遅れた delivery、merged と deleted、yonabe の行について期待と合うこと（`replay-seq.ts` の `d1Checks`）。そのうえで `old/` と `new/` の全部のファイルを1バイトずつ比べ、1つでも違えば FAIL にする
+- FAIL のときは `diff.txt` に違う場所を出す。webhook は step の番号と名前、GET はパス、D1 は表と主キーと列で出す
+- 送っている間に JST の日付が変わると、統計の窓が変わるので比べずに終了コード3で止める。走らせ直す
+- 1回にかかる時間は、手元で20秒台だった（1回ずつ測った値）
+
+### 伏せる値
+
+伏せるのは、受けた時刻のように2つの版で必ず違う値だけにする。一覧は `scripts/replay-mask.ts` にあり、台本はここに名前で書いた列と場所だけを伏せる。
+
+| 場所 | 値 | 伏せ方 |
+| --- | --- | --- |
+| `events.received_at` | Worker が受けた時刻 | `<masked>` |
+| `items.last_received_at` | 最後に書いた delivery の受けた時刻 | 同じ時刻の `events` の行が1つなら `<received_at:<delivery>>`、そうでなければ `<masked>` |
+| `foreign_installations.received_at` | 受けた時刻 | `<masked>` |
+| `yonabe_requests.requested_at` | 頼んだ delivery の受けた時刻 | `items.last_received_at` と同じ |
+| `yonabe_requests.updated_at` | 最後に書き換えた時刻 | `<masked>` |
+| `/` の `[data-testid="last-received"]` | 最後に受けた時刻 | JST の時刻の部分を `<masked>` |
+| `/item` の `[data-testid="history"]` の1列目 | 受けた時刻 | 同じ |
+| `/item` の `[data-testid="yonabe"]` の1列目 | 頼んだ時刻 | 同じ |
+| `/stats` の `[data-testid="collection-start"]` | 集計の開始の時刻と `data-ms` | 同じ。`data-ms` は値ごと |
+| 偽の Yonabe のログの `at` | 偽の Yonabe が受けた時刻 | `<masked>` |
+
+- 伏せるのは、値が走らせた時刻の範囲の整数か、その範囲の JST の時刻（`YYYY/MM/DD HH:MM`）が1つだけあるときに限る。形が違えば伏せずに残すので、違いとして出る
+- 伏せた数は `old/masked-html.txt` と `old/d1/masked.txt` に出し、これも比べる
+- `events.id` と webhook の応答の `id`、`data-event-id` は伏せない。どちらの版も空の D1 から始めるので同じ値になる
+
+### 比べないもの
+
+- 応答の header は status、content-type、location だけを比べる
+- 既存の6表のほかの表（新しい版が足した表、`d1_migrations`）は比べない。表の名前の一覧は `old-tables.txt` と `new-tables.txt` に残す
+- 503（secret が無い）は、secret を消したサーバーを立てないと出ないので送らない
+- 5MB を超える本文は chunked で送り、本文を読んだ後の上限を確かめる。content-length が5MB を超える要求は、手元の開発サーバーでは受け口が先に返す 413 を vite の層が 500（一時ディレクトリのパスつき）に変えるので、列に入れていない
+
 ## 証拠
 
 | ファイル | 中身 |
@@ -65,10 +113,14 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `items.txt` | `/api/items` の判定 |
 | `index.png`、`item.png`、`stats.png` | 一覧、履歴、統計のスクショ |
 | `stats-expected.json`、`browser-stats.json`、`stats-check.txt` | 統計の期待値、ブラウザで読んだ表、突き合わせの結果 |
+| `replay-compare` の `old/`、`new/` | 比べるファイル。`webhooks.txt`、`gets.txt`、`get/<番号>.txt`、`masked-html.txt`、`d1/<表>.jsonl`、`d1/schema.txt`、`d1/masked.txt`、`d1/checks.txt`、`yonabe-calls.jsonl` |
+| `replay-compare` の `diff.txt`、`expect.txt`、`versions.txt`、`seq.txt`、`payloads/` | 違う場所、元の版の期待との突き合わせ、比べた版、送った列（100KB を超える本文は大きさと sha256 だけ） |
+| `replay-compare` の `d1-old.sqlite`、`d1-new.sqlite` | 2つの版の D1 の写し |
 
 ## 後片付け
 
 - 台本は自分で立てた開発サーバー（pid）と、自分の agent-browser のセッションだけを閉じる。プロセス名では止めない
+- replay-compare.sh は、自分で立てた開発サーバーと偽の Yonabe（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
 - 証拠のディレクトリは消さない
 
 ## 機能の地図
