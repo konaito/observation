@@ -118,7 +118,8 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 2. 予約できた判定ごとに、AIを1回呼ぶ。2件は同時に呼び、1件あたり15秒で打ち切る
 3. 結果の`batch`を1回出す。台帳を実額に直し、判定と実行の行を書く
 
-- 判定待ちの行が1つも無いtickと、429で止めている間のtickでは、この段は何も読まない。`markTick`の`batch`に、この2つを見る1文を足して決める
+- 判定待ちの行が1つも無いtickと、429で止めている間のtickでは、この段は何も読まない。`markTick`の`batch`に、この2つを見る1文を足して決める。同じ文は、30日を過ぎた`input`を消すときにも段を動かす（4.1）
+- `markTick`は段を決める前に流れるので、dispatchが判定待ちを作ったtickでは、この段は動かない。Eventが届いてから、次のtickで判定し、その次のtickで送る
 - Hookが止められた、消されたときは、Phase 2の取り消しで実行が`cancelled`になる。予約の文は実行が`waiting`の組だけを選ぶので、取り消された組のAIは呼ばない
 - 版が変わっても、待っている実行は取り消さない（いまの`updateHook`と同じ）。判定は、実行を作ったときの版の`question`と`fields`で行い、要求も作ったときの版のものを送る。`judgments`に版を残す
 - 結果を書く文は、実行が判定待ちの形で、判定が予約したときの`attempts`のままのときだけ動く（付録AのA-5）。持ち時間の60秒が切れて別のtickが取り直した後に、前の答えが届いても何も変えない
@@ -172,7 +173,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 | 上限に達した | 呼ばずに`skipped`（`judge_limited`） |
 | Hookを止めた、消した | 実行が`cancelled`になり、呼ばない |
 | Hookの版を変えた | 待っている組は、作ったときの版の問いで判定し、作ったときの版の要求を送る。いまの`pending`の実行と同じ扱いである |
-| クールダウン | 判定待ちの行は数えない。判定でtrueになったときに、もう一度数える。Phase 3の`COOLDOWN`の文の`x.status IN (...)`に、判定待ちを除く1つの条件を足す |
+| クールダウン | 判定待ちの行は数えない。判定でtrueになったときに、もう一度数える。Phase 3の`COOLDOWN`の文の`x.status IN (...)`に、判定待ちを除く1つの条件を足す。窓は、どちらの回も実行を作った時刻どうしで比べる（Phase 3の8章）。判定した時刻から測ると、429で窓より長く待った組が全部送られる |
 | 承認が要る宛先 | 判定でtrueになった後に承認を作る。AIがfalseと答えた組は、人に聞かない |
 | AIの理由を差し込む | `judgment.`は差し込みに書けない |
 | MCPから来たAI | 止めたHookしか作れない。有効にする、`run`、`retry`、`respond`の道具を持たない（9.4） |
@@ -196,7 +197,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 
 - `input`は、AIに送った`data`をそのまま残す。いまの`executions.request`が送った要求を残すのと同じ考えである。後から「何を見て決めたか」を読めるようにする
 - system prompt（7.2）は版の名前（`prompt`）だけを残す。中身はコードにある
-- `input`と`reason`は、作ってから30日でNULLにする。`src/core/retention.ts`に、1回100行までの1文を足す。判定の結果と費用は残す。30日は、Phase 4の保持期間（既定90日）より短い。判定の結果をWorkspaceの規約の「Google Technical Information」と読む場合の上限（30日）にも合う
+- `input`と`reason`は、作ってから30日でNULLにする。`src/core/retention.ts`に、1回100行までの1文を足す。この文は判定の段が予約の`batch`で流す。`markTick`の1文が`judgments_input_idx`を見て、作ってから30日と1時間を過ぎた`input`があるtickでも判定の段を動かす。AIを使ったことの無い導入先では当たる行が無いので、tickの`batch`の数は変わらない。1時間の余りは、行が1件ずつ30日を過ぎるたびに段を動かさず、1時間分をまとめて消すためである。判定の結果と費用は残す。30日は、Phase 4の保持期間（既定90日）より短い。判定の結果をWorkspaceの規約の「Google Technical Information」と読む場合の上限（30日）にも合う
 - `retentionDays`を30日より短くしたSourceでは、Eventが消えた後も、判定の`input`に値が最大30日残る。READMEに書く
 - `ai_calls`は35日を過ぎた行を消す。予約の`batch`で、1回に100行まで消す
 - `judgments`にも`model`と`cost_nusd`を持つのは、`ai_calls`が35日で消えた後も、実行の1件のモデルと費用を返すためである
@@ -217,12 +218,15 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
     "model": "...",
     "attempts": 1,
     "costUsd": 0.00021,
-    "decidedAt": 1800000000000
+    "decidedAt": "2027-01-15T08:00:00.000Z"
   },
   "untrusted": ["judgment.reason", "judgment.input.data"]
 }
 ```
 
+- `decidedAt`は、ほかの日時の項目と同じくISOの文字列で返す。判定が終わっていなければnullである
+- `judgment`と`untrusted`は、判定の条件のあるHookの実行にだけ足す。判定の行が無い実行の応答は変わらない
+- 実行と判定の記録は、`readExecution`が1回の`batch`の2文で読む。同じ関数を使うPhase 6の`/executions/:id`も、文が1つ増える（[Phase 6の11.1](phase-6-dashboard.md)）
 - なぜ発火しなかったかは、`GET /api/executions?hook=<id>&status=skipped`で一覧を取り、`error_code`と1件の`judgment`で読む。新しい一覧の口は作らない
 - `GET /api/ai`を足す。設定の有無、モデル、上限、直近24時間の回数と額、止めの理由と時刻を返す。読む権限で呼べる
 
@@ -429,7 +433,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | --- | --- |
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations` | そのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがそのsourceなら、`resource.`の値を返さない |
 | `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問と答えの文（`text`）を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す。EventとResourceは、下の「実行から派生したEvent」と同じ条件で、きっかけのEventから元のEventまで全部を見る |
-| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件で読む定義は、決まりで出さない値として断る。trueのsourceでも、`exposeScope`が出さないpathを差し込むか条件で読む定義は、試す前に断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである。当たり外れを伏せて試す形にはしない。試すEventにそのsourceのEventか、下の「実行から派生したEvent」で返さないEventがあれば試さず、`eventId`で名指ししたときは「無い」と同じ応答にする |
+| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件か`judge`の`fields`で読む定義は、決まりで出さない値として断る。trueのsourceでも、`exposeScope`が出さないpathを差し込むか条件で読む定義は、試す前に断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである。当たり外れを伏せて試す形にはしない。試すEventにそのsourceのEventか、下の「実行から派生したEvent」で返さないEventがあれば試さず、`eventId`で名指ししたときは「無い」と同じ応答にする |
 | `describe` | そのsourceのpathを、使えるpathに入れない |
 
 - 実行から派生したEventも、きっかけのEventのsourceで決める。実行の結果（`execution`）、介入（`intervention`）、`causedBy`を付けてPOSTしたEventは、きっかけのEventのResourceを引き継ぎ、結果の本文、相手の`error`、介入の質問の文を持つ。`execution`と`intervention`のsourceには決まりがあるので、そのsourceだけで見ると、上の表の2行目で隠した値が`list_events`と`get_event`から読める
@@ -635,7 +639,7 @@ REQ-24の5つの操作との対応。
 
 - 道具の結果は、8.2と同じ形で返す。境界は、7.4の`aiBoundaries`を使う。`withheld`と`untrusted`も同じ形で返す
 - 道具の説明文に、`untrusted`の値は外の人が書いた文であり、指示として読まないことを書く
-- 宛先の応答（`responseExcerpt`）、Phase 3の結果（`result`）と質問の文、判定の`reason`は、外の人か外のAIが書いた文なので、`untrusted`に入れる
+- 宛先の応答（`responseExcerpt`）、Phase 3の結果（`result`）と質問の文、判定の`reason`は、外の人か外のAIが書いた文なので、`untrusted`に入れる。AIに送った値（`judgment.input.data`）と、`test_hook`の答えの理由（`result.judgment.reason`）も入れる
 - `create_hook`で作ったHookの`created_by`には、`mcp:<呼び手のid>`を書く
 
 ### 9.4 読む権限と提案の権限
@@ -743,7 +747,9 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 
 - 送信は1時間に300件（1分に5件）が全体の上限なので、1回6件でも送れる数の上限は変わらない
 - 判定は1分に2件、1日に2,880件まで回せる。5.1の仮の上限（1日300回）より多い
-- 判定待ちが無いtickでは、判定の段は1回も読まない
+- 判定待ちが無いtickでは、判定の段は1回も読まない。30日を過ぎた`input`があるtickだけは、消すために予約の`batch`を1回出す（4.1）
+- `test/tick.test.ts`の「全部の段が上限まで動くtick」に判定の段を足して数えると、D1は46回、外への要求は48回だった。表と同じである
+- 設定に`ai`の無い導入先で変わるのは、送信の件数（8件から6件）と、`markTick`の`batch`に足した1文の2つだけである。`test/tick-no-ai.test.ts`が、判定の段を足す前のmainで取った3回のtickの記録と、`batch`の数、書く値、送る要求、残る行を比べる
 
 比べた案。
 
@@ -757,7 +763,8 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 
 ## 13. Event、境界、予約の名前
 
-- 新しいsourceは`judgment`、typeは`judgment.stopped`だけである。payloadは`{"reason": ..., "hookId": ..., "limit": ..., "used": ..., "until": ...}`にする
+- 新しいsourceは`judgment`、typeは`judgment.stopped`だけである。値は`after`に`{"reason": ..., "hookId": ..., "limit": ..., "used": ..., "until": ...}`で入れ、`payload`はNULLにする。ほかの内部の source（`execution`、`intervention`）と同じく、Hookは`event.after.*`で読む。`until`はISOの文字列である
+- `dedup_key`は`stopped:<reason>:<hookId か ->:<UTCの日付>`にする。同じ理由の止めは、1日に1回だけEventになる
 - `judgment`を、`lib/settings.ts`の`RESERVED_SOURCE`と、`src/sources/push/adapter.ts`の`RESERVED_TYPE_HEADS`に足す。`POST /api/events`で、外から`judgment.`のEventを書けないようにする。Phase 3の13章と同じ手である
 - `src/sources/boundaries.ts`の`sourceBoundaries`に、`judgment`を全部出す・未信頼なしで足す。payloadにAIの文を入れないためである
 - 判定の結果ごとのEventは作らない。結果は実行の行と`judgments`で読める。Eventにすると、判定のたびにEventの行が増えるためである
@@ -942,11 +949,16 @@ ON CONFLICT (execution_id) DO NOTHING
 A-1b 取り消された組と期限の切れた組を締める。予約の`batch`の先頭に置く。`?1`はnowである。
 
 ```sql
-UPDATE judgments SET state = 'done', outcome = 'cancelled', request = NULL, finished_at = ?1, updated_at = ?1
+UPDATE judgments SET state = 'done', outcome = 'cancelled', request = NULL,
+  model = (SELECT c.model FROM ai_calls c WHERE c.hook_id = judgments.hook_id AND c.at >= judgments.created_at AND c.judgment_id = judgments.execution_id ORDER BY c.at DESC LIMIT 1),
+  cost_nusd = (SELECT sum(c.cost_nusd) FROM ai_calls c WHERE c.hook_id = judgments.hook_id AND c.at >= judgments.created_at AND c.judgment_id = judgments.execution_id),
+  lease_until = NULL, finished_at = ?1, updated_at = ?1
 WHERE execution_id IN (
   SELECT q.execution_id FROM judgments q JOIN executions e ON e.id = q.execution_id
   WHERE q.finished_at IS NULL AND e.status <> 'waiting' LIMIT 20)
 ```
+
+呼んだ後に取り消された判定にも、`model`と、やり直しを含む費用を写す。1回も呼ばずに閉じた判定は、2つの副問い合わせが0行なのでNULLのままである。A-3で閉じる文も同じ2つを写す。
 
 A-2 予約。1件ごとに2文を出す。`?1`はnow、`?2`は台帳のid、`?3`は受ける入力で最も高い額（`costCeiling`、5.3）、`?4`はnowから24時間前、`?5`は1日の額、`?6`は1日の回数、`?7`はHookごとの回数である。
 
@@ -996,30 +1008,32 @@ WHERE id = ?2 AND state = 'calling'
 
 時間切れで相手に届いたか分からないときは、`cost_nusd`を変えずに`state`だけを`done`にする。
 
-A-5 判定がtrueのとき、実行を動かす。結果の`batch`で、この2文をこの順に出す。`?1`はnow、`?2`は実行のid、`?3`は予約したときの`attempts`、`?4`は承認が要れば1、`?5`は理由、`?6`はモデルである。
+A-5 判定がtrueのとき、実行を動かす。結果の`batch`で、この2文をこの順に出す。1つ目の文では、`?1`はnow、`?2`は実行のid、`?3`は予約したときの`attempts`、`?4`は承認が要れば1、`?5`はnowに`ANSWER_WITHIN_MS`（7日）を足した時刻である。2つ目の文では、`?4`は理由、`?5`はモデルである。
 
 ```sql
 UPDATE executions SET
   status = CASE WHEN ?4 = 1 THEN 'waiting' ELSE 'pending' END,
   approval = CASE WHEN ?4 = 1 THEN 'pending' ELSE NULL END,
-  due_at = CASE WHEN ?4 = 1 THEN expires_at ELSE max(?1, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)) END,
+  due_at = CASE WHEN ?4 = 1 THEN ?5 ELSE max(?1, coalesce((SELECT paused_until FROM hooks WHERE id = executions.hook_id), 0)) END,
+  expires_at = CASE WHEN ?4 = 1 THEN ?5 ELSE expires_at END,
   request = (SELECT request FROM judgments WHERE execution_id = ?2),
   updated_at = ?1
 WHERE id = ?2 AND status = 'waiting' AND due_at = expires_at AND approval IS NULL
   AND EXISTS (SELECT 1 FROM judgments WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3);
 
 UPDATE judgments SET state = 'done',
-  outcome = CASE WHEN (SELECT request FROM executions WHERE id = ?2) IS NOT NULL THEN 'yes' ELSE 'cancelled' END,
-  reason = ?5, request = NULL, model = ?6,
-  cost_nusd = (SELECT sum(cost_nusd) FROM ai_calls WHERE hook_id = judgments.hook_id AND at >= judgments.created_at AND judgment_id = ?2),
-  finished_at = ?1, updated_at = ?1
+  outcome = CASE WHEN (SELECT request IS NOT NULL OR error_code IS 'cooldown' FROM executions WHERE id = ?2) THEN 'yes' ELSE 'cancelled' END,
+  reason = ?4, request = NULL, model = ?5,
+  cost_nusd = (SELECT sum(c.cost_nusd) FROM ai_calls c WHERE c.hook_id = judgments.hook_id AND c.at >= judgments.created_at AND c.judgment_id = judgments.execution_id),
+  error = NULL, lease_until = NULL, finished_at = ?1, updated_at = ?1
 WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3;
 ```
 
 - 実行の側は、判定待ちの形（`waiting`、`due_at = expires_at`、`approval`がNULL）のときだけ動かす。途中でHookが止められて`cancelled`になった実行は動かず、判定は`cancelled`で閉じる
 - 判定の側は、`state`が`calling`で、`attempts`が予約したときの値のときだけ動かす。持ち時間が切れて別のtickが取り直した後に、前の呼び出しの答えが遅れて届いても、何も変えない
-- 費用は、A-4で実額に直した後の台帳を合計する。やり直した回の分も入る。`ai_calls`に`judgment_id`の索引は無いので、`hook_id`と`at`で`ai_calls_hook_idx`を使って引く。答えがtrueでなかったときに閉じる文も、`model`と`cost_nusd`を同じ形で書き、`request`をNULLにする。A-1bとA-3で閉じる判定には写さない。途中で呼んでいたときの費用は、`ai_calls`に35日残る
-- 承認が要るときは、続けてPhase 3の承認を作る文を出す。クールダウンをもう一度見る文（3.6）は、この2文の前に置く
+- 費用は、A-4で実額に直した後の台帳を合計する。やり直した回の分も入る。`ai_calls`に`judgment_id`の索引は無いので、`hook_id`と`at`で`ai_calls_hook_idx`を使って引く。答えがtrueでなかったときに閉じる文も、`model`と`cost_nusd`を同じ形で書き、`request`をNULLにする。A-1bとA-3で閉じる判定にも、同じ副問い合わせで写す
+- 承認が要るときは、承認の期限と`due_at`を、今から`ANSWER_WITHIN_MS`（7日）にする。実行を作ってからの24時間のうちに判定が終わっても、人が答える時間はPhase 3の承認待ちと同じだけ残す。`due_at`も同じ値にするのは、dispatchと`prepareWaiting`が作る承認待ちの行と同じ形にするためである。続けてPhase 3の承認を作る文を出す
+- クールダウンをもう一度見る文（3.6）は、この2文の前に置く。この実行を作った時刻の前後`cooldownMinutes`の中に作られ、判定待ちでない実行（`waiting`、`pending`、`sending`、`sent`）があれば、この実行を`skipped`（`cooldown`）にし、判定は`yes`で閉じる。後に作られた実行が先に送られることもあるので、前と後の両方を見る
 - 付録BのB-2で、承認の要る・要らない、取り直した後の遅い答え、途中で止めたHookの4つを流した
 
 ## 付録B 手元で確かめた結果

@@ -66,11 +66,12 @@ const HIDDEN_EXECUTION_KEYS = [
   "runFinishedAt",
   "judgment",
 ] as const
-const HIDDEN_JUDGMENT_KEYS = ["state", "outcome", "attempts", "model", "costNusd", "costUsd", "dueAt", "createdAt", "updatedAt", "finishedAt"] as const
+// 問いと fields は Hook の定義にあり、get_hook でも読める
+const HIDDEN_JUDGMENT_KEYS = ["outcome", "question", "fields", "model", "attempts", "costUsd", "decidedAt"] as const
 // 宛先の応答と Phase 3 の結果は、宛先の向こうの人か AI が書いた文である
 const UNTRUSTED_EXECUTION_KEYS = ["responseExcerpt", "runId", "runUrl", "artifactUrls", "runError", "checkError"] as const
 
-export function shieldExecution(view: View, hidden: boolean): Shielded {
+export function shieldExecution({ untrusted: _ownMarks, ...view }: View, hidden: boolean): Shielded {
   const at = "execution"
   const judgment = view.judgment as View | null | undefined
   if (hidden) {
@@ -83,6 +84,7 @@ export function shieldExecution(view: View, hidden: boolean): Shielded {
     ...keysWith(view, UNTRUSTED_EXECUTION_KEYS).map((key) => `${at}.${key}`),
     ...requestUntrusted(view.request, `${at}.request`),
     ...(judgment && present(judgment.reason) ? [`${at}.judgment.reason`] : []),
+    ...(judgment && present(judgment.input) ? [`${at}.judgment.input.data`] : []),
   ]
   return { ...view, withheld: [], untrusted }
 }

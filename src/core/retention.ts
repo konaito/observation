@@ -1,3 +1,4 @@
+import { KEPT_INPUT } from "./judgment"
 import type { Poller } from "./poll"
 import type { Executor, Statement } from "./types"
 
@@ -8,6 +9,8 @@ export const PURGED_EVENTS_MAX = 200
 export const PURGED_RESOURCES_MAX = 100
 const RETENTION_EVERY_MINUTES = 60
 const DAY = 24 * 60 * 60_000
+export const JUDGMENT_INPUT_KEPT_MS = 30 * DAY
+export const PURGED_INPUTS_MAX = 100
 
 // batch の文は順に流れるので、NOT EXISTS は1つ目の文が消した後の表を見る。Event が残っている間は、それが指す Resource と関連を残す
 const EXPIRED_RESOURCES = `SELECT id FROM resources WHERE source = ?1 AND observed_at < ?2 ORDER BY observed_at LIMIT ${PURGED_RESOURCES_MAX}`
@@ -43,5 +46,13 @@ export function retentionPoller(rules: RetentionRule[]): Poller {
       const { more } = await purgeExpired(ctx.exec, rules, now)
       return { observation: { events: [], resources: [] }, position: "", more }
     },
+  }
+}
+
+/** AI の判定に送った値と AI の理由を、作ってから30日で消す。判定の結果と費用は残す（docs/design/phase-5-ai.md の4.1）。判定の段が流す */
+export function purgeJudgmentInputs(now: number): Statement {
+  return {
+    sql: `UPDATE judgments SET input = NULL, reason = NULL WHERE execution_id IN (SELECT execution_id FROM judgments WHERE ${KEPT_INPUT} AND created_at < ? ORDER BY created_at LIMIT ${PURGED_INPUTS_MAX})`,
+    params: [now - JUDGMENT_INPUT_KEPT_MS],
   }
 }

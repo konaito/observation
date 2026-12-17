@@ -1086,9 +1086,9 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
 | `links.ignoredPrefixes` | none | Words that stop the next `#12` from counting, for example the name of another tracker |
 | `sources` | none | Services to observe besides GitHub. See [Sources](#sources) and the guide of each service. Keep `retentionDays` longer than the `delayMinutes` of your hooks. If it is shorter, the event is deleted while the hook waits, and the request ends as `expired` without being sent |
-| `ai` | none | For hook conditions judged by an AI, which is not finished yet. Today the keys are only checked, and no AI is called. `provider`, `model` and `price` (US dollars per million tokens) are required. `limits` (the cost of one call, and the cost and number of calls per day) may be left out. The [design](docs/design/phase-5-ai.md) (in Japanese, 5.1 and 6.1) has the format |
+| `ai` | none | For hook conditions judged by an AI. With this and the secret `AI_API_KEY` set, the AI is called for events that reach such a condition and for trials that ask for it, and your AI provider charges you for each call. `limits` caps the calls and the cost over the past 24 hours. Left out, the caps are 300 calls, 50 per hook, and 0.50 US dollars. Past a cap, the AI is not called and the hook sends nothing for that event. The cost is worked out from `price` (US dollars per million tokens), so write the real price. `provider`, `model` and `price` are required. The [design](docs/design/phase-5-ai.md) (in Japanese, 5.1 and 6.1) has the format |
 | `access.mcp` | none | Turns on the [MCP server](#mcp-server). `aud` is the AUD tag of the application for `/mcp`, and must differ from `access.aud`. `proposers` lists the email addresses or service token client IDs that may draft hooks. Tokens in `apiClientIds`, `hookClientIds` or `eventClients` are refused |
-| `aiAccess` in `sources` | `false` for `gmail`, `gcal` and `meeting`, otherwise `true` | Whether the contents of that source may go to the AI and the MCP server. The MCP server follows it. The AI judgment does not work yet |
+| `aiAccess` in `sources` | `false` for `gmail`, `gcal` and `meeting`, otherwise `true` | Whether the contents of that source may go to the AI judgment and the MCP server. Both follow it |
 
 When you rename a repository on GitHub, events arrive under the new name and no longer join the old rows. Add an entry to `repoAliases` to keep them together. Both names then work in addresses and in the API.
 
@@ -1100,7 +1100,7 @@ Secrets are not in this file. They are stored in the Worker with `bunx void secr
 | `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET`, `YONABE_API_TOKEN` | For Yonabe |
 | `YONABE_MODEL` | Optional, for Yonabe |
 | `HOOK_SECRETS` | For hooks that send a token or a key. See [Keys for hooks](#keys-for-hooks) |
-| `AI_API_KEY` | For `ai`. Not read yet |
+| `AI_API_KEY` | For `ai`. The AI is not called until both are set |
 
 ### Keys for hooks
 

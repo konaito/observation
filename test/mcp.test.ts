@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { Hono, type Handler } from "hono"
 import * as route from "../routes/mcp"
+import { AI_LIMITS } from "../src/judges/settings"
 import { aiBoundaries } from "../src/sources/boundaries"
 import { updateHook } from "../src/core/hooks/store"
 import type { HookDefinition } from "../src/core/hooks/types"
@@ -42,9 +43,9 @@ const definition = (over: Partial<HookDefinition> = {}): HookDefinition => ({
   ...over,
 })
 
-function world(role: Agent["role"] = "propose") {
+function world(role: Agent["role"] = "propose", over: Record<string, string> = {}) {
   const db = migratedDatabase()
-  const call = toolCall(env(db), agent(role))
+  const call = toolCall({ ...env(db), ...over }, agent(role))
   const outputs: string[] = []
   const use = async (name: ToolName, args: unknown = {}, as = call): Promise<ToolResult> => {
     const result = await callTool(as, name, args)
@@ -282,6 +283,26 @@ describe("実行と介入は、AI に渡さない source の値を返さない�
     noSecrets(w.outputs)
   })
 
+  test("get_execution は、隠す実行の判定から input と reason を落とし、見せる実行では、AI の理由と AI に送った値に印を付ける", async () => {
+    const w = world()
+    const { hook, mailEvent, chatEvent } = await seed(w)
+    const addJudgment = (name: string, event: number, text: string) =>
+      w.db
+        .prepare("INSERT INTO judgments (execution_id, hook_id, hook_version, event_id, state, outcome, input, reason, model, attempts, cost_nusd, due_at, created_at, updated_at, finished_at) VALUES (?1, ?2, 1, ?3, 'done', 'no', ?4, ?5, 'fake-model', 1, 70000, 0, 0, 0, 1000)")
+        .run(`${hook}:${name}`, hook, event, JSON.stringify({ question: "q", data: { "event.payload.text": text }, untrusted: ["event.payload.text"], truncated: [], bytes: 1, prompt: "v1" }), text)
+    addJudgment("mail", mailEvent, SECRET_SUBJECT)
+    addJudgment("chat", chatEvent, "急いでいない")
+    const read = async (name: string) => value(await w.use("get_execution", { id: `${hook}:${name}` })).execution
+    const hidden = await read("mail")
+    expect(hidden.judgment).toEqual({ outcome: "no", question: null, fields: [], model: "fake-model", attempts: 1, costUsd: 0.00007, decidedAt: "1970-01-01T00:00:01.000Z" })
+    expect(hidden.untrusted).toEqual([])
+    expect(hidden.withheld.filter((path: string) => /judgment|untrusted/.test(path)).sort()).toEqual(["execution.judgment.input", "execution.judgment.reason"])
+    const shown = await read("chat")
+    expect(shown).toMatchObject({ withheld: [], judgment: { outcome: "no", reason: "急いでいない", input: { data: { "event.payload.text": "急いでいない" } } } })
+    expect(shown.untrusted.filter((path: string) => path.includes("judgment")).sort()).toEqual(["execution.judgment.input.data", "execution.judgment.reason"])
+    noSecrets(w.outputs)
+  })
+
   test("list_interventions は、隠す介入の質問、答え、要求、Resource を返さない", async () => {
     const w = world()
     const { hook } = await seed(w)
@@ -338,6 +359,59 @@ describe("test_hook は、AI に出さない値を読む定義を試さない（
     const readsResource = value(await w.use("create_hook", { definition: definition({ conditions: [{ path: "resource.state", op: "eq", value: "open" }] }) })).hook
     expect(JSON.parse(error(await w.use("test_hook", { id: readsResource.id, eventId: crossEvent }))).error).toBe("resource.state は、AI に渡さない source の値を読む")
     noSecrets(w.outputs)
+  })
+})
+
+describe("test_hook の judge", () => {
+  const AI_ORIGIN = "https://ai.example.com"
+  const AI_ENV = {
+    AI_SETTINGS: JSON.stringify({ provider: "anthropic", model: "claude-haiku-5-5", baseUrl: AI_ORIGIN, price: { inputPerMTok: 0.1, outputPerMTok: 0.5 }, limits: AI_LIMITS }),
+    AI_API_KEY: "sk-ai-0123456789",
+  }
+  const judging = (field: string) => definition({ conditions: [{ path: "judgment.match", op: "eq", value: true, judge: { question: "急ぎか", fields: [field] } }] })
+  const spies: { mockRestore: () => void }[] = []
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore()
+  })
+  function fakeAi() {
+    const asked: string[] = []
+    spies.push(
+      spyOn(globalThis, "fetch").mockImplementation((async (input: string, init: RequestInit) => {
+        if (!input.startsWith(AI_ORIGIN)) throw new Error(`AI のほかに送った: ${input}`)
+        asked.push(String(init.body))
+        return Response.json({ id: "msg_1", type: "message", role: "assistant", content: [{ type: "text", text: JSON.stringify({ match: true, reason: "急いでいる" }) }], stop_reason: "end_turn", usage: { input_tokens: 500, output_tokens: 40 } })
+      }) as unknown as typeof fetch),
+    )
+    return asked
+  }
+  const count = (db: Database, table: string) => (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
+
+  test("judge: true なら1回だけ AI を呼んで答えと理由の印を返し、付けなければ呼ばない。台帳に書き、実行は作らない", async () => {
+    const asked = fakeAi()
+    const w = world("propose", AI_ENV)
+    const { chatEvent } = await seed(w)
+    const executions = count(w.db, "executions")
+    const { id } = value(await w.use("create_hook", { definition: judging("event.payload.channel") })).hook
+    const [plain] = value(await w.use("test_hook", { id, eventId: chatEvent })).results
+    expect([plain.judgment, asked.length]).toEqual([{ state: "unjudged" }, 0])
+    expect(plain).not.toHaveProperty("untrusted")
+    const [tried] = value(await w.use("test_hook", { id, eventId: chatEvent, judge: true })).results
+    expect(tried).toMatchObject({ eventId: chatEvent, evaluation: { matched: true }, judgment: { state: "judged", outcome: "yes", reason: "急いでいる" }, untrusted: ["result.judgment.reason"] })
+    expect([asked.length, count(w.db, "ai_calls"), count(w.db, "executions"), count(w.db, "judgments")]).toEqual([1, 1, executions, 0])
+    expect(value(await w.use("describe")).judge).toMatchObject({ available: true, last24h: { calls: 1, testCalls: 1 }, remaining: { testCalls: AI_LIMITS.testCallsPerDay - 1 } })
+    expect(w.outputs.join()).not.toContain(AI_ENV.AI_API_KEY)
+  })
+
+  test("AI に出さない値を judge.fields で読む定義は、値の有る無しにかかわらず同じ文で断り、AI を呼ばない", async () => {
+    const asked = fakeAi()
+    const w = world("propose", AI_ENV)
+    const { chatEvent } = await seed(w)
+    const noText = addEvent(w.db, { source: "chat", type: "slack.message.received", payload: { channel: "C0123456789" } })
+    const { id } = value(await w.use("create_hook", { definition: judging("event.payload.text") })).hook
+    for (const eventId of [chatEvent, noText])
+      for (const judge of [true, false])
+        expect(JSON.parse(error(await w.use("test_hook", { id, eventId, judge }))).error).toBe("event.payload.text は、source chat の決まりで AI に出さない値を読む。試すと当たり外れから値を当てられるので、試さない")
+    expect([asked.length, count(w.db, "ai_calls")]).toEqual([0, 0])
   })
 })
 

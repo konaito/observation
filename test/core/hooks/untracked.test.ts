@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { sendDue } from "../../../src/core/hooks/send"
+import { SENDS_PER_TICK, sendDue } from "../../../src/core/hooks/send"
 import type { HookDefinition, HookDeps } from "../../../src/core/hooks/types"
 import type { Statement } from "../../../src/core/types"
 import before from "../../fixtures/send-untracked-before.json"
@@ -57,6 +57,12 @@ async function sendEach() {
   return JSON.parse(JSON.stringify({ batches: written, sent, rows })) as typeof before
 }
 
+// 記録は SENDS_PER_TICK が8の版で取った。6にした後は、5件を送った後に空振りする取る文が、3つの送り手で3回から1回に減る（docs/design/phase-5-ai.md の12章）
+const RECORDED_SENDS_PER_TICK = 8
+
 test("track の無い Hook では、送信の段の batch の数、書く文と値、送る要求、残る行が、track を読む前の版（main の 876f080）と同じ", async () => {
-  expect(await sendEach()).toEqual(before)
+  const fewer = RECORDED_SENDS_PER_TICK - SENDS_PER_TICK
+  const dropped = before.batches.slice(before.batches.length - fewer)
+  expect(dropped.map((statements) => statements.map(({ sql }) => sql.startsWith("UPDATE executions SET status = 'sending'")))).toEqual(Array(fewer).fill([true]))
+  expect(await sendEach()).toEqual({ ...before, batches: before.batches.slice(0, before.batches.length - fewer) })
 })
