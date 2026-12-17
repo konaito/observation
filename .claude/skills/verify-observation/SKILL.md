@@ -1,13 +1,13 @@
 ---
 name: verify-observation
-description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。仕事の結果の読み取り（track）、人の答え、yonabe.hook、README の JSON の例を変えたときは executions-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。仕事の結果の読み取り（track）、人の答え、yonabe.hook、README の JSON の例を変えたときは executions-local.sh を流す。`/inbox`、`/hooks`、`/executions`、`/overview` の画面、画面からの POST の断り方、トークンの権限を変えたときは screens-local.sh を流す。受け入れ条件の10個は acceptance-local.sh で判定する。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
 # verify-observation
 
 observation を手元で動かして、証拠を `artifacts/verify-observation/<UTC時刻>-<台本の名前>-<6文字>/` に残す。6文字は dir を作るときに乱数で決めるので、同じ秒に始めた台本とも重ならない。`artifacts/` は本体の checkout にあり、gitignore してある。worktree から走らせても証拠は本体に残る。
 
-要るものは `bun`、`python3`、`agent-browser`（画面を開くのは local.sh だけ）。Cloudflare と GitHub にはつながない。
+要るものは `bun`、`python3`、`agent-browser`（画面を開くのは local.sh と、screens-local.sh の `phone`）。Cloudflare と GitHub にはつながない。
 
 | 台本 | 設定 | 確かめること |
 | --- | --- | --- |
@@ -17,6 +17,8 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、承認とクールダウン、`/api/hooks` と `/api/interventions` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
 | `scripts/executions-local.sh` | 台本が作る設定。`HOOK_TARGETS`、`YONABE_URL`、`CF_ACCESS_TEAM_DOMAIN` は偽の相手に向ける | 実行の状態と結果の Event、Hook の連鎖、人とトークンの答え、yonabe ラベルを Hook に移す手順と戻す手順、README の JSON の例 |
 | `scripts/sources-local.sh` | 台本が作る設定。`.env` の `DEV_SOURCE_ORIGIN` で Poller の要求を偽の Google と freee に向ける | Gmail、Calendar、議事録、freee、Slack の初めて、変化、変化なし、429、認証の失効と入れ直し、取りこぼしを埋める道。場面と手順は [features/sources.md](features/sources.md)。作業ツリーの `.env` と `.void` に触らない |
+| `scripts/screens-local.sh` | 台本が作る設定。`HOOK_TARGETS`、`YONABE_URL`、`CF_ACCESS_TEAM_DOMAIN` は偽の相手に向ける | 画面のフォームだけで、Hook を作る、直す、止める、承認する、答える、やり直す。ほかのサイトからの POST とトークンを断る。敵対的な値の表示。390 の幅 |
+| `scripts/acceptance-local.sh` | 流す台本ごとの設定 | 受け入れ条件の10個（`docs/requirements.md` の14章）。上の台本を流し、条件ごとに PASS か FAIL を1行で出す |
 | `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
 | `scripts/core-compare.sh` | replay-compare.sh と同じ | replay-compare.sh が残した新しい版の D1 で、Core の表が既存の表と合い、写す台本を流し直しても changes が0になること |
 | `scripts/core-failure.sh` | replay-compare.sh と同じ | Core の書き込みが毎回失敗しても、応答、画面、API、既存の6表、Yonabe への要求が元の版と同じこと |
@@ -27,7 +29,8 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1（`.void`）を使うので、同じ作業ツリーでは1本ずつ順に流す。走っている間は git の作業ツリーの dir（`git rev-parse --absolute-git-dir`）に `verify-observation.lock` を置き、同じ作業ツリーで2本目を流すと「別の台本が走っている」で止まる
 - 別の作業ツリーで流している台本とは同時に流せる。`.env` と `.void` は作業ツリーごとにあり、証拠の dir は乱数の6文字で分かれる
-- hooks-local.sh、executions-local.sh、replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
+- hooks-local.sh、executions-local.sh、screens-local.sh、replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
+- acceptance-local.sh は中で local.sh を流すので、local.sh と同じく同じ作業ツリーでは1本ずつ流す
 - サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、毎回乱数で決めた所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて0〜2秒待ち、別のポートで8回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
 - 立て直しは、同じポートの取り合い（`Port <N> is already in use`）と、開発サーバーの inspector のポート（9229 から上で空いているもの）の取り合い（`EADDRINUSE`）で起きる。2026-12-17 に replay-compare.sh を同じ作業ツリーから4本同時に1回流した。探し始めを pid でずらしていた版では、取り合いに負けた2本がそろって次の番号へ進み、1つのサーバーで4回まで立て直した。乱数にした版では、どのサーバーも2回目までに立った
 - webhook の delivery と repo の名前に入れる RUN は `<頭の文字><UNIX 秒>-<pid>` なので、同じ秒に始めた2本でも重ならない
@@ -161,6 +164,67 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 - 本物の Yonabe が同じ鍵の2つ目に同じ run を返すこと。手順は設計の7.5にある
 - 実際に時間を空けた読み取り、24時間でやめること、承認の期限切れ、クールダウンの数え方。`test/core/hooks/` と `test/core/` の試験が見る
 
+## screens-local.sh
+
+```sh
+.claude/skills/verify-observation/scripts/screens-local.sh [--only <場面>[,<場面>…]] [版]
+```
+
+- 画面の HTML を読み、そこにあるフォームの欄とボタンを、書き換えた分だけ変えて送る。Event は署名つきの webhook と `POST /api/events` で届け、送信は `/__void/scheduled` の tick で進める
+- 版の渡し方は hooks-local.sh と同じ。ポートは 5580〜5639 の空きを使う
+- Drive は `scripts/screens-drive.ts`、判定は `scripts/screens-check.ts`。HTML の読み方とフォームの送り方は `scripts/screen-lib.ts` にある。自己試験は hooks-local.sh と同じ
+- 判定は文言で見ない。`data-testid`、`data-` の値、D1 の行、偽の宛先が受けた要求、応答の番号で見る
+- 開いた画面と送ったフォームは、1件ずつ `screen.jsonl` に残す。JWT は残さない
+
+| 場面 | 確かめること |
+| --- | --- |
+| `make` | 見本から定義を作り、確かめ、作り、試し、有効にする。次の Event で1回送り、直すと次の Event は直した宛先へ送る。始めから終わりまで開発サーバーの pid と開始時刻が同じ |
+| `fail` | 401 が3回続いて止まった Hook が `/overview` と1件の画面に出る。止まっている間のやり直しは断り、有効にした後は同じ鍵で1回だけ送り直す |
+| `approve` | 承認、却下、2人が同時に答えたとき。画面で見せた要求と、宛先が受けた要求が同じ |
+| `question` | 空の答えは 400。打った文が `/messages` へそのまま1回届く |
+| `forge` | ほかのサイト、同じサイトの別の origin、送り主の分からない POST を、4つの画面で断る。断る要求と通る要求は、送り主の header だけが違う |
+| `hostile` | 題、URL、本文、相手の応答、Hook の定義に敵対的な値を入れ、同じ形のふつうの値の画面と要素と属性の並びを比べる |
+| `phone` | 390 の幅の本物のブラウザで、`/` の入口から承認まで進む。どの画面も横にはみ出さない。画像は証拠の `phone/` に残す |
+| `token` | `.env` から `DEV_NO_AUTH` を外して立て直し、人の JWT とサービストークンの JWT で、画面と API を呼ぶ |
+
+- `relate`（関連を画面で足して外す）はまだ無い。その画面 `/resources/:id` が無いためである。`--only relate` は終了コード2で止まる
+- 画面を足したら、`screens-drive.ts` の `PAGES` に足す。`hostile`、`phone`、`token` は `PAGES` の全部を開く。ナビにあるのに `PAGES` に無い画面があれば、「全体」の判定が落ちる
+- 偽の宛先の応え方は、path の最後の区切りで選ぶ。`s201` は 201、`s401-thrice` は3回まで 401 でその後 202、`echo` は受けた本文をそのまま返す
+- 1回にかかる時間は、手元の Mac で、`phone` を除く7つの場面を2回に分けて流して14秒と17秒、`phone` だけで18秒だった（2026-12-17 にそれぞれ1回流した値。bun install はキャッシュが効いた状態だった）
+
+### 確かめないもの
+
+- 本物の Cloudflare Access のログインと、Cloudflare が HTML に足す Web Analytics の script
+- Chromium のほかのブラウザ
+- 画面の部品の細かい出し分け。`test/screen/` の試験が見る
+
+## acceptance-local.sh
+
+```sh
+.claude/skills/verify-observation/scripts/acceptance-local.sh
+```
+
+- 引数は無い。この台本のある作業ツリーの、まだコミットしていない変更も含む版を見る。作業ツリーの `.env` と `.void` を使うのは local.sh だけである
+- local.sh を先に流し、残りの5本を2本ずつ同時に流す。途中の台本が落ちても、残りを最後まで流して判定する
+- 判定は `scripts/acceptance-check.ts`。条件ごとに、使う台本の `facts.json` を、その台本の判定（`hooks-check.ts` など）で使う場面だけ判定し直し、自己試験も流す。`facts.json` の無い replay-compare.sh と local.sh は、終了コードと `result.txt` を見る
+- 10個のどれかが落ちたら終了コード1。条件の文が `docs/requirements.md` の14章と違えば、判定せずに終了コード2
+- 流した後の判定だけをやり直すときは `bun acceptance-check.ts <証拠の dir>`
+
+| 条件 | 使う台本と場面 |
+| --- | --- |
+| 1 既存の GitHub 観測 | replay-compare.sh、local.sh |
+| 2 yonabe ラベルを Hook で | executions-local.sh の `move` |
+| 3 Event を API から登録 | hooks-local.sh の `chain` |
+| 4 Polling と Cron | hooks-local.sh の `watch` と `schedule`、sources-local.sh の `gmail`、`gcal`、`meeting`、`freee` |
+| 5 再デプロイせずに Hook を足し、直す | screens-local.sh の `make` |
+| 6 任意の HTTP API を呼ぶ | hooks-local.sh の `basic` |
+| 7 実行結果を Event で受ける | executions-local.sh の `result` |
+| 8 Hook の連鎖 | executions-local.sh と hooks-local.sh の `chain` |
+| 9 介入の要求と実行の状態を API で | executions-local.sh の `question`、`review`、`access` |
+| 10 重複、無限ループ、権限外の実行 | hooks-local.sh の `overlap`、`chain`、`approval`、screens-local.sh の `forge`、`token` |
+
+- 偽の相手と手元の D1 での判定である。本物の Cloudflare、GitHub、Google、freee、Yonabe にはつながない
+
 ## replay-compare.sh
 
 ```sh
@@ -195,6 +259,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `/stats` の `[data-testid="collection-start"]` | 集計の開始の時刻と `data-ms` | 同じ。`data-ms` は値ごと |
 | 偽の Yonabe のログの `at` | 偽の Yonabe が受けた時刻 | `<masked>` |
 
+- 新しい版にだけ足した要素は、比べる前に外す。いまは `/` の入口 `<a href="/inbox" data-testid="inbox-entry">自分の番</a>` の1つで、`scripts/replay-mask.ts` の `ADDED_HTML` に全文を書いてある。`/` の応答に書いてある全文がちょうど1つあるときだけ外し、文言、属性、数のどれかが違えば外さない。外した数は、証拠の dir の `added-html.txt` に版ごとに出る
 - 伏せるのは、値が走らせた時刻の範囲の整数か、その範囲の JST の時刻（`YYYY/MM/DD HH:MM`）が1つだけあるときに限る。形が違えば伏せずに残すので、違いとして出る
 - 伏せた数は `old/masked-html.txt` と `old/d1/masked.txt` に出し、これも比べる
 - `events.id` と webhook の応答の `id`、`data-event-id` は伏せない。どちらの版も空の D1 から始めるので同じ値になる
@@ -253,7 +318,11 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `hooks-local` の `dest.jsonl`、`now.jsonl`、`api.jsonl`、`webhook.jsonl` | 偽の宛先が受けた要求、API と webhook の応答 |
 | `executions-local` の `check.txt`、`self-test.txt`、`facts.json`、`d1.sqlite`、`api.jsonl`、`webhook.jsonl` | hooks-local と同じ |
 | `executions-local` の `yonabe.jsonl`、`dest.jsonl`、`readme.txt` | 偽の Yonabe と偽の宛先が受けた要求、README の JSON の例の検査 |
+| `screens-local` の `screen.jsonl`、`phone/` | 開いた画面と送ったフォームの記録、390 の幅の画像。ほかのファイルは executions-local と同じ |
+| `acceptance-local` の `acceptance.txt` | 流した日と版、条件ごとの PASS と FAIL、証拠のファイルのパス |
+| `acceptance-local` の `runs.tsv`、`logs/`、`judged/` | 流した台本の終了コードと証拠の dir、台本の出力、条件ごとに判定し直した結果 |
 | `replay-compare` の `old/`、`new/` | 比べるファイル。`webhooks.txt`、`gets.txt`、`get/<番号>.txt`、`masked-html.txt`、`d1/<表>.jsonl`、`d1/schema.txt`、`d1/masked.txt`、`d1/checks.txt`、`yonabe-calls.jsonl` |
+| `replay-compare` の `added-html.txt` | 比べる前に外した要素の数と、外さなかった理由 |
 | `replay-compare` の `diff.txt`、`expect.txt`、`versions.txt`、`seq.txt`、`payloads/` | 違う場所、元の版の期待との突き合わせ、比べた版、送った列（100KB を超える本文は大きさと sha256 だけ） |
 | `replay-compare` の `d1-old.sqlite`、`d1-new.sqlite` | 2つの版の D1 の写し |
 
@@ -261,7 +330,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - 台本は自分で立てた開発サーバーと偽の Yonabe（pid）と、その子のうち作業ツリーから動いているものと、自分の agent-browser のセッション（`verify-observation-<RUN>`）だけを閉じる。プロセス名では止めない
 - 自分が作った `.env` と `verify-observation.lock` だけを消す。元からあった `.env` は残す
-- hooks-local.sh、executions-local.sh、replay-compare.sh は、自分で立てた開発サーバーと偽の相手（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
+- hooks-local.sh、executions-local.sh、screens-local.sh、replay-compare.sh は、自分で立てた開発サーバーと偽の相手（pid）と、その子のうち一時ディレクトリから動いているものだけを止め、一時ディレクトリを消す
 - 証拠のディレクトリは消さない
 
 ## 機能の地図

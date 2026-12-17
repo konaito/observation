@@ -19,7 +19,7 @@ Event を積んだ後、毎分の Cron（`crons/tick.ts`）が Hook の条件と
 
 ## How to get to it (user POV)
 
-`POST /api/hooks` に定義を渡して作る。`POST /api/hooks/:id/test` で過去の Event に当てた結果と要求を見てから、`PATCH` で有効にする。送った結果は `GET /api/executions?hook=<id>` で読む。承認が要る Hook では、`GET /api/interventions` で待っている要求を読み、`POST /api/interventions/:id/respond` に `{"decision": "approve"}` か `{"decision": "reject"}` を渡す。画面は無い。
+`POST /api/hooks` に定義を渡して作る。`POST /api/hooks/:id/test` で過去の Event に当てた結果と要求を見てから、`PATCH` で有効にする。送った結果は `GET /api/executions?hook=<id>` で読む。承認が要る Hook では、`GET /api/interventions` で待っている要求を読み、`POST /api/interventions/:id/respond` に `{"decision": "approve"}` か `{"decision": "reject"}` を渡す。同じことは `/hooks` と `/inbox` の画面でもできる（[screens.md](screens.md)）。
 
 ## Driving it
 

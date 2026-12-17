@@ -32,7 +32,7 @@ run() {
   "$HERE/$name.sh" "$@" > "$OUT/logs/$name.log" 2>&1 || code=$?
   dir="$(sed -n 's/^証拠: //p' "$OUT/logs/$name.log" | tail -1)"
   printf '%s\t%s\t%s\n' "$name" "$code" "$dir" >> "$OUT/runs.tsv"
-  echo "流した: $name（終了コード ${code}、$(grep -E '^(PASS|FAIL|STOP)[ :]' "$OUT/logs/$name.log" | tail -1 | cut -c1-160)）"
+  echo "流した: ${name}（終了コード ${code}、$(grep -E '^(PASS|FAIL|STOP)[ :]' "$OUT/logs/$name.log" | tail -1 | cut -c1-160)）"
 }
 scenes() { bun "$HERE/acceptance-check.ts" --scenes "$1"; }
 

@@ -10,7 +10,7 @@ usage() {
   echo "usage: screens-local.sh [--only <場面>[,<場面>…]] [版]"
   echo "  版はコミット（ref）か、git の作業ツリーのディレクトリ。既定はこの台本のある作業ツリーで、まだコミットしていない変更も写す"
   echo "  場面: $SCENES $TOKEN"
-  echo "  まだ無い場面: $MISSING（関連を足して外す画面 /resources/:id が無い）"
+  echo "  まだ無い場面: ${MISSING}（関連を足して外す画面 /resources/:id が無い）"
 }
 ONLY=""
 VERSION=""
