@@ -1022,7 +1022,7 @@ A hook can ask an AI to answer one of its conditions with true or false. For exa
 
 - Until both `ai` and `AI_API_KEY` are set, a request to create or change a hook with a judgment condition gets 400
 - `provider` can only be `anthropic` for now
-- The AI is called with thinking set to `disabled`, so a model that refuses this cannot be used. `claude-opus-5-5` and `claude-sonnet-5-5` return 400, and all judgments stop. The settings check does not look at whether a model accepts `disabled`. The official documentation does not say that `claude-haiku-5-5` accepts it. It was only checked with six calls in a prototype
+- The AI is called with thinking set to `disabled`, so a model that refuses this cannot be used. `claude-opus-5-5` and `claude-sonnet-5-5` return 400, and all judgments stop. The settings check does not look at whether a model accepts `disabled`. `claude-haiku-5-5` accepts `disabled` at effort `high` or below, and judgments are called with effort `low`. The [extended thinking documentation](https://platform.claude.com/docs/en/build-with-claude/thinking) lists what each model accepts
 
 ### Writing a judgment condition
 

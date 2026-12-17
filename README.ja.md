@@ -1022,7 +1022,7 @@ Hookの条件の1つを、AIに真偽で答えさせられます。たとえば�
 
 - 設定の`ai`と`AI_API_KEY`の両方がそろうまで、判定の条件を持つHookを作る要求と変える要求は、400で断ります
 - `provider`に書けるのは、いまは`anthropic`だけです
-- AIは、思考を`disabled`にして呼びます。これを受けないモデルは使えません。`claude-opus-5-5`と`claude-sonnet-5-5`は400を返し、判定の全部が止まります。設定の検査は、モデルが`disabled`を受けるかを見ません。`claude-haiku-5-5`が受けることは公式の文書に無く、試作で6回呼んで確かめただけです
+- AIは、思考を`disabled`にして呼びます。これを受けないモデルは使えません。`claude-opus-5-5`と`claude-sonnet-5-5`は400を返し、判定の全部が止まります。設定の検査は、モデルが`disabled`を受けるかを見ません。`claude-haiku-5-5`は、effortが`high`以下なら`disabled`を受けます。判定はeffortを`low`にして呼びます。モデルごとの違いは[思考の文書](https://platform.claude.com/docs/en/build-with-claude/thinking)にあります
 
 ### 判定の条件の書き方
 
