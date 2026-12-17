@@ -86,6 +86,10 @@ test("公開先は workers.dev か独自ドメインのどちらか1つで、プ
   const own = voidConfig({ ...base, domain: "a.example.com", access }).cloudflare
   expect([own?.workers_dev, own?.preview_urls, own?.routes]).toEqual([false, false, [{ pattern: "a.example.com", custom_domain: true }]])
 })
+test("トレースは、設定に何を書いても切っておく。外への fetch の URL が残り、path に入れた秘密の値が出る", () => {
+  for (const s of [LOCAL_SETTINGS, parseSettings(base), parseSettings(example())]) expect(voidConfig(s).cloudflare?.observability).toEqual({ enabled: true, traces: { enabled: false } })
+})
+
 test("複数の値はカンマでつなぐ", () => {
   const id = (c: string) => `${c.repeat(32)}.access`
   const vars = voidConfig(

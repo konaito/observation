@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { fillSecrets, prepare, REQUEST_MAX_BYTES, untrustedHeader } from "../../../src/core/hooks/template"
+import { fillPath, fillSecrets, masker, prepare, REQUEST_MAX_BYTES, untrustedHeader } from "../../../src/core/hooks/template"
 import type { HttpAction, Scope } from "../../../src/core/hooks/types"
 import type { Json } from "../../../src/core/types"
 
@@ -115,6 +115,24 @@ describe("path", () => {
       expect(path.split("/").length).toBe(4)
       expect(url.search + url.hash).toBe("")
     }
+  })
+
+  test("secret の文字は、送る直前まで目印のまま残す", () => {
+    expect(made({ path: "/hooks/{{secret.id}}/{{event.after.x}}/{{secret.token}}?to={{secret.id}}" }, { x: "a/b" }).path).toBe("/hooks/{{secret.id}}/a%2Fb/{{secret.token}}?to={{secret.id}}")
+  })
+
+  test("外の値を差し込んだ path に、書き手が書いていない秘密の値は入らない", () => {
+    const pieces = ["", "{", "{{", "}", "}}", "secret.token", "{secret.token}}", "{{secret.token}}", "{{secret.", "a"]
+    let assembled = 0
+    for (const a of pieces)
+      for (const b of pieces)
+        for (const path of ["/x/{{event.after.a}}{{event.after.b}}", "/x/{{{event.after.a}}secret.token}}{{event.after.b}}", "/x/{{{event.after.a}}{secret.token}}{{event.after.b}}"]) {
+          const result = run({ path }, { a, b })
+          if (!result.ok) continue
+          assembled += 1
+          expect(JSON.stringify(fillPath(result.request.path, { token: "S3CRET" }))).not.toContain("S3CRET")
+        }
+    expect(assembled).toBeGreaterThan(0)
   })
 
   test("クエリの .. は区切りではないので通す", () => {
@@ -234,5 +252,45 @@ describe("fillSecrets", () => {
 
   test("無い名前を全部返す。継承した名前も無い", () => {
     expect(fillSecrets({ a: "{{secret.x}} {{secret.constructor}} {{secret.x}}", b: "{{secret.__proto__}}", c: "{{secret.token}}" }, { token: "t" })).toEqual({ ok: false, missing: ["x", "constructor", "__proto__"] })
+  })
+})
+
+describe("fillPath", () => {
+  const ORIGIN = "https://notify.example.com"
+
+  test("名前の値を入れ、入れた値は読み直さない", () => {
+    expect(fillPath("/api/{{secret.id-1}}/{{secret.token}}/{{secret.id-1}}", { token: "a-B_9", "id-1": "12" })).toEqual({ ok: true, path: "/api/12/a-B_9/12" })
+    expect(fillPath("/messages", {})).toEqual({ ok: true, path: "/messages" })
+  })
+
+  test("無い名前を全部返す。継承した名前も無い", () => {
+    expect(fillPath("/{{secret.x}}/{{secret.constructor}}/{{secret.x}}/{{secret.token}}", { token: "t" })).toEqual({ ok: false, missing: ["x", "constructor"], refused: [] })
+  })
+
+  test("許す文字は、URL の解析を通しても、JSON と URL に書いても形が変わらない", () => {
+    const printable = Array.from({ length: 0x7f - 0x20 }, (_, i) => String.fromCharCode(0x20 + i))
+    const allowed = printable.filter((char) => fillPath("/a/{{secret.x}}/b?c={{secret.x}}", { x: `1${char}2` }).ok)
+    expect(allowed.join("")).toBe("-.0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz~")
+    const value = allowed.join("")
+    const filled = fillPath("/a/{{secret.x}}/b?c={{secret.x}}", { x: value })
+    if (!filled.ok) throw new Error("入らない")
+    const url = new URL(filled.path, ORIGIN)
+    expect([url.origin, url.pathname, url.search, url.hash]).toEqual([ORIGIN, `/a/${value}/b`, `?c=${value}`, ""])
+    const mask = masker({ notify: { x: value } })
+    for (const text of [url.href, JSON.stringify(url.href), encodeURIComponent(url.href)]) expect(mask(text)).not.toContain("ABC")
+  })
+
+  test.each(["a/b", "//evil.example.com", "\\\\evil.example.com", "a?b=1", "a#b", "a%2fb", "%2e%2e", "..", "a..b", "a b", "a\tb", "a\nb", "a\u0000b", "a\u007f", "a&b=1", "a@b", "{a}", "値", ""])("値 %j は入れない。返すのは名前だけ", (x) => {
+    expect(fillPath("/hooks/{{secret.x}}/send", { x })).toEqual({ ok: false, missing: [], refused: ["x"] })
+  })
+
+  test.each([
+    ["/a/{{secret.x}}/b", "."],
+    ["/a/.{{secret.x}}/b", "."],
+    ["/a/{{secret.x}}{{secret.x}}/b", "."],
+    ["/a/%2{{secret.x}}./b", "e"],
+    ["/a/{{secret.x}}", "."],
+  ])("%s に %j を入れて . や .. の区切りができるなら入れない", (path, x) => {
+    expect(fillPath(path, { x })).toEqual({ ok: false, missing: [], refused: ["x"] })
   })
 })

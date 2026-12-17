@@ -1,6 +1,6 @@
 // /settings が読む値（docs/design/phase-6-dashboard.md の10章）。D1 は、ナビの1回のほかに1回の batch で読む
 import { ENABLED_HOOKS_MAX } from "../../core/hooks/store"
-import { isSecret, splitTemplate } from "../../core/hooks/template"
+import { secretNames } from "../../core/hooks/template"
 import type { Targets } from "../../core/hooks/types"
 import type { Executor, Json, Statement } from "../../core/types"
 import { sourcesIn } from "../../sources/kinds"
@@ -61,29 +61,23 @@ export type SettingsView = {
 
 export type SettingsEnv = SourcesEnv & AiEnv & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; CF_ACCESS_MCP_AUD?: string; ACCESS_API_CLIENT_IDS?: string; ACCESS_HOOK_CLIENT_IDS?: string }
 
-// 秘密の値は headers にだけ書ける（src/core/hooks/definition.ts）。CROSS JOIN の理由は hooks.tsx の CURRENT_VERSION と同じ
+// 秘密の値は path と headers にだけ書ける（src/core/hooks/definition.ts）。CROSS JOIN の理由は hooks.tsx の CURRENT_VERSION と同じ
 export const ENABLED_HOOKS: Statement = {
-  sql: `SELECT h.id, json_extract(v.definition, '$.name') AS name, json_extract(v.definition, '$.action.target') AS target, json_extract(v.definition, '$.action.headers') AS headers,
+  sql: `SELECT h.id, json_extract(v.definition, '$.name') AS name, json_extract(v.definition, '$.action.target') AS target, json_extract(v.definition, '$.action.path') AS path, json_extract(v.definition, '$.action.headers') AS headers,
   EXISTS (SELECT 1 FROM json_each(v.definition, '$.conditions') c WHERE json_extract(c.value, '$.judge') IS NOT NULL) AS judges
 FROM hooks h CROSS JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
 WHERE h.enabled = 1 ORDER BY h.created_at, h.id LIMIT ${ENABLED_HOOKS_MAX}`,
   params: [],
 }
 
-type HookRow = HookName & { target: string; headers: string | null; judges: number }
-
-const SECRET_PREFIX = "secret."
-
-export const secretNames = (headers: Record<string, string>): string[] => [
-  ...new Set(Object.values(headers).flatMap((value) => (splitTemplate(value) ?? []).flatMap(({ path }) => (path !== null && isSecret(path) ? [path.slice(SECRET_PREFIX.length)] : [])))),
-]
+type HookRow = HookName & { target: string; path: string; headers: string | null; judges: number }
 
 const countOf = (list: string | undefined) => (list ?? "").split(",").filter((entry) => entry.trim() !== "").length
 
 function targetRows(targets: Targets, hooks: HookRow[], watches: WatchSpec[], env: object): TargetRow[] {
   const uses = [
-    ...hooks.map(({ id, name, target, headers }) => ({ target, hook: { id, name }, watch: null, secrets: secretNames(headers === null ? {} : JSON.parse(headers)) })),
-    ...watches.map(({ id, target, headers }) => ({ target, hook: null, watch: id, secrets: secretNames(headers ?? {}) })),
+    ...hooks.map(({ id, name, target, path, headers }) => ({ target, hook: { id, name }, watch: null, secrets: secretNames([path, ...(headers === null ? [] : Object.values<string>(JSON.parse(headers)))]) })),
+    ...watches.map(({ id, target, headers }) => ({ target, hook: null, watch: id, secrets: secretNames(Object.values(headers ?? {})) })),
   ]
   const stateOf = hookSecretStates(env)
   const users = (of: typeof uses) => ({ hooks: of.flatMap(({ hook }) => hook ?? []), watches: of.flatMap(({ watch }) => watch ?? []) })

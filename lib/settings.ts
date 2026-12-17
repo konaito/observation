@@ -322,7 +322,8 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
       preview_urls: false,
       ...(open && s.domain ? { routes: [{ pattern: s.domain, custom_domain: true }] } : {}),
       d1_databases: [{ binding: "DB", database_name: s.database ?? s.name, migrations_dir: "./db/migrations" }],
-      observability: { enabled: true },
+      // トレースは外への fetch の URL を残す（https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/ の url.full）。Hook の path に入れた秘密の値が出る
+      observability: { enabled: true, traces: { enabled: false } },
     },
     routing: {
       alwaysUseHttps: true,
