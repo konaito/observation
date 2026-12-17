@@ -135,7 +135,7 @@ const Failures: FC<{ failures: RecentFailure[] }> = ({ failures }) => (
               </td>
               <td>
                 <span class="status" data-tone={executionTone(failure.status)}>
-                  {executionWord({ status: failure.status, approval: null })}
+                  {executionWord({ status: failure.status, approval: null, judging: false })}
                 </span>
               </td>
               <td class="num">{failure.responseStatus}</td>
@@ -148,8 +148,8 @@ const Failures: FC<{ failures: RecentFailure[] }> = ({ failures }) => (
   </section>
 )
 
-const ordered = (counts: StatusCount[]) =>
-  STATUSES.flatMap((status) => (["pending", null] as const).flatMap((approval) => counts.filter((count) => count.status === status && count.approval === approval)))
+const waitOrder = ({ approval, judging }: StatusCount) => (approval === "pending" ? 0 : judging ? 1 : 2)
+const ordered = (counts: StatusCount[]) => STATUSES.flatMap((status) => counts.filter((count) => count.status === status).sort((a, b) => waitOrder(a) - waitOrder(b)))
 
 const Counts: FC<{ counts: StatusCount[] }> = ({ counts }) => (
   <section data-testid="counts">
@@ -159,12 +159,12 @@ const Counts: FC<{ counts: StatusCount[] }> = ({ counts }) => (
     ) : (
       <table>
         <tbody>
-          {ordered(counts).map(({ status, approval, count }) => (
-            <tr data-status={status} data-approval={approval ?? undefined} data-count={count}>
+          {ordered(counts).map(({ status, approval, judging, count }) => (
+            <tr data-status={status} data-approval={approval ?? undefined} data-judging={judging ? "true" : undefined} data-count={count}>
               <th scope="row">
                 <a href={listPath({ status })}>
                   <span class="status" data-tone={executionTone(status)}>
-                    {executionWord({ status, approval })}
+                    {executionWord({ status, approval, judging })}
                   </span>
                 </a>
               </th>

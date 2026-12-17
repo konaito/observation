@@ -3,7 +3,7 @@ import type { Context } from "hono"
 import type { Child, FC } from "hono/jsx"
 import { defineHandler } from "void"
 import type { ExecutionJudgment } from "../../../src/core/hooks/store"
-import type { Targets } from "../../../src/core/hooks/types"
+import type { ExecutionStatus, Targets } from "../../../src/core/hooks/types"
 import { JUDGE_ATTEMPTS_MAX, type Outcome } from "../../../src/core/judgment"
 import { JUDGMENT_INPUT_KEPT_MS } from "../../../src/core/retention"
 import { resendExecution } from "../../../src/server/hook-api"
@@ -13,7 +13,7 @@ import { readForm } from "../../../src/server/screen/form"
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen, seeOther } from "../../../src/server/screen/page"
 import { Deadline, ExternalLink, Notice, Outside, RequestTable, Subject, Time, Title, Values, visibleText } from "../../../src/server/screen/parts"
-import { errorWord, executionTone, executionWord, runTone, runWord } from "../../../src/server/screen/words"
+import { errorWord, executionTone, executionWord, isJudging, runTone, runWord } from "../../../src/server/screen/words"
 
 const KIND: Record<string, string> = { approval: "承認", review: "確認", question: "質問" }
 const STATE: Record<string, string> = { pending: "待っている", resolved: "答えた", expired: "期限切れ", cancelled: "取り消した" }
@@ -148,12 +148,50 @@ const Judgment: FC<{ judgment: ExecutionJudgment }> = ({ judgment }) => {
   )
 }
 
-const Sent: FC<{ page: ExecutionPage }> = ({ page: { request } }) => (
-  <section data-testid="sent">
-    <h3>送った要求</h3>
-    {request === null ? <p class="empty">まだ組み立てていない</p> : <RequestTable request={request} />}
-  </section>
-)
+const ENDED: readonly ExecutionStatus[] = ["failed", "skipped", "cancelled", "expired"]
+
+const expiredWhile = ({ execution: { approval, judgment }, request }: ExecutionPage): string =>
+  approval === "pending" ? "承認の無いまま期限が切れた" : judgment !== undefined && request === null ? "AIの判定が出る前に期限が切れた" : "送る前に期限が切れた"
+
+type Unsent = { key: string; text: string; toJudgment: boolean }
+
+/** 送っていない理由。これから送る実行と、1度でも送り始めた実行では null */
+function unsentOf(page: ExecutionPage): Unsent | null {
+  const { execution, request } = page
+  const { status, errorCode, startedAt, judgment } = execution
+  if (isJudging(execution)) return { key: "judging", text: "まだ送っていない。AIが当てはまると答えるまで送らない", toJudgment: judgment !== undefined }
+  const neverStarted = startedAt === null && status !== "failed"
+  if (!ENDED.includes(status) || (request !== null && !neverStarted)) return null
+  if (errorCode !== null) return { key: errorCode, text: `送らなかった。${errorWord(errorCode)}`, toJudgment: skippedByJudgment(execution) }
+  return { key: status, text: status === "expired" ? `送らなかった。${expiredWhile(page)}` : "送らなかった", toJudgment: judgment !== undefined && request === null }
+}
+
+const Sent: FC<{ page: ExecutionPage }> = ({ page }) => {
+  const { request } = page
+  const unsent = unsentOf(page)
+  return (
+    <section data-testid="sent" data-unsent={unsent?.key}>
+      <h3>送った要求</h3>
+      {unsent !== null ? (
+        <p class={request === null ? "empty" : "note"}>
+          {unsent.text}
+          {unsent.toJudgment && (
+            <>
+              。
+              <a href="#judgment" data-testid="sent-to-judgment">
+                AIの判定を見る
+              </a>
+            </>
+          )}
+          {request !== null && "。送るはずだった要求は次のとおり"}
+        </p>
+      ) : (
+        request === null && <p class="empty">まだ組み立てていない</p>
+      )}
+      {request !== null && <RequestTable request={request} />}
+    </section>
+  )
+}
 
 const Received: FC<{ page: ExecutionPage }> = ({ page: { execution } }) => (
   <section data-testid="response">
@@ -317,7 +355,13 @@ const Body: FC<{ page: ExecutionPage; targets: Targets; refused: string | null; 
   const { execution, hook } = page
   const retry = retryOf(page, targets)
   return (
-    <div data-testid="execution" data-id={execution.id} data-status={execution.status} data-approval={execution.approval ?? undefined}>
+    <div
+      data-testid="execution"
+      data-id={execution.id}
+      data-status={execution.status}
+      data-approval={execution.approval ?? undefined}
+      data-judging={isJudging(execution) ? "true" : undefined}
+    >
       <div class="lead">
         <h2>
           <Title text={hook.name ?? `Hook ${execution.hookId}`} />

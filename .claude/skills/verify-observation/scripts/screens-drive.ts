@@ -96,7 +96,13 @@ SELECT id, hook_id, hook_version, event_id, 'done', 'yes', ?1, ?2, 1, ?3, 'judge
     Date.now(),
     execution,
   )
-/** 実行の1件に出る、AI の判定の節 */
+/** 判定待ちの印が、実行の1件、一覧、Hook の1件、Event の1件に付いているか */
+async function judgingShown(hookId: string, eventId: number) {
+  const id = `${hookId}:${eventId}`
+  const pages = await Promise.all([`/executions?hook=${enc(hookId)}`, `/hooks/${enc(hookId)}`, `/events/${eventId}`].map((path) => open(path)))
+  return [the(await open(`/executions/${enc(id)}`), "execution"), ...pages.map((page) => elementsIn(page.html, `tr[data-id="${id}"]`)[0]?.attributes)].map((a) => a?.["data-judging"] ?? null)
+}
+/** 実行の1件に出る、AI の判定の節と、送っていない理由の印 */
 async function judgmentShown(hookId: string, eventId: number) {
   const page = await open(`/executions/${enc(`${hookId}:${eventId}`)}`)
   const texts = (selector: string) => elementsIn(page.html, `${testid("judgment")} ${selector}`).map((e) => e.text)
@@ -105,6 +111,7 @@ async function judgmentShown(hookId: string, eventId: number) {
     code: the(page, "reason")?.["data-error-code"] ?? null,
     outcome: the(page, "judgment")?.["data-outcome"],
     link: the(page, "to-judgment")?.href ?? null,
+    unsent: [the(page, "sent")?.["data-unsent"] ?? null, the(page, "sent-to-judgment")?.href ?? null],
     reason: texts(`${testid("judgment-reason")} ${testid("outside")} .value`),
     given: texts(`${testid("judgment-input")} ${testid("outside")} .value`),
     question: texts(`${testid("judgment-question")} .value`),
@@ -338,7 +345,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
 
     const rejected = await press(await open(inbox(no.id)), { name: "decision", value: "reject" })
     await ticks(2)
-    f.rejected = { status: rejected.status, decision: interventionOf(no.id).decision, execution: executionOf(id, no.event).status, calls: received("/approve").length }
+    f.rejected = { status: rejected.status, decision: interventionOf(no.id).decision, execution: executionOf(id, no.event).status, calls: received("/approve").length, unsent: the(await open(`/executions/${enc(no.execution)}`), "sent")?.["data-unsent"] ?? null }
 
     const opened = await open(inbox(both.id))
     const decisions = ["approve", "reject"]
@@ -653,6 +660,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     await ticks(3)
     f.on.paused = { ...(await aiShown()), asked: asked() }
     f.judged.waiting = await judgmentShown(busy, held.eventId!)
+    f.judging = { waiting: await judgingShown(busy, held.eventId!), done: await judgingShown(yes, fired.eventId!) }
     clear(busy)
     run("UPDATE jobs SET next_at = NULL WHERE name = 'judge'")
 

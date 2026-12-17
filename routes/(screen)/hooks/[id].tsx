@@ -211,10 +211,10 @@ function HookScreen(props: { data: Data; view: View; screen: Screen }) {
           このHookの直近1,000件の実行:{" "}
           {statuses.length === 0
             ? "無い"
-            : statuses.map(({ status, approval, n }, i) => (
-                <span data-status={status} data-approval={approval ?? undefined} data-count={n}>
+            : statuses.map(({ status, approval, judging, n }, i) => (
+                <span data-status={status} data-approval={approval ?? undefined} data-judging={judging ? "true" : undefined} data-count={n}>
                   {i === 0 ? "" : "、"}
-                  {executionWord({ status, approval })} {n}
+                  {executionWord({ status, approval, judging })} {n}
                 </span>
               ))}
         </p>

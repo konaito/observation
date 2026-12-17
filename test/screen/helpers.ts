@@ -68,6 +68,22 @@ export function elementsIn(html: string): Element[] {
   return found
 }
 
+/** 当たる要素の中の文字。実体参照は戻さないので、値が字のまま出ていれば &lt;b&gt; の形で入る */
+export function textsIn(html: string, selector: string): string[] {
+  const found: string[] = []
+  let depth = 0
+  new HTMLRewriter()
+    .on(selector, {
+      element(e) {
+        if (depth++ === 0) found.push("")
+        e.onEndTag(() => void (depth -= 1))
+      },
+      text: (chunk) => void (found[found.length - 1] += chunk.text),
+    })
+    .transform(html as never)
+  return found
+}
+
 /** 要素と属性の名前。差し込んだ値が違っても同じになれば、値は HTML として働いていない */
 export const shapeOf = (html: string): string[] => elementsIn(html).map(({ tag, attributes }) => [tag, ...Object.keys(attributes)].join(" "))
 
