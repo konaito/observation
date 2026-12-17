@@ -9,8 +9,8 @@ export const SCREENS: ScreenEntry[] = [
   { name: "overview", path: "/overview", label: "概要", ready: true },
   { name: "hooks", path: "/hooks", label: "Hook", ready: true },
   { name: "executions", path: "/executions", label: "実行", ready: true },
-  { name: "events", path: "/events", label: "Event", ready: false },
-  { name: "resources", path: "/resources", label: "Resource", ready: false },
+  { name: "events", path: "/events", label: "Event", ready: true },
+  { name: "resources", path: "/resources", label: "Resource", ready: true },
   { name: "settings", path: "/settings", label: "設定", ready: false },
 ]
 
