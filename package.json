@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.22.0",
     "@modelcontextprotocol/server": "2.5.0",
     "croner": "^11.1.0",
     "hono": "^4",

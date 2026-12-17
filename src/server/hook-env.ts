@@ -1,6 +1,7 @@
 import { masker } from "../core/hooks/template"
 import type { HookDeps, SourceReader, Targets } from "../core/hooks/types"
 import { aiBoundaries, sourceBoundaries } from "../sources/boundaries"
+import { judgeSettings } from "./judge-env"
 
 /** HOOK_SECRETS、AI_API_KEY、DEV_NO_AUTH のほかは、lib/settings.ts が設定から作る文字列。設定に無ければ空 */
 export type HookEnv = { DB: D1Database; HOOK_TARGETS?: string; HOOK_SECRETS?: string; WATCHES?: string; SOURCES?: string; ACCESS_EVENT_CLIENTS?: string; AI_SETTINGS?: string; AI_API_KEY?: string; DEV_NO_AUTH?: string }
@@ -68,13 +69,15 @@ export function hookDeps(env: HookEnv, readers: Record<string, SourceReader>): H
   const targets = readTargets(env.HOOK_TARGETS, env.DEV_NO_AUTH === "1")
   // 宛先が無ければ何も送らない。targets を空にして全部を止めるときに、HOOK_SECRETS の誤りで失敗しないよう読まない
   const secrets = Object.keys(targets).length > 0 ? readSecrets(env.HOOK_SECRETS) : table<Record<string, string>>([])
-  const mask = masker(secrets)
+  // 宛先が無く secrets を読まないときも、AI の鍵は伏せる
+  const mask = masker(Object.fromEntries([...Object.values(secrets), ...(env.AI_API_KEY ? [{ key: env.AI_API_KEY }] : [])].entries()))
   return {
     targets,
     secrets,
     readers,
     boundaries: sourceBoundaries(env),
     aiBoundaries: aiBoundaries(env),
+    judge: judgeSettings(env, (input, init) => fetch(input, init)),
     // workerd の fetch は、deps のメソッドとして呼ぶと this が違うので落ちる
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
