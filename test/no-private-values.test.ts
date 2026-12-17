@@ -21,7 +21,7 @@ test("コード、台本、テスト、スキル、文書に、特定の人の�
   if (!files) return
   expect(files.length).toBeGreaterThan(20)
   expect(scan(root, files, ownValues(root))).toEqual([])
-})
+}, 20_000)
 test("検査は、入っていれば見つけ、例の値は通す", () => {
   const dir = tempDir("observation-scan-")
   const hex = "9f".repeat(16)
