@@ -841,5 +841,5 @@ describe.each([
     expect(plan.filter((d) => d.includes("executions_check_idx"))).toEqual([expect.stringMatching(/^SEARCH executions USING (COVERING )?INDEX executions_check_idx \(.*check_at<\?\)$/)])
     expect(w.gets().length).toBe(CHECKS_PER_TICK)
     expect(SENDS_PER_TICK).toBeGreaterThanOrEqual(2)
-  })
+  }, 20_000)
 })

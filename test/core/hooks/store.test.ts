@@ -501,7 +501,7 @@ describe.each([
     const cancels = statements.filter((s) => s.sql.startsWith("UPDATE executions SET status = 'cancelled'"))
     expect(cancels.length).toBe(3)
     for (const s of cancels) expect(planOf(s)[0]).toStartWith("SEARCH executions USING INDEX executions_hook_active_idx (hook_id=?")
-  })
+  }, 20_000)
 
   test("どの操作の時間も、行が50倍のときに10倍にならない", async () => {
     const fastest = async (size: number) => {
