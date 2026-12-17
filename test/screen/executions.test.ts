@@ -266,14 +266,14 @@ describe("/executions/:id", () => {
     return app
   }
 
-  test("3.3 の全部の状態を開ける。1回目の batch は1文、2回目は4文", async () => {
+  test("3.3 の全部の状態を開ける。1回目の batch は2文（実行と判定）、2回目は4文", async () => {
     const app = world()
     const cases: [string, ExecutionStatus, string | null][] = [...STATUSES.map((status): [string, ExecutionStatus, null] => [status, status, null]), ["asking", "waiting", "pending"]]
     for (const [id, status, approval] of cases) addExecution(app.db, { id, status, approval })
     for (const [id, status, approval] of cases) {
       const response = await app.get(`/executions/${id}`)
       expect(response.status).toBe(200)
-      expect(app.counts()).toEqual({ batches: 3, statements: 7 })
+      expect(app.counts()).toEqual({ batches: 3, statements: 8 })
       const html = await response.text()
       expect(testIds(html, "execution")[0].attributes).toMatchObject({ "data-id": id, "data-status": status })
       expect(html).toContain(`data-testid="status">${executionWord({ status, approval: approval as "pending" | null })}</span>`)
