@@ -36,7 +36,8 @@
 - `DEV_NO_AUTH` の無い設定では、`HOOK_TARGETS` の `http://` の宛先を断る。手元の偽の宛先のまま外すと、Hook を読む画面が 500 になる
 - 同じ関連をもう一度足しても 303 で移り、行も Event も増えない。書けたかどうかは D1 の `manual.relation.added` の数で見る
 - サービストークンが画面で関連を書けないのは、`access.ts`、画面の `_middleware.ts`、`relation-api.ts` の3か所が断るため。1か所だけ壊しても `token` の場面は通る
-- `ai` の場面は、`screens-drive.ts` の `AI` に書いた1日の上限（`callsPerDay`）をちょうど使い切る。AI を呼ぶ Event を足したら、上限と `screens-check.ts` の回数を一緒に増やす。後の `hostile` と `phone` は AI に聞けないので、判定の行を `judge` で D1 に直に書く
+- `ai` の場面は、`screens-drive.ts` の `AI` に書いた1日の上限（`callsPerDay`）をちょうど使い切る。数えるのは、Event の yes と no、`/test`、401、上限に届く分の yes の5回である。429 と 529 の1回は、偽の AI が受けても回数と額に数えない（#118）。AI を呼ぶ Event を足したら、上限と `screens-check.ts` の回数を一緒に増やす。後の `hostile` と `phone` は AI に聞けないので、判定の行を `judge` で D1 に直に書く
+- 429 で止めた後は、`jobs` の `judge` の行の `next_at` と一緒に `failures` も0に戻す。残ると1回の tick で1件しか呼ばず、次の 429 で止める時間も長くなる
 - 429 で止め置いた実行（`status` が `pending` で、`due_at` が `expires_at` と同じ）は、行と件数に「429で止め置いている」と出る。止めた時刻を過ぎても、429 を受けた1件が送れて戻されるまで送らない。`/executions/:id` の「送る予定」は時刻を出さず、「429を受けた1件が送れたら、順に戻して送る」と出す。止め置いた間に組み立てられなかった実行は送らないので、要求の節と「送る予定」に「429を受けた1件が送れたら、戻して失敗にする」と出し、`data-unsent` は `template`。絞り込みで `pending` を選ぶと止め置いた実行も出る。決まりは設計の3.3、見分けは `src/server/screen/words.ts` の `isHeld` と、件数の SQL の `heldPending`
 - `replay-compare.sh` は `/executions/:id` を開かない。実行の画面が前の版と同じかは、その台本では分からない
 - フォームの改行は CRLF で届く。画面は LF に直して保存し、送る
