@@ -10,18 +10,20 @@ import { renderScreen } from "../../../src/server/screen/page"
 import { Problems, Time, Title, visibleText } from "../../../src/server/screen/parts"
 
 const Filters: FC<{ filter: ResourceFilter; list: ResourceList; problems: Problem[] }> = ({ filter, list, problems }) => (
-  <form method="get" action="/resources" class="inline-form" data-testid="filters">
+  <form method="get" action="/resources" data-testid="filters">
     <Problems problems={problems} />
-    <div>
-      <label class="field" for="filter-q">
-        題
-      </label>
-      <input type="search" name="q" id="filter-q" value={visibleText(filter.q ?? "")} />
+    <div class="inline-form">
+      <div>
+        <label class="field" for="filter-q">
+          題
+        </label>
+        <input type="search" name="q" id="filter-q" value={visibleText(filter.q ?? "")} />
+      </div>
+      <SourceSelect choices={list.sources} chosen={filter.source} />
+      <button class="button" type="submit">
+        探す
+      </button>
     </div>
-    <SourceSelect choices={list.sources} chosen={filter.source} />
-    <button class="button" type="submit">
-      探す
-    </button>
   </form>
 )
 

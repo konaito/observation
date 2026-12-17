@@ -12,23 +12,25 @@ import { Problems, Subject, Time, Title, visibleText } from "../../../src/server
 const TYPES_ID = "event-types"
 
 const Filters: FC<{ filter: EventFilter; list: EventList; problems: Problem[] }> = ({ filter, list, problems }) => (
-  <form method="get" action="/events" class="inline-form" data-testid="filters">
+  <form method="get" action="/events" data-testid="filters">
     <Problems problems={problems} />
-    <SourceSelect choices={list.sources} chosen={filter.source} />
-    <div>
-      <label class="field" for="filter-type">
-        type（issue.* のようにも書ける）
-      </label>
-      <input type="search" name="type" id="filter-type" list={TYPES_ID} value={visibleText(filter.type ?? "")} autocapitalize="none" spellcheck={false} />
-      <datalist id={TYPES_ID}>
-        {list.types.map((type) => (
-          <option value={visibleText(type)} />
-        ))}
-      </datalist>
+    <div class="inline-form">
+      <SourceSelect choices={list.sources} chosen={filter.source} />
+      <div>
+        <label class="field" for="filter-type">
+          type（issue.* のようにも書ける）
+        </label>
+        <input type="search" name="type" id="filter-type" list={TYPES_ID} value={visibleText(filter.type ?? "")} autocapitalize="none" spellcheck={false} />
+        <datalist id={TYPES_ID}>
+          {list.types.map((type) => (
+            <option value={visibleText(type)} />
+          ))}
+        </datalist>
+      </div>
+      <button class="button" type="submit">
+        絞る
+      </button>
     </div>
-    <button class="button" type="submit">
-      絞る
-    </button>
   </form>
 )
 
