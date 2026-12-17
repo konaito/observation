@@ -1136,14 +1136,14 @@ If there is no clear answer, nothing is sent.
 | What happened | What it does |
 | --- | --- |
 | The AI refused, or the answer had the wrong form | Closes it without calling again. The same input tends to get the same answer |
-| No answer in 15 seconds, no connection, 408, 409, or a 5xx other than 529 | Calls again after 1 minute, and again 5 minutes after that. If all three calls fail, `judge_failed` |
-| 429, or 529 for overload | Stops calling the AI for every judgment until the time in `retry-after`, or for 5 minutes without it. Waiting executions go on waiting, and become `expired` after 24 hours |
+| No answer in 15 seconds, no connection, 408, 409, or a 5xx other than 501, 505 and 529 | Calls again after 1 minute, and again 5 minutes after that. If all three calls fail, `judge_failed` |
+| 429, or 529 for overload | Stops calling the AI for every judgment until the time in `retry-after`, or for 5 minutes without it. Waiting executions go on waiting, and become `expired` after 24 hours. If the 429s continue, a limit may be reached before that, and they become `judge_limited` |
 | 401, 403 | Stops calling the AI for every judgment until you change the key. Waiting executions become `judge_unavailable` |
-| Another 4xx, such as 400 or 404 | Stops calling the AI for every judgment until you change `ai` in the settings. Waiting executions become `judge_unavailable` |
+| Another 4xx, such as 400 or 404, or 501 or 505 | Stops calling the AI for every judgment until you change `ai` in the settings. Waiting executions become `judge_unavailable` |
 | A limit was reached | Does not call, and sets `judge_limited` |
 
 - After you change the key or `ai` and deploy again, the stop is lifted the next time a judgment is due. Executions that became `judge_unavailable` while it was stopped are not judged again
-- A call made again counts as one call against the limits
+- A call made again counts as one call against the limits. So does a call that got no answer because of 429 or 529
 
 ### Limits and cost
 
@@ -1159,7 +1159,7 @@ If there is no clear answer, nothing is sent.
 - `usdPerCall` is not checked at each call. The settings check refuses your settings if the worst cost of one call, calculated from `price`, is more than `usdPerCall`. The worst cost is the cost for a `question` of 500 characters and 8,192 bytes of values
 - Before calling the AI, it reserves the worst cost. When the answer comes, the reservation is changed to the real cost. A call that gets no answer, such as a timeout, a 5xx, a 429 or a 401, stays in the ledger at the worst cost and is included in the judgment's `costUsd`
 - When a limit is reached, only judgments stop. Hooks without a judgment condition work as before
-- `GET /api/ai` shows whether the settings and the key are there (`settings`, `key`, `configured`), the model, the limits, and the calls and cost of the last 24 hours (`last24h`). It also shows why and since when judgments are stopped (`stopped`), and until when it waits because the AI is busy (`pausedUntil`). Times are numbers of milliseconds. People and the tokens in `apiClientIds` and `hookClientIds` can read it
+- `GET /api/ai` shows whether the settings and the key are there (`settings`, `key`, `configured`), the model, the limits, and the calls and cost of the last 24 hours (`last24h`). It also shows why and since when judgments are stopped (`stopped`), and until when it waits because the AI is busy (`pausedUntil`). Times are ISO 8601 strings, as in the other APIs. People and the tokens in `apiClientIds` and `hookClientIds` can read it
 
 When judgments stop, a `judgment.stopped` event is written. The reason is in `event.after.reason`.
 
@@ -1168,7 +1168,7 @@ When judgments stop, a `judgment.stopped` event is written. The reason is in `ev
 | `usdPerDay`, `callsPerDay` | The total cost or calls reached the limit |
 | `callsPerHookPerDay` | One hook reached its limit. `event.after.hookId` has the id of the hook |
 | `auth` | The key was not accepted (401, 403) |
-| `config` | The settings were wrong, and 400 or 404 came back |
+| `config` | The settings were wrong, and a status such as 400, 404 or 501 came back |
 | `unconfigured` | Judgments are waiting, but `ai` or the key is missing |
 | `rate_limited` | Waiting because of 429 or 529. `event.after.until` has the time to call again |
 
@@ -1363,7 +1363,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `jobs` | How far the job that runs every minute has got. If you delete rows by hand, changes of a watched URL can be missed |
 
 - This includes titles, texts and comments from your private repositories. Values a hook puts in a request stay in `executions` too
-- Rows of [sources](#sources) are deleted after `retentionDays`. `input` and `reason` in `judgments`, and the rows of `ai_calls`, are deleted after the days in the table above. The AI judgment step of the job that runs every minute deletes them, and that step does not run while `targets` is `{}`. It also does not run while no judgment is waiting and no `input` is older than 30 days, so rows of `ai_calls` older than 35 days stay until the next judgment. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
+- Rows of [sources](#sources) are deleted after `retentionDays`. `input` and `reason` in `judgments`, and the rows of `ai_calls`, are deleted after the days in the table above. The AI judgment step of the job that runs every minute deletes them, and that step does not run while `targets` is `{}`. If `targets` has a target, they are deleted even after you stop using the AI judgment. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
 - `events` keeps growing. A D1 database can hold 500 MB on the free plan and 10 GB on Workers Paid
 
 ## Cost

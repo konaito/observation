@@ -113,8 +113,8 @@ describe("3.5 の表に無い結果", () => {
   test("ほかの stop_reason は、形どおりなら answer", async () => {
     expect((await ask("[fake:stop=stop_sequence]")).answer).toEqual({ kind: "answer", match: true, reason: "fake: stop", stopReason: "stop_sequence", usage: USAGE })
   })
-  for (const status of [408, 409, 501]) test(`${status} は retry`, async () => expect((await ask(`[fake:status=${status}]`)).answer).toMatchObject({ kind: "retry" }))
-  for (const status of [402, 413, 422]) test(`${status} は broken config`, async () => expect((await ask(`[fake:status=${status}]`)).answer).toMatchObject({ kind: "broken", reason: "config" }))
+  for (const status of [408, 409, 520, 599]) test(`${status} は retry`, async () => expect((await ask(`[fake:status=${status}]`)).answer).toMatchObject({ kind: "retry" }))
+  for (const status of [402, 413, 422, 501, 505]) test(`${status} は broken config`, async () => expect((await ask(`[fake:status=${status}]`)).answer).toMatchObject({ kind: "broken", reason: "config" }))
 })
 
 describe("送る形（7.2）", () => {
