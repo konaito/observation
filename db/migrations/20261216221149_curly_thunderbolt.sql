@@ -1,0 +1,2 @@
+CREATE INDEX `executions_event_idx` ON `executions` (`event_id`);--> statement-breakpoint
+CREATE INDEX `observation_events_cause_idx` ON `observation_events` (`cause_execution_id`) WHERE cause_execution_id IS NOT NULL;

@@ -3,7 +3,7 @@
 import { raw } from "hono/html"
 import type { Child } from "hono/jsx"
 
-const css = `
+export const css = `
 :root {
   --background: #ffffff;
   --foreground: #09090b;
