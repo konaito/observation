@@ -86,7 +86,7 @@ describe("/executions の一覧", () => {
     expect(rows.map((row) => row["data-id"])).toEqual([...RUN_STATES.map((s) => `run-${s}`).reverse(), ...statuses.map(([id]) => id).reverse()])
     for (const [id, status, approval] of statuses) {
       expect(rows.find((row) => row["data-id"] === id)).toMatchObject({ "data-status": status, ...(approval ? { "data-approval": approval } : {}) })
-      expect(html).toContain(`>${executionWord({ status, approval: approval as "pending" | null, judging: false })}</span>`)
+      expect(html).toContain(`>${executionWord({ status, approval: approval as "pending" | null, judging: false, held: false })}</span>`)
     }
     for (const runState of RUN_STATES) {
       expect(rows.find((row) => row["data-id"] === `run-${runState}`)?.["data-run-state"]).toBe(runState)
@@ -281,7 +281,7 @@ describe("/executions/:id", () => {
       expect(app.counts()).toEqual({ batches: 3, statements: 8 })
       const html = await response.text()
       expect(testIds(html, "execution")[0].attributes).toMatchObject({ "data-id": id, "data-status": status })
-      expect(html).toContain(`data-testid="status">${executionWord({ status, approval: approval as "pending" | null, judging: false })}</span>`)
+      expect(html).toContain(`data-testid="status">${executionWord({ status, approval: approval as "pending" | null, judging: false, held: false })}</span>`)
       const deadline = elementsIn(html).some(({ attributes }) => attributes.class === "deadline")
       expect([id, deadline]).toEqual([id, ["waiting", "pending", "sending", "asking"].includes(id)])
     }
@@ -549,7 +549,7 @@ describe("/overview", () => {
     })()
     const result = await readOverview(sqliteExecutor(db), {}, NOW)
     expect(result.failures).toEqual([])
-    expect(result.counts).toEqual([{ status: "sent", approval: null, judging: false, count: RECENT_EXECUTIONS }])
+    expect(result.counts).toEqual([{ status: "sent", approval: null, judging: false, held: false, count: RECENT_EXECUTIONS }])
   })
 })
 

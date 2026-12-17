@@ -8,7 +8,7 @@ import { filterOf, listPath, readExecutionList, RUN_STATES, STATUSES, type Execu
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen } from "../../../src/server/screen/page"
 import { Problems, Time, Title, visibleText } from "../../../src/server/screen/parts"
-import { errorWord, executionTone, executionWord, filterWord, isJudging, runTone, runWord } from "../../../src/server/screen/words"
+import { errorWord, executionTone, executionWord, filterWord, isHeld, isJudging, runTone, runWord } from "../../../src/server/screen/words"
 
 const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }> = ({ filter, hooks, problems }) => (
   <form method="get" action="/executions" class="inline-form" data-testid="filters">
@@ -72,6 +72,7 @@ const Row: FC<{ execution: ExecutionSummary; names: Map<string, string> }> = ({ 
       data-status={execution.status}
       data-approval={execution.approval ?? undefined}
       data-judging={isJudging(execution) ? "true" : undefined}
+      data-held={isHeld(execution) ? "true" : undefined}
       data-run-state={execution.runState ?? undefined}
     >
       <td class="nowrap">

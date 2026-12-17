@@ -3,6 +3,7 @@
 import type { Executor } from "../core/types"
 import { GITHUB_SOURCE } from "../sources/github/map"
 import { formatTime } from "./layout"
+import { isHeld } from "./screen/words"
 import { classify, clip, type Outcome } from "./yonabe"
 
 export type HookNote = { state: HookNoteState; text: string }
@@ -15,6 +16,7 @@ export type HookNoteState =
   | "unmatched"
   | "approval"
   | "delayed"
+  | "held"
   | "limited"
   | "paused"
   | "retrying"
@@ -32,6 +34,7 @@ export type HookFound = {
   approval: string | null
   attempts: number | null
   due_at: number | null
+  expires_at: number | null
   response_status: number | null
   response_excerpt: string | null
   error_code: string | null
@@ -52,7 +55,7 @@ export type HookFound = {
 export function lookupSql(count: number): string {
   const keys = Array.from({ length: count }, (_, i) => `?${i + 3}`).join(", ")
   return `SELECT o.dedup_key AS delivery_id, o.id AS event_id, o.received_at,
-  x.status, x.approval, x.attempts, x.due_at, x.response_status, x.response_excerpt, x.error_code, x.error, x.run_id, x.run_state, x.result,
+  x.status, x.approval, x.attempts, x.due_at, x.expires_at, x.response_status, x.response_excerpt, x.error_code, x.error, x.run_id, x.run_state, x.result,
   h.id AS hook_id, h.enabled, h.paused_until, h.stopped_reason, h.after_event_id, h.active_since,
   (SELECT CAST(position AS INTEGER) FROM jobs WHERE name = 'dispatch') AS dispatched
 FROM observation_events o
@@ -100,6 +103,7 @@ export function hookResultOf(found: HookFound | undefined, hookId: string, now: 
     case "waiting":
       return found.approval === "pending" ? note("approval", "承認待ち") : note("delayed", `${formatTime(found.due_at)} に送る`)
     case "pending":
+      if (isHeld({ status: found.status, dueAt: found.due_at, expiresAt: found.expires_at })) return note("held", "429 で止め置いている。429 を受けた1件が送れたら、順に戻して送る")
       if (found.error_code === "limited") return note("limited", `429 で ${formatTime(found.due_at)} に送り直す`)
       if ((found.paused_until ?? 0) > now) return note("paused", `429 で ${formatTime(found.paused_until)} まで止めている`)
       if (found.error_code === "transient") return note("retrying", `一時的な失敗。${formatTime(found.due_at)} に送り直す`)

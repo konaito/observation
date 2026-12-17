@@ -7,7 +7,7 @@ import { pathTo } from "../../../src/server/screen/nav"
 import { Fields, Part, readEventPage, referenceOf, Text, UnknownSource, type EventPage, type Field } from "../../../src/server/screen/observed"
 import { renderScreen } from "../../../src/server/screen/page"
 import { Notice, Subject, Time, Title } from "../../../src/server/screen/parts"
-import { errorWord, executionTone, executionWord, isJudging } from "../../../src/server/screen/words"
+import { errorWord, executionTone, executionWord, isHeld, isJudging } from "../../../src/server/screen/words"
 
 const missing = (c: Context) =>
   renderScreen(
@@ -67,7 +67,7 @@ const Made: FC<{ page: EventPage }> = ({ page: { executions, moreExecutions } })
         </thead>
         <tbody>
           {executions.map(({ id, hookId, name, errorCode, createdAt, ...state }) => (
-            <tr data-id={id} data-status={state.status} data-judging={isJudging(state) ? "true" : undefined}>
+            <tr data-id={id} data-status={state.status} data-judging={isJudging(state) ? "true" : undefined} data-held={isHeld(state) ? "true" : undefined}>
               <td class="main-cell">
                 <a href={pathTo.execution(id)}>
                   <Title text={name ?? hookId} />
