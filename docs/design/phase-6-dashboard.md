@@ -449,7 +449,9 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 - 向きは選ばせない。いつも、開いているResourceから相手へ書く。逆にしたいときは、相手の画面で足す。関連は両方の画面に出るので、読む人に向きの差は小さい
 - `?to=<id>&type=<type>`で開くと、2つの欄を埋めておく。外のAIが見つけた関連は、AIがこの住所を人に見せ、人が押して書く。AIは自分では書けない（Phase 5の10章）。埋めた値は、URLを作った人が決めた値なので、相手の題と状態を出してから押させる
 
-人が書いた関連だけに「外す」のボタンを出す。Adapterが書いた関連は、次の観測で書き直されるので外せない。
+人が書いた関連だけに「外す」のボタンを出す。Adapterが書いた関連は、次の観測で書き直されるので外せない。相手から書いた人の関連には、ボタンの代わりに相手の画面へのリンクを出す。足したときと同じResourceのEventに、外したことが残るためである。
+
+見えない文字を含むidは、欄に入れると別のidになる。`?to=`の相手がそのidのときは欄を埋めず、理由を出す。「外す」のidは、住所と同じ`encodeURIComponent`の形で送る。
 
 ### 9.2 書き方
 
@@ -460,6 +462,7 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 - 関連とEventを1つの`batch`で書く。もうある関連を足したときと、無い関連を外したときは、Eventも書かない（付録AのA-5）
 - このEventはHookのきっかけにもなる。「関連が足されたら知らせる」が作れる
 - 断るもの。人でない呼び手（403）、`resources`に無い相手（400）、自分自身（400）、同じResourceから50件を超える人の関連（409）。相手があるかを見るのは、idの打ち間違いに気づくためである
+- 無いResourceから足すときは404、typeの形が違うときは400にする。50件に達していても、もうある関連を足したときは200で何もしない
 - RESTの口は足さない。書けるのは人だけで、人には画面がある
 - Resourceが保持期間で消えると、そこから出る人の関連も消える（Phase 4の9.3）。`manual`のEventは消えないので、書いたことは残る
 
@@ -505,9 +508,9 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 | `/executions` | 3 | 5 | 絞らないとき約600、状態で絞ると約1,600 |
 | `/executions/:id` | 3 | 8 | 約60 |
 | `/events` | 3 | 5 | 約2,100 |
-| `/events/:id` | 5 | 7 | 約150 |
-| `/resources` | 3 | 4 | 約1,200。題で探すと約2,200 |
-| `/resources/:id` | 5 | 8 | 約300 |
+| `/events/:id` | 3 | 6 | 約150 |
+| `/resources` | 2 | 4 | 約1,200。題で探すと約2,200 |
+| `/resources/:id` | 開く4、足す2、外す1 | 開く9、足す4、外す2 | 約300 |
 | `/settings` | 5 | 8とSourceの数 | 約700 |
 
 - どの画面の数にも、ナビの数と最後に動いた時刻を読む1回の`batch`（2文、約100行）を含む
@@ -517,6 +520,7 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 - 画面を開いても、D1に1行も書かない
 - `/hooks/:id`の「試す」（`do=test`）だけ、最悪で`batch`が7回になる。ナビの数の1回、Hookと画面の読み取りの1回、`tryHook`の5回（Event、Resource、detail、payloadを10件ずつ2回）である。`tryHook`はHookの定義を読み終えるまで始められないので、6回にまとめられない。人が押すPOSTで、開くたびには読まないので、上限を7とする。payloadもdetailも使わない定義では4回である。Hookの3行の`batch`と文の数は、`test/screen/hooks.test.ts`で`bun:sqlite`を使って1回だけ測った値である。読む行は見積もりのままである
 - `/executions/:id`の8文は、ナビの2文、実行と判定の記録を読む2文、きっかけのEventなどを読む4文である。判定の記録を読む文は、判定の条件の無いHookの実行でも流れ、主キーで1行を探すだけで終わる
+- EventとResourceの4行の`batch`と文の数は、`test/screen/observed.test.ts`で`bun:sqlite`を使って数えた値である。`/resources/:id`の文が1つ多いのは、人の関連を別に読むためである。`readResource`は関連を主キーの順に50件で切るので、Adapterの関連が多いResourceでは、人の関連が切れて外せなくなる。足すのを断って画面を描き直すときは、`batch`が5回になる
 - `/executions`の5文は、状態か相手の仕事で絞るときの値である。窓のいちばん古い行を読む文が1つ増える。絞らないときとHookで絞るときは4文である
 
 ### 11.2 足す索引
@@ -541,7 +545,7 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 
 - 表と列は足さない。索引を2つ足す（11.2）
 - 設定のキー、vars、secretは足さない
-- Eventは`manual.relation.added`と`manual.relation.removed`を足す。`POST /api/events`で同じtypeを書けるのは、いまの決まりで人だけである
+- Eventは`manual.relation.added`と`manual.relation.removed`を足す。`POST /api/events`では、`manual.relation.`で始まるtypeを、トークンからも人からも送れない（400。`src/sources/push/adapter.ts`の`RESERVED_TYPE_HEADS`）。関連が足されたら動くHookを、外から送ったEventで動かせないようにするためである。ほかの`manual.*`は、人が自分のEventに使っているので断らない
 - 前の版に戻すとき。索引と、`origin`が`manual.person`の行が残る。前の版はどちらも読むだけで、止まらない。前の版の画面には、新しい住所が無い
 
 ## 13. 実装の分け方
@@ -556,7 +560,7 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 | B | 自分の番 | `routes/(screen)/inbox/index.tsx`、`routes/(screen)/inbox/[id].tsx`、`src/server/screen/inbox.ts`、`test/screen/inbox.test.ts` | A |
 | C | Hookの3画面 | `routes/(screen)/hooks/index.tsx`、`new.tsx`、`[id].tsx`、`src/server/screen/hooks.ts`、`samples.ts`、`reading.ts`（読み下し）、`src/server/hook-api.ts`（`checkDefinition`）、`test/screen/hooks.test.ts`、`test/hook-api.test.ts` | A。AIの判定の試しだけ#75 |
 | D | 実行と概要 | `routes/(screen)/overview.tsx`、`routes/(screen)/executions/index.tsx`、`[id].tsx`、`src/server/screen/executions.ts`、`overview.ts`、`src/core/hooks/store.ts`（`before`）、`test/screen/executions.test.ts` | A。概要の「AIの判定を止めているか」だけ#75 |
-| E | Event、Resource、関連 | `routes/(screen)/events/index.tsx`、`[id].tsx`、`routes/(screen)/resources/index.tsx`、`[id].tsx`、`src/server/screen/observed.ts`、`src/server/relation-api.ts`、`test/screen/observed.test.ts`、`test/relation-api.test.ts` | A、#77（`src/core/read.ts`と`withheldPaths`） |
+| E | Event、Resource、関連 | `routes/(screen)/events/index.tsx`、`[id].tsx`、`routes/(screen)/resources/index.tsx`、`[id].tsx`、`src/server/screen/observed.tsx`、`src/server/relation-api.ts`、`test/screen/observed.test.ts`、`test/relation-api.test.ts` | A、#77（`src/core/read.ts`と`withheldPaths`） |
 | F | 設定、台本、文書 | `routes/(screen)/settings.tsx`、`src/server/screen/settings.ts`、`secrets.ts`、`.claude/skills/verify-observation/`（`screens-local.sh`、`screens-drive.ts`、`screens-check.ts`、`acceptance-local.sh`、`replay-mask.ts`、`replay-drive.ts`、`SKILL.md`）、`routes/index.tsx`（`/`の入口の1要素だけ）、READMEの2つ、`docs/requirements.md`の14章、`test/screen/settings.test.ts` | A。AIの節は#75。最後の確かめはBからEと#64、#54の後 |
 
 型と関数の形。Aが置く。
@@ -841,7 +845,8 @@ ORDER BY created_at DESC, rowid DESC LIMIT ?4
 ### A-4 因果をたどる
 
 ```sql
-SELECT id, hook_id, hook_version, status, approval, error_code, created_at FROM executions WHERE event_id = ?1 ORDER BY rowid LIMIT 50;
+SELECT id, executions.hook_id, status, approval, error_code, executions.created_at, json_extract(v.definition, '$.name') AS name
+FROM executions LEFT JOIN hook_versions v ON v.hook_id = executions.hook_id AND v.version = hook_version WHERE event_id = ?1 ORDER BY executions.rowid LIMIT 51;
 SELECT id, source, type, received_at FROM observation_events WHERE cause_execution_id = ?1 ORDER BY id LIMIT 20;
 SELECT id, kind, status FROM interventions WHERE id IN (?1 || ':approval', ?1 || ':review', ?1 || ':question');
 ```
@@ -871,7 +876,7 @@ ON CONFLICT DO NOTHING;
 SELECT hook_id, count(*) AS runs, sum(status = 'failed') AS failed, sum(status IN ('waiting', 'pending', 'sending')) AS active
 FROM executions NOT INDEXED WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY hook_id;
 -- 最近のEventの種類
-SELECT source, type, count(*) AS n, max(id) AS last FROM observation_events
+SELECT source, type, count(*) AS n FROM observation_events NOT INDEXED
 WHERE id > (SELECT max(id) FROM observation_events) - 1000 GROUP BY source, type ORDER BY n DESC LIMIT 100;
 -- 概要
 SELECT status, count(*) AS n FROM executions WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY status;

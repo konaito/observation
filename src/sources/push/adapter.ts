@@ -4,8 +4,9 @@ import { KINDS } from "../kinds"
 export const PUSH_MAX_BYTES = 256 * 1024
 
 // Worker が自分で書く Event の type の頭。Hook は type で当たるので、外から送った Event がこれらの Hook を動かさないようにする（Phase 2 の設計の10.4）。
-// Source の種類と、Source が止まった知らせの source も同じ（Phase 4 の設計の3.2）
-export const RESERVED_TYPE_HEADS: readonly string[] = ["github", "schedule", "watch", "hook", "execution", "intervention", "judgment", ...Object.keys(KINDS), "source"]
+// Source の種類と、Source が止まった知らせの source も同じ（Phase 4 の設計の3.2）。
+// manual. は人が自分の Event に使っているので、画面が書く manual.relation. だけを断る（Phase 6 の設計の12章）
+export const RESERVED_TYPE_HEADS: readonly string[] = ["github", "schedule", "watch", "hook", "execution", "intervention", "judgment", ...Object.keys(KINDS), "source", "manual.relation."]
 
 type JsonObject = { [key: string]: Json }
 
@@ -43,9 +44,12 @@ export function acceptBeforeBody(headers: Headers): { ok: true } | { ok: false; 
   return { ok: true }
 }
 
-export function reservedTypeHead(type: string): string | null {
-  const head = type.split(".")[0].toLowerCase()
-  return RESERVED_TYPE_HEADS.includes(head) ? head : null
+const prefixOf = (head: string) => (head.endsWith(".") ? head : `${head}.`)
+
+export function reservedTypePrefix(type: string): string | null {
+  const lower = type.toLowerCase()
+  const head = RESERVED_TYPE_HEADS.find((head) => lower === head || lower.startsWith(prefixOf(head)))
+  return head === undefined ? null : prefixOf(head)
 }
 
 function checkKeys(value: JsonObject, allowed: string[], at: string, problems: Problem[]): void {
@@ -114,8 +118,8 @@ export function checkPushEvent(value: unknown): { ok: true; value: PushAccepted 
   }
 
   const type = required("type")
-  const head = type === null ? null : reservedTypeHead(type)
-  if (head !== null) problems.push({ path: "type", message: `the "${head}." prefix is reserved for events the Worker writes` })
+  const prefix = type === null ? null : reservedTypePrefix(type)
+  if (prefix !== null) problems.push({ path: "type", message: `the "${prefix}" prefix is reserved for events the Worker writes` })
   const deduplicationKey = required("deduplicationKey")
 
   let occurredAt: number | null = null
