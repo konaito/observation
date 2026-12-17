@@ -1141,7 +1141,7 @@ If there is no clear answer, nothing is sent.
 
 - Cost and calls are counted over the last 24 hours from now. They do not start again when the day changes
 - `usdPerCall` is not checked at each call. The settings check refuses your settings if the worst cost of one call, calculated from `price`, is more than `usdPerCall`. The worst cost is the cost for a `question` of 500 characters and 8,192 bytes of values
-- Before calling the AI, it reserves the worst cost. When the answer comes, the reservation is changed to the real cost
+- Before calling the AI, it reserves the worst cost. When the answer comes, the reservation is changed to the real cost. A call that gets no answer, such as a timeout, a 5xx, a 429 or a 401, stays in the ledger at the worst cost and is included in the judgment's `costUsd`
 - When a limit is reached, only judgments stop. Hooks without a judgment condition work as before
 - `GET /api/ai` shows whether the settings and the key are there (`settings`, `key`, `configured`), the model, the limits, and the calls and cost of the last 24 hours (`last24h`). It also shows why and since when judgments are stopped (`stopped`), and until when it waits because the AI is busy (`pausedUntil`). Times are numbers of milliseconds. People and the tokens in `apiClientIds` and `hookClientIds` can read it
 
