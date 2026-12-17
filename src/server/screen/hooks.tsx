@@ -12,7 +12,7 @@ import { stopWord } from "./ai-status"
 import { pathTo } from "./nav"
 import { Outside, RequestTable, Time, Title, visibleText } from "./parts"
 import { conditionAt, type Difference, type Part, type ReadingLine } from "./reading"
-import { errorWord, executionTone, executionWord, heldPending, isHeld, isJudging, type Tone } from "./words"
+import { errorWord, executionTone, executionWord, heldPending, isHeld, isJudging, isUnbuilt, unbuiltPending, type Tone } from "./words"
 
 /** 前の結果を待たずに呼んだ batch を、D1 への1回の batch にまとめる。1画面の batch の数を抑える（11.1） */
 type Queued = { statements: Statement[]; resolve: (results: StatementResult[]) => void; reject: (error: unknown) => void }
@@ -110,14 +110,14 @@ export async function readChoices(exec: Executor, input: { copy: string | null; 
 
 export const RECENT_SHOWN = 10
 
-const HOOK_STATUSES = `SELECT status, CASE WHEN status = 'waiting' AND approval = 'pending' THEN 'pending' END AS approval, ${awaitingJudgment()} AS judging, ${heldPending()} AS held, count(*) AS n FROM executions
-WHERE rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1000) GROUP BY 1, 2, 3, 4`
+const HOOK_STATUSES = `SELECT status, CASE WHEN status = 'waiting' AND approval = 'pending' THEN 'pending' END AS approval, ${awaitingJudgment()} AS judging, ${heldPending()} AS held, ${unbuiltPending()} AS unbuilt, count(*) AS n FROM executions
+WHERE rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1000) GROUP BY 1, 2, 3, 4, 5`
 
 export type HookPage = {
   hook: Hook
   versions: HookVersion[]
   executions: ExecutionSummary[]
-  statuses: (Pick<ExecutionSummary, "status" | "approval"> & { judging: boolean; held: boolean; n: number })[]
+  statuses: (Pick<ExecutionSummary, "status" | "approval"> & { judging: boolean; held: boolean; unbuilt: boolean; n: number })[]
   cancellable: number
 }
 
@@ -129,8 +129,8 @@ export async function readHookPage(exec: Executor, id: string, now: number): Pro
     exec.batch([{ sql: HOOK_STATUSES, params: [id] }, countCancellable(id, now)]),
   ])
   if (!found) return null
-  const counted = statuses.rows as (Pick<ExecutionSummary, "status" | "approval"> & { judging: number; held: number; n: number })[]
-  return { ...found, executions, statuses: counted.map((row) => ({ ...row, judging: row.judging === 1, held: row.held === 1 })), cancellable: cancellable.rows[0].n as number }
+  const counted = statuses.rows as (Pick<ExecutionSummary, "status" | "approval"> & { judging: number; held: number; unbuilt: number; n: number })[]
+  return { ...found, executions, statuses: counted.map((row) => ({ ...row, judging: row.judging === 1, held: row.held === 1, unbuilt: row.unbuilt === 1 })), cancellable: cancellable.rows[0].n as number }
 }
 
 /** 1件の画面の「AIの判定も試す」（8.4）。全体の状態は /settings と同じ readAi で読み、回数は judgeOnce が断る条件と同じ testCallsLeft で数える */
@@ -457,7 +457,7 @@ export const RecentExecutions: FC<{ executions: ExecutionSummary[] }> = ({ execu
     </thead>
     <tbody>
       {executions.map((execution) => (
-        <tr data-id={execution.id} data-status={execution.status} data-judging={isJudging(execution) ? "true" : undefined} data-held={isHeld(execution) ? "true" : undefined}>
+        <tr data-id={execution.id} data-status={execution.status} data-judging={isJudging(execution) ? "true" : undefined} data-held={isHeld(execution) ? "true" : undefined} data-unbuilt={isUnbuilt(execution) ? "true" : undefined}>
           <td class="main-cell">
             <a href={pathTo.execution(execution.id)}>
               <Time at={execution.createdAt} />

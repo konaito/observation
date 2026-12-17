@@ -48,8 +48,8 @@ const ERROR: Record<ErrorCode, string> = {
   judge_withheld: "AIに渡さない値を、判定が使っている",
 }
 
-/** 数だけを読む文と、行の無い選択肢は judging と held を渡す */
-export type ExecutionState = Pick<ExecutionSummary, "status" | "approval"> & (Pick<ExecutionSummary, "dueAt" | "expiresAt"> | { judging: boolean; held: boolean })
+/** 数だけを読む文と、行の無い選択肢は judging と held と unbuilt を渡す */
+export type ExecutionState = Pick<ExecutionSummary, "status" | "approval"> & (Pick<ExecutionSummary, "dueAt" | "expiresAt" | "errorCode"> | { judging: boolean; held: boolean; unbuilt: boolean })
 
 /** src/core/judgment.ts の awaitingJudgment と同じ形。SQL の NULL = NULL は真にならないので、due_at が無ければ判定待ちにしない */
 export const isJudging = (state: { status: string | null; approval: string | null; dueAt: number | null; expiresAt: number | null } | { judging: boolean }): boolean =>
@@ -62,13 +62,23 @@ export const heldPending = (alias = "") => `${alias}status = 'pending' AND ${ali
 export const isHeld = (state: { status: string | null; dueAt: number | null; expiresAt: number | null } | { held: boolean }): boolean =>
   "held" in state ? state.held : state.status === "pending" && state.dueAt !== null && state.dueAt === state.expiresAt
 
+/** 要求を組み立てられず、止め置かれてもいない実行。src/core/hooks/dispatch.ts の assemble が書き、send.ts の attempt が送らずに template の失敗で終える（docs/design/phase-6-dashboard.md の3.3）。
+ * IS で比べるのは、= だと error_code の無い行が NULL になり、件数の GROUP BY が「次の処理で送る」を2つに割るため */
+export const unbuiltPending = (alias = "") => `${alias}status = 'pending' AND ${alias}error_code IS 'template' AND ${alias}due_at <> ${alias}expires_at`
+
+/** unbuiltPending と同じ形 */
+export const isUnbuilt = (state: Pick<ExecutionSummary, "status" | "errorCode" | "dueAt" | "expiresAt"> | { unbuilt: boolean }): boolean =>
+  "unbuilt" in state ? state.unbuilt : state.status === "pending" && state.errorCode === "template" && !isHeld(state)
+
+export const UNBUILT_DUE = "次の処理で失敗にする"
+
 export const HELD_DUE = "429を受けた1件が送れたら、順に戻して送る"
 
 /** 止め置いた間に組み立てられなかった実行は、戻した後の処理で template の失敗になる（docs/design/phase-6-dashboard.md の3.3） */
 export const HELD_UNBUILT = "429を受けた1件が送れたら、戻して失敗にする"
 
 export const executionWord = (state: ExecutionState): string =>
-  isJudging(state) ? "AIの判定待ち" : state.status === "waiting" && state.approval === "pending" ? "承認待ち" : isHeld(state) ? "429で止め置いている" : EXECUTION[state.status]
+  isJudging(state) ? "AIの判定待ち" : state.status === "waiting" && state.approval === "pending" ? "承認待ち" : isHeld(state) ? "429で止め置いている" : isUnbuilt(state) ? UNBUILT_DUE : EXECUTION[state.status]
 
 /** /executions の絞り込みは status の値で引くので、waiting を選ぶと承認待ちと判定待ちの実行も出る */
 export const filterWord = (status: ExecutionStatus): string => (status === "waiting" ? "待っている（時刻、承認、AIの判定）" : EXECUTION[status])

@@ -200,8 +200,7 @@ describe("429 で止め置いた間に組み立てられなかった実行（tem
     const unheld = await fire(await makeHook("ふつう"), {})
     for (const id of [before, whilePaused]) expect([id, await shownOf(id)]).toEqual([id, heldTemplate])
     const plain = await shownOf(unheld)
-    expect(plain).toMatchObject({ status: "pending", held: null, word: QUEUED, unsent: "template", text: `${UNBUILT}次の処理で失敗にする` })
-    expect(plain.due).not.toContain(HELD_FAIL)
+    expect(plain).toEqual({ status: "pending", held: null, word: "次の処理で失敗にする", unsent: "template", text: `${UNBUILT}次の処理で失敗にする`, due: "送る予定次の処理で失敗にする" })
 
     const { paused_until } = app.db.query("SELECT paused_until FROM hooks WHERE id = ?").get(limited) as { paused_until: number }
     now = paused_until + 1

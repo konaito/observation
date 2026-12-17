@@ -3,7 +3,7 @@
 import type { Executor } from "../core/types"
 import { GITHUB_SOURCE } from "../sources/github/map"
 import { formatTime } from "./layout"
-import { isHeld, isJudging } from "./screen/words"
+import { errorWord, isHeld, isJudging } from "./screen/words"
 import { classify, clip, type Outcome } from "./yonabe"
 
 export type HookNote = { state: HookNoteState; text: string }
@@ -21,6 +21,7 @@ export type HookNoteState =
   | "limited"
   | "paused"
   | "retrying"
+  | "unbuilt"
   | "queued"
   | "sending"
   | "untracked"
@@ -111,6 +112,7 @@ export function hookResultOf(found: HookFound | undefined, hookId: string, now: 
       if (found.error_code === "limited") return note("limited", `429 で ${formatTime(found.due_at)} に送り直す`)
       if ((found.paused_until ?? 0) > now) return note("paused", `429 で ${formatTime(found.paused_until)} まで止めている`)
       if (found.error_code === "transient") return note("retrying", `一時的な失敗。${formatTime(found.due_at)} に送り直す`)
+      if (found.error_code === "template") return note("unbuilt", `${errorWord("template")}。次の tick で失敗にする`)
       return note("queued", "次の tick で送る")
     case "sending":
       return note("sending", "送っている")

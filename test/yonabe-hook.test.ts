@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { Hono, type Handler } from "hono"
 import { d1Executor } from "../src/core/d1"
+import { dispatch } from "../src/core/hooks/dispatch"
 import { sendDue } from "../src/core/hooks/send"
+import { createHook } from "../src/core/hooks/store"
 import { hookDeps } from "../src/server/hook-env"
 import { hookResultOf, lookupSql, withHookResults, type HookFound, type HookNote } from "../src/server/yonabe-hook"
 import { readers } from "../src/sources/registry"
@@ -363,6 +365,14 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     expect(row.hook).toBeUndefined()
   })
 
+  test("組み立てられなかった行も、Hook を 429 で止めている間は、止めている時刻を出す。次の tick では取り出されないため", async () => {
+    const row = await shown({ status: "pending", errorCode: "template" }, () => {
+      dispatchedTo(1_000)
+      sqlite.query("UPDATE hooks SET paused_until = ?").run(Date.now() + 3_600_000)
+    })
+    expect(row.hook?.state).toBe("paused")
+  })
+
   test("写すのは1回だけ。2回目に開いたときは D1 を書かず、実行も引かない", async () => {
     addHook()
     await label("d-1", env)
@@ -533,6 +543,35 @@ describe("/item の表", () => {
     const delayed = rows.find((r) => r.delivery === "d-delayed")!
     expect(delayed.attrs).toContain('data-hook="delayed"')
     expect(delayed.cells).toContain("に送る")
+  })
+
+  test("dispatch が組み立てられなかった行は data-hook が unbuilt で、次の tick で送るとは出さない。core はそのとおり、送らずに失敗にする", async () => {
+    const env = { YONABE_URL: "https://yonabe.example.com", HOOK_TARGETS: JSON.stringify({ yonabe: { origin: "https://yonabe.example.com" } }) }
+    let sent = 0
+    const deps = { ...hookDeps({ ...env, DB: undefined as never }, readers), now: () => NOW, log: () => {}, fetch: async () => new Response("{}", { status: (sent += 1) && 202 }) }
+    const definition = { name: "頼む", trigger: { event: "github.issue.labeled" }, conditions: [], action: { type: "http" as const, target: "yonabe", method: "POST" as const, path: "/api/runs", body: { text: "{{event.after.title}}" } } }
+    const made = await createHook(sqliteExecutor(sqlite), { definition, enabled: true, createdBy: null }, NOW - 120_000)
+    if (!made.ok) throw new Error(made.error)
+    const hookEnv = { YONABE_HOOK: made.hook.id }
+    await label("d-broken", hookEnv)
+    await label("d-queued", hookEnv)
+    addEvent("d-broken")
+    sqlite.query("UPDATE observation_events SET after = ? WHERE id = ?").run(JSON.stringify({ title: "題" }), addEvent("d-queued"))
+    await dispatch(sqliteExecutor(sqlite), deps)
+    const before = await page(hookEnv)
+    const broken = before.find((r) => r.delivery === "d-broken")!
+    expect(broken.attrs).toContain('data-hook="unbuilt"')
+    expect(broken.cells).toContain("要求を組み立てられなかった（template）。次の tick で失敗にする")
+    expect(broken.cells).not.toContain("送る")
+    const queued = before.find((r) => r.delivery === "d-queued")!
+    expect(queued.attrs).toContain('data-hook="queued"')
+    expect(queued.cells).toContain("次の tick で送る")
+
+    await sendDue(sqliteExecutor(sqlite), deps)
+    expect(sent).toBe(1)
+    const after = (await open(hookEnv).rows()).find((r) => r.deliveryId === "d-broken")!
+    expect(after).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/^template: /) })
+    expect(after.hook).toBeUndefined()
   })
 
   test("yonabe.hook が無ければ、pending の行は今までどおり「送信中」で、data-hook を付けない", async () => {

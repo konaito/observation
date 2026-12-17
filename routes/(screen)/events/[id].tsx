@@ -7,7 +7,7 @@ import { pathTo } from "../../../src/server/screen/nav"
 import { Fields, Part, readEventPage, referenceOf, Text, UnknownSource, type EventPage, type Field } from "../../../src/server/screen/observed"
 import { renderScreen } from "../../../src/server/screen/page"
 import { Notice, Subject, Time, Title } from "../../../src/server/screen/parts"
-import { errorWord, executionTone, executionWord, isHeld, isJudging } from "../../../src/server/screen/words"
+import { errorWord, executionTone, executionWord, isHeld, isJudging, isUnbuilt } from "../../../src/server/screen/words"
 
 const missing = (c: Context) =>
   renderScreen(
@@ -66,8 +66,8 @@ const Made: FC<{ page: EventPage }> = ({ page: { executions, moreExecutions } })
           </tr>
         </thead>
         <tbody>
-          {executions.map(({ id, hookId, name, errorCode, createdAt, ...state }) => (
-            <tr data-id={id} data-status={state.status} data-judging={isJudging(state) ? "true" : undefined} data-held={isHeld(state) ? "true" : undefined}>
+          {executions.map(({ id, hookId, name, createdAt, ...state }) => (
+            <tr data-id={id} data-status={state.status} data-judging={isJudging(state) ? "true" : undefined} data-held={isHeld(state) ? "true" : undefined} data-unbuilt={isUnbuilt(state) ? "true" : undefined}>
               <td class="main-cell">
                 <a href={pathTo.execution(id)}>
                   <Title text={name ?? hookId} />
@@ -78,7 +78,7 @@ const Made: FC<{ page: EventPage }> = ({ page: { executions, moreExecutions } })
                   {executionWord(state)}
                 </span>
               </td>
-              <td>{errorCode === null ? "" : errorWord(errorCode)}</td>
+              <td>{state.errorCode === null ? "" : errorWord(state.errorCode)}</td>
               <td class="nowrap">
                 <Time at={createdAt} />
               </td>
