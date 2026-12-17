@@ -1165,7 +1165,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `foreign_installations` | Name and installation ID of other accounts that installed the App |
 | `resources` | The current state of each observed item, in the [shared form](#copy-old-rows-into-the-shared-tables). These are your issues and pull requests, the URLs in `watches`, and the resources sent to `/api/events` |
 | `observation_events` | Every observed change, one row each, in the shared form. For GitHub the body stays only in `events` |
-| `resource_relations` | Links between observed items, in the shared form. Today, which pull request mentions which issue |
+| `resource_relations` | Links between observed items, in the shared form. It holds the issues that GitHub pull requests mention, the links that other sources find, and the links that a person adds on the pages |
 | `hooks`, `hook_versions` | The current state of each hook, and every version of its definition |
 | `executions` | Each request a hook sent, its result, the first 2,000 characters of the response, and the state of the work it asked for. One row each |
 | `interventions` | Each approval, review and question for a person, the answer, and the email address of who answered |

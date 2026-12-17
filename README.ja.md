@@ -1165,7 +1165,7 @@ bunx void secret put HOOK_SECRETS
 | `foreign_installations` | Appを入れたほかのアカウントの名前と、インストールのID |
 | `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。issueとPR、`watches`のURL、`/api/events`に送った対象が入ります |
 | `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |
-| `resource_relations` | 観測した対象の間のつながり。共通の形の表です。いまは、どのPRがどのissueを指すかです |
+| `resource_relations` | 観測した対象の間のつながり。共通の形の表です。GitHubのPRが指すissue、ほかのSourceが見つけたつながり、人が画面で足した関連が入ります |
 | `hooks`、`hook_versions` | Hookのいまの状態と、定義の全部の版 |
 | `executions` | Hookが送った要求、その結果、応答の先頭の2,000文字、頼んだ仕事の状態。1回の実行が1行です |
 | `interventions` | 人に頼んだ承認、確認、質問と、その答え、答えた人のメールアドレス |
