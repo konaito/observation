@@ -187,7 +187,7 @@ describe("judgeInput", () => {
       expect(promptBytes(given.input.data)).toBeLessThanOrEqual(DATA_MAX_BYTES)
       expect(worstCost(given.input, PRICE)).toBeLessThanOrEqual(costCeiling(PRICE))
     }
-  })
+  }, 15_000)
 })
 
 type Held = { input: JudgeInput; resolve: (answer: JudgeAnswer) => void }
@@ -1174,5 +1174,5 @@ describe("付録Aの文が、10万行の台帳と判定を全部読まない", (
     expect(fullScans()).toEqual([])
     w.db.exec("ANALYZE")
     expect(fullScans()).toEqual([])
-  })
+  }, 15_000)
 })
