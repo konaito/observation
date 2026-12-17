@@ -420,6 +420,24 @@ describe("関連の節（9.1）", () => {
     ])
   })
 
+  test("足したことと外したことの Event を開くと、書いた人と相手の id が外から来た値の箱で見え、印と断り書きは無い", async () => {
+    const w = world()
+    w.addResource({ id: "test:a" })
+    w.addResource({ id: "test:b" })
+    await w.send(pathTo.resource("test:a"), { do: "add", to: "test:b", type: "related" })
+    await w.send(pathTo.resource("test:a"), { do: "remove", encodedTo: "test%3Ab", type: "related" })
+    const ids = rowsIn((await w.page(pathTo.resource("test:a"))).html)
+    expect(ids).toHaveLength(2)
+    for (const id of ids) {
+      const { status, html } = await w.page(pathTo.event(Number(id)))
+      expect(status).toBe(200)
+      absent(html, "unknown-source")
+      absent(html, "withheld")
+      const boxed = textIn(html, ".outside *")
+      for (const value of [PERSON.id!, "test:b"]) expect([value, boxed.includes(value)]).toEqual([value, true])
+    }
+  })
+
   test("「外す」は、ここから人が書いた関連だけに出す。相手から人が書いたものは、相手の画面へのリンクにする", async () => {
     const w = world()
     for (const id of ["test:a", "test:b", "test:c", "test:d"]) w.addResource({ id })
