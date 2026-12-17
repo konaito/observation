@@ -1,6 +1,6 @@
 # observation
 
-observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). It is being extended to observe any external system, not only GitHub, and to start work when its state changes. This README describes only what works today. The pages show GitHub issues and pull requests only. The requirements for what comes next are in [docs/requirements.md](docs/requirements.md), and they include features you cannot use yet.
+observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). It is being extended to observe any external system, not only GitHub, and to start work when its state changes. This README describes only what works today. The requirements for what comes next are in [docs/requirements.md](docs/requirements.md), and they include features you cannot use yet.
 
 See the issues and pull requests of all your repositories, across your GitHub accounts, in one place. A GitHub App you create sends their webhooks to a Worker in your own Cloudflare account, and the Worker keeps them in a D1 database.
 
@@ -231,8 +231,20 @@ bun scripts/backfill-core.ts --remote --apply
 | `/` | Open issues and pull requests, up to 300. `/?state=all` includes the rest |
 | `/item?repo=example/app&number=12` | One issue or pull request, with its last 500 events |
 | `/stats` | The last 30 days. Counts of events cover the last 7 days. `/stats?repo=example/app` limits it to one repository |
+| `/inbox` | Your turn: what is [waiting for a person](#waiting-for-a-person). Open one to see the request it is about to send and what your answer will do, then answer |
+| `/overview` | Hooks and sources that have stopped, recent failures, and how many requests are in each state |
+| `/hooks` | Your [hooks](#hooks). Create one from a sample, check it against past events, and turn it on. You can also stop, change and delete hooks |
+| `/executions` | The requests your hooks sent. Open one to see the request and the answer. You can retry one that failed |
 
 Times on the pages are in Japan time (UTC+9).
+
+These rules apply to the four pages from `/inbox` down:
+
+- **Whatever holds your login cookie can do what you can do.** If you give a logged-in browser to an AI or a script, it can read everything on the pages and press approve. Give an AI a token in `apiClientIds` instead, which can only read
+- They accept writes only from themselves. A form on another site gets 403, and so does a request that does not say where it came from, even from a browser where you are logged in. They do not open inside a frame on another site
+- They use no JavaScript, and block all scripts and outside images. If your Cloudflare zone uses Web Analytics, the script that Cloudflare adds is blocked too, and the browser console shows one error. The pages work the same
+- A notice that it is your turn can open the page for your answer. A hook made from the sample "人の番を知らせる" (tell me when it is my turn) in `/hooks/new` sends the URL of that page in its body
+- They have been tested in Chrome only. For phones, that was Chrome at a width of 390. They have not been tested in Safari on an iPhone
 
 ## API
 
@@ -510,7 +522,7 @@ A hook sends an HTTP request to a place you choose when an event you chose arriv
 - A job that runs every minute does the sending, so a request leaves about a minute after its event arrives
 - Hooks can send only to the hosts in `targets` in `observation.config.json`
 - A new hook is stopped. You test it on past events, then turn it on
-- There is no page for hooks yet. You use the API
+- You can use hooks from the [page](#pages) `/hooks` or from the API. The steps below use the API
 
 ### Your first hook
 
@@ -739,7 +751,7 @@ The answer to a `review` or a `question` only becomes the event `intervention.re
 
 #### Answering from a terminal
 
-Only a person who is logged in can answer. A service token gets 403. There is no page for this yet, so log in as yourself with [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) and answer from a terminal. `login` opens your browser.
+Only a person who is logged in can answer. A service token gets 403. Usually you answer on the [page](#pages) `/inbox`. To answer from a terminal, log in as yourself with [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/). `login` opens your browser.
 
 ```sh
 export OBSERVATION=https://observation.example.com
@@ -1208,7 +1220,6 @@ If you used Yonabe, delete its API token and service token there too.
 - Deliveries larger than 5 MB are refused. For those over 900 KB, the state is updated but the body is not kept
 - Deliveries that fail are lost unless you press **Redeliver** within 3 days
 - The pages are in Japanese and in Japan time. There is no setting for either
-- There is no page yet to answer approvals, reviews and questions. You [answer from a terminal](#answering-from-a-terminal), so you cannot answer from a phone
 - Not tested: answering an approval on a deployed Worker from a terminal logged in with `cloudflared`, a new Cloudflare account, Workers Free, workers.dev instead of your own domain, and the Cloudflare dashboard for step 2 and for [Remove](#remove). On 2026-12-16 and 17, on an account that already used Workers and Zero Trust, we followed [Install](#install) from start to end, deployed again as in [Update](#update), and followed [Remove](#remove). We did the Cloudflare parts of step 2 and of Remove with `cf` instead of the dashboard
 
 ## Development

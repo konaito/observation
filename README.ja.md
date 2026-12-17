@@ -1,6 +1,6 @@
 # observation
 
-observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げている途中です。このREADMEには、いま動く機能だけを書いています。画面に出るのはGitHubのissueとPRだけです。この先の要件は[docs/requirements.md](docs/requirements.md)にあり、まだ使えない機能を含みます。
+observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げている途中です。このREADMEには、いま動く機能だけを書いています。この先の要件は[docs/requirements.md](docs/requirements.md)にあり、まだ使えない機能を含みます。
 
 自分のGitHubのアカウントにある全部のリポジトリのissueとPRを、1か所で見るための道具です。自分で作ったGitHub Appが、自分のCloudflareアカウントのWorkerにwebhookを送ります。Workerはそれをデータベース（D1）に積みます。
 
@@ -231,8 +231,20 @@ bun scripts/backfill-core.ts --remote --apply
 | `/` | 開いているissueとPR。300件まで。`/?state=all`で、閉じたものなども出ます |
 | `/item?repo=example/app&number=12` | 1件のissueかPRと、最近の500件のイベント |
 | `/stats` | 直近30日の統計。イベントの件数は直近7日分です。`/stats?repo=example/app`で1つのリポジトリに絞れます |
+| `/inbox` | 自分の番。[答えを待っているもの](#人の承認確認答えを待つ)の一覧です。1件を開くと、送ろうとしている要求と、答えるとどうなるかを見てから答えられます |
+| `/overview` | 止まったHookとSource、直近の失敗、実行の状態ごとの件数 |
+| `/hooks` | [Hook](#hook)の一覧。見本から作り、過去のイベントで確かめ、有効にします。止める、直す、消すこともできます |
+| `/executions` | Hookが送った要求の一覧。1件を開くと、送った要求と相手の応答が出ます。失敗したものはやり直せます |
 
 画面の時刻は日本時間です。
+
+`/inbox`から下の4つの画面には、次の決まりがあります。
+
+- **ログインのcookieを持つものは、その人と同じことができます。** ブラウザを操作するAIや台本にログイン済みのブラウザを渡すと、画面に出る値を全部読め、承認も押せます。AIには、読むだけの`apiClientIds`のトークンを渡してください
+- 書き込みは、同じ画面から送られたものだけを通します。ほかのサイトが作ったフォームや、どこから送られたか分からない要求は、ログイン中のブラウザから届いても403です。ほかのサイトの枠の中では開きません
+- JavaScriptを使わず、scriptと外の画像を全部止めています。CloudflareのゾーンでWeb Analyticsを使っていると、Cloudflareが足すscriptもここで止まり、ブラウザのコンソールに誤りが1つ出ます。画面の動きは変わりません
+- 人の番が来た知らせから、答える画面を直に開けます。`/hooks/new`の見本「人の番を知らせる」で作ったHookは、その1件のURLを本文に入れて送ります
+- 試したブラウザはChromeだけです。スマホの画面も、Chromeの幅を390にして試しました。iPhoneのSafariでは試していません
 
 ## API
 
@@ -510,7 +522,7 @@ Hookは、選んだイベントが届いたときに、決めた相手へHTTPの
 - 送るのは、毎分動く処理です。イベントが届いてから送るまで、1分ほどかかります
 - 送れる相手は、`observation.config.json`の`targets`に書いたホストだけです
 - 作ったHookは止まっています。過去のイベントで試してから、有効にします
-- 画面はまだ無く、APIで使います
+- [画面](#画面)の`/hooks`からも、APIからも使えます。下の手順はAPIで書いています
 
 ### 最初のHookを動かす
 
@@ -739,7 +751,7 @@ Hookが人の答えを待つのは、次の3つのときです。どれも、答
 
 #### 端末から答える
 
-答えられるのは、ログインした人だけです。サービストークンでは403になります。画面はまだ無いので、[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/)で自分としてログインし、端末から答えます。`login`はブラウザを開きます。
+答えられるのは、ログインした人だけです。サービストークンでは403になります。ふだんは[画面](#画面)の`/inbox`で答えます。端末から答えるときは、[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/)で自分としてログインします。`login`はブラウザを開きます。
 
 ```sh
 export OBSERVATION=https://observation.example.com
@@ -1208,7 +1220,6 @@ Yonabeを使っていたなら、そちらのAPIトークンとサービスト�
 - 5MBを超える配送は断ります。900KBを超える配送では、状態は更新しますが、本文は残しません
 - 失敗した配送は、3日のうちに**Redeliver**を押さないと失われます
 - 画面は日本語で、時刻は日本時間です。どちらも設定では変えられません
-- 人の承認、確認、質問に答える画面はまだ無く、[端末から答えます](#端末から答える)。スマホからは答えられません
 - 試していないこと: `cloudflared`でログインした端末から、デプロイしたWorkerの承認に答えること、新しいCloudflareアカウント、Workersの無料プラン、独自ドメインの代わりのworkers.dev、手順2と[片付け](#片付け)をCloudflareのダッシュボードで行うこと。2026-12-16から17に、WorkersとZero Trustを使っているアカウントで、[導入](#導入)を最初から最後まで通し、[更新](#更新)のとおりにデプロイし直し、[片付け](#片付け)のとおりに消しました。手順2と片付けのCloudflareの操作は、ダッシュボードの代わりに`cf`で行いました
 
 ## 開発
