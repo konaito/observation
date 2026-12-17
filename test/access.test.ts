@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
 import { Hono } from "hono"
-import { exportJWK, generateKeyPair, SignJWT } from "jose"
+import { SignJWT, type JWK } from "jose"
 import { readFileSync } from "node:fs"
 import now from "../middleware/01.access"
 import { authorizeAgent, isApiClient, sourceWebhookId, type AccessRequest, type Caller } from "../src/server/access"
@@ -68,12 +68,35 @@ const headers = {} as Record<Who, Record<string, string>>
 type McpWho = "oauth" | "proposer" | "token" | "proposer-token" | "nameless"
 const mcpHeaders = {} as Record<McpWho, Record<string, string>>
 
+// この試験のためだけに作った鍵で、外では使わない。その場で作ると、負荷の高い機械で beforeAll の上限の5秒を超える（#146）
+const GOOD = {
+  kty: "RSA",
+  n: "sUESXRx8qJQrOJwN1qUrkz_MsuAA1eu7-xloUOOM5UV1eFBTBeNfxSA0X3pFsGZFLHGzKJ0CCBj0uTRf0kT4n9meS1zl5DPBcf5z-3ivZQFvZevNgtmSBj_8OxQrQIsvxdl6LJ2qdCaoUgDYnVIdfMNzvXH34e1wOGI-CnPBbnBRJXTKdJRaZ4gO-cqYCrho-0QTK-h_EiUZ7AkWaAT0rZ9KJCWA0KT7-blF6Ph5f1Q-ovlaV1k-sgkeK_euXizS3enGmyaI7msd9rZvUKfzQNK5K8s7r7cuHuLTjiaMh_D3tsGW1NgRU8OjCuuF1cD6XuSVXLRBA-69DQj6Ixe_rQ",
+  e: "AQAB",
+  d: "QoDMD4QrHyKsTqp6JLDGtxHmTqxtk9VEq5KeSU7-o1yalL_qTli_K1oIXFQnRmYwiNrF4bR6uSgH1V7Znq4C7BJ9agAaPrLOXuMdh9mBUO-naIF-kxvnRhIGo_HOwoIWM_CC_q9O7xI777xiiS_wYUmBqK_UVX88reLqLQi-J507bFFwIcey5KcT_1KrmktYM6cMtWbxrzkOXttGfQ3dymuuTmdGIASGBXDf-ivxm6VeHrZO48iIW8FeFnk8A_Yrrce_16Z52sFEf4BxHTcbrNa7W8vYHaElMGzhK5JUJlcIL3Upz7wxwFM1qZg65MWQhD-Vlo1NxgZFIDkaJCv7rw",
+  p: "2UcYsl5PF5wFmYh9iROE_76OfmwSOr0-9Jth5t51-rbgH3bY6Xbea-6vP9BFk2v8IJHGEtjXMBweleXHhXfD0nGQ_9MNoiHlDkCodNg-E_D4n86dmjs5kcBfy4OwUAlCtB7lTKhSWJd0-ryGVW3EBRhvXZToZDyagtCeC1ki8Js",
+  q: "0Nf5S8BLktgmOQ1tnZdkBuraPFjPRlgxE086-1941-0UgEtCeezUWiTRnFOuGJ8wo9TnUnIr3sNgArqqzPXb08OgRSU-lzZFTM1hxJWteCLC4obo_UtE8uW5Pg-O6LEkisqeFY5Po9BQKCTwNQC32YE9S3-IOgz5tZ8Je9bcIVc",
+  dp: "MUQZqXgQ3v2Vl3aHYGl4orSGgsvmZkM63yPMUxjmD28f6oJ8NJOrYzW_rux-mirGBGyJSQS55kK5_KsZTn4VfMYbZqZoVPbyhQTMLZJKoSLmfPXQboQ3TYEdN3wooj03TrgirfsMkOHmuGO-4ef9plogBkwZVYEYV8kNzOztKzk",
+  dq: "O09aqTyvOcDQ-hrqKns4GQ7Rc5n1I5EgPs-dfI4cj5Xw4I5_DolHtWIHdVH-e1eaRKzOFQf_lX_-4EeLAjJAf99qwLhXEjKDc9BQF7g6T4fvuM1_lY-uwRykgw-AEm1cZ14rjwufanJakUwMO8E8dTTS54IMeg_9Sqsj0luuoHk",
+  qi: "ECHWR1YQxyPOHc1q2gV87qt33FdK8XJxOXFyNitKQ6mbK6gWE7G1EFGEu7TYyqDUB4UvWXKnYrVF5QZfWFAiys9WDQuTL9oiabcKQ9lwf0xU9K7Vd6r7qEwTkCL4Hb-hHdmhqn7ANTKaRs9OXfDP9ztNpyiBqvqsSdFeGQa5Pls",
+}
+const OTHER = {
+  kty: "RSA",
+  n: "r3iD3izpFxKCDXgGGgi7Cf_gAIcIBHoWTL3BJ6HuuboZN8EOQBSKiyg6B9UWQBVQPZO0F5Os5CyiqiybEx8ingRdB-P2XM3xVh46PeRafEzXwkJMQR6_8Y_xr9TQeCm4rccaaowxiiObfNQyJmjI-HwIAvJKhubI8YXrclxM_TIzAdAhERraUt4oxCtnOU1q_KG7_-q1v1B2PvX-8fRollEqhXaduT4qyX4X7yipW3u8mkIjS-xOUZTbh2toifthMvQF0-YBUIJx5vsLZg2K_nfY6poK4xJxGaWGlqXasI2HgdJDuvmheKSCrOObi0zq3k__rN0rFjxUgQsV_1-plw",
+  e: "AQAB",
+  d: "IL2veVLO8VeqPaIiHVR4te5xGRgZBmDTbWFQu7jq5uvTDcSviIRsr3eDkHeRrcZsUPkQ9v8-mNq9RVyKWQCLwIlW5ISEMR_aQrPkMS09NwlNjvk46kO3E_dEZQckGO_L_lzy0GO1UK3BMwMTEnil2zulcQtNnatNXkebPZz8Xpfir1iAhAaV1k8mYg2Dejd6kjgWaqWSwlodemi4Ij09kHBiX9LW-8r64N__sGVIFFdwnY7R89SgJ69yGygmJYP76ThQf6bUnriEOiT50xcprP9pnPOKozZ65qeh8hBfVFnePBTo5M-GanzAyKMfuxxRYwxpj5H1D7jGPTLLxn75QQ",
+  p: "2TVIhQWyD2_VqznXRVQ8GixMm9rgy25BJG0t6DHqVbkBaPlMQff0MhxLppb6HxjCICdK_5jp1M48CXnseSnui4Th8OURlD_sFw2PVjvAojXC47frNfwufK-bfAIW24Fb6bhBTB4ALeoIHBgkuWVmt1J3-pAevzUwZYr-Du_VjVc",
+  q: "zs8BrsUj0Mg8rTRUv9Ty5ulV8G35trwvcozkTtXIXSBoiUKeDDCe1ktZzyJWnr4fzgXCyBNMFNTisLulctTKLh1FY12RRbTb7AcwsYK_80zjAFk7H6o1cNDb-55MChYu5J74uwi0wohxL5Ei5tUfJM-fxs-cCzr0QdI9yPkE3cE",
+  dp: "HAnwzpspnSyGnI_e5ig1iftl-EiM9DXLWvRtFKg848v6Dp7_5RQpBb75VQvwRctgY94upEgNB1eIEIEYsZtkG8aPlBU967FEvMUXV75m44mlGthHGLTxG09f9uYeJT_RqZ4Lb9P_me24FkhXlUctt0SCEGpCTdSD5tfGbA8xtgk",
+  dq: "KBklB2D7_8hDU4X5BLTiX_lQC20XZOH6BSjiP5Ld5YiaHDsJb-2hboVvpWTQDLlqa0TcrnRnZQad6YyImMo_ZU-Rm6GRwEU_-vSt8U0bsK3wuamTeCFFeVlVveTEc5Q3hWZ5bbJTcgCIiaOHc-BQyI9lOGQaqmbE41pDVotJ8UE",
+  qi: "hEd7gAF0H0SIOSE_NGO3oQN_6nzEn0CPOY0I779Hs0lBDegEgxl5AkI0aLHYT-fuSCBsIzJ5uOC50F8hJFreNVOXGyoX4sfvBfvXHAHqbb6fzGMHSiYRkbcxzuY3UMMa-HI-xAi70tOhnibXWx5KF22xS24eaHXQWpZuAaLLOmU",
+}
+
 beforeAll(async () => {
-  const [good, other] = [await generateKeyPair("RS256"), await generateKeyPair("RS256")]
-  const jwk = { ...(await exportJWK(good.publicKey)), kid: "k", alg: "RS256" }
+  const jwk = { kty: GOOD.kty, n: GOOD.n, e: GOOD.e, kid: "k", alg: "RS256" }
   jwksServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ keys: [jwk] }) })
   const team = `http://127.0.0.1:${jwksServer.port}`
-  const sign = async (claims: Record<string, unknown>, key = good.privateKey, audience = AUD) => ({
+  const sign = async (claims: Record<string, unknown>, key: JWK = GOOD, audience = AUD) => ({
     "cf-access-jwt-assertion": await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(team).setAudience(audience).setExpirationTime("1h").sign(key),
   })
   Object.assign(headers, {
@@ -83,16 +106,16 @@ beforeAll(async () => {
     event: await sign({ common_name: "event.access" }),
     unlisted: await sign({ common_name: "deploy.access" }),
     nameless: await sign({}),
-    "other-key": await sign({ email: "person@example.com" }, other.privateKey),
+    "other-key": await sign({ email: "person@example.com" }, OTHER),
     broken: { "cf-access-jwt-assertion": "x" },
     none: {},
   } satisfies Record<Who, Record<string, string>>)
   Object.assign(mcpHeaders, {
-    oauth: await sign({ email: "person@example.com" }, good.privateKey, MCP_AUD),
-    proposer: await sign({ email: "owner@example.com" }, good.privateKey, MCP_AUD),
-    token: await sign({ common_name: "mcp.access" }, good.privateKey, MCP_AUD),
-    "proposer-token": await sign({ common_name: "drafter.access" }, good.privateKey, MCP_AUD),
-    nameless: await sign({}, good.privateKey, MCP_AUD),
+    oauth: await sign({ email: "person@example.com" }, GOOD, MCP_AUD),
+    proposer: await sign({ email: "owner@example.com" }, GOOD, MCP_AUD),
+    token: await sign({ common_name: "mcp.access" }, GOOD, MCP_AUD),
+    "proposer-token": await sign({ common_name: "drafter.access" }, GOOD, MCP_AUD),
+    nameless: await sign({}, GOOD, MCP_AUD),
   } satisfies Record<McpWho, Record<string, string>>)
   env = {
     CF_ACCESS_TEAM_DOMAIN: team,
