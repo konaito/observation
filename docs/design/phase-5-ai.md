@@ -575,7 +575,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - 呼び手の種類（`Caller.kind`）に`agent`を足す。`agent`は`/mcp`の外のどの口にも通さない
 - Managed OAuthで来た要求のJWTは、ブラウザでログインした要求と同じに見えると文書にある。`/mcp`でemailを見て人と決めると、外のAIに渡したトークンで人の口に届く。pathと`aud`で決めるのはそのためである
 - Workerに届くのは、Accessが作ったJWTである。クライアントの持つトークンは届かない。そのため、`/mcp`のトークンを根のpathに送られたときは、Workerの`aud`の照合では止められない。止めるのはAccessの設定で、次の3つを条件にする
-  - 根のアプリにManaged OAuthを付けない。根のアプリがOAuthのトークンを受けなければ、`/mcp`で得たトークンを根のpathに送っても、Accessはログインを求めて止める見込みである。この動きは確かめていない（16.4）。Eが捨てのAccessのアプリで確かめる
+  - 根のアプリにManaged OAuthを付けない。根のアプリがOAuthのトークンを受けなければ、`/mcp`で得たトークンを根のpathに送っても、Accessはログインを求めて止める。捨てのAccessのアプリ2つで、`/mcp`のOAuthのトークンとサービストークンを付けたPOSTを`/`と`/api/hooks`に送ると、どれも302で根のログインへ移された。OAuthのトークンを付けた`/`へのGETも302だった。先のoriginが無い形で見たので、`/mcp`への要求はAccessを通った後に522になった（2026-12-17）
   - `/mcp`のアプリのサービストークンを、根のアプリのポリシーに入れない。入れてしまっても、Workerは`apiClientIds`、`hookClientIds`、`eventClients`に無いトークンを断る。設定の検査で、`proposers`と3つの一覧の重なりを断る
   - MCPのクライアントには、`/mcp`のアプリのトークンだけを渡す。人がブラウザで根のアプリにログインした状態は、MCPのクライアントに渡らない
 - Phase 3の`respond`は`caller.kind`が`person`のときだけ進む。上の3つが守られれば、MCPの呼び手は`person`にならず、承認に答えられない
@@ -915,7 +915,7 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 - `count_tokens`の値が、いつも実際の入力トークン数と一致するか。14件では一致した
 - Managed OAuthで来た要求のJWTの中身。9.2の作りは、emailがあっても無くても`agent`にするので、答えに頼らない
 - 根のアプリにManaged OAuthが無い形で、ChatGPTとclaude.aiが実際につながるか。つながらなくても、根のアプリにManaged OAuthを付けて直さない（9.2）
-- Managed OAuthの無い根のアプリが、`/mcp`のアプリのOAuthのトークンを受けないか。9.2の守りはこの動きに頼る。Eが捨てのアプリで確かめる
+- 根のアプリが`/mcp`のアプリのトークンを受けないことを、Workerのある形で見ること。9.2の守りはこの動きに頼る。捨てのアプリでは、先のoriginが無い形で見た（9.2）
 - Managed OAuthを付けたアプリに、サービストークンで要求を送ったときに通るか
 - 各クライアントが実際に送るMCPの版、`Origin`、`Accept`。SDKの2版は、2025年の版の要求で`Accept`に`text/event-stream`が無いと406を返す
 - 2026-07-28の`subscriptions/listen`を作らずに、404と`-32601`を返してよいか
