@@ -461,7 +461,7 @@ describe("答えの扱い（3.5の表）", () => {
     expect(w.judgment(id)).toMatchObject({ state: "done", outcome: "failed", attempts: 3, cost_nusd: 3 * costCeiling(PRICE), model: "fake-model" })
   })
 
-  test("429 と混雑は、段ごと retry-after まで止め、回数を戻す。止めている間は何も読まず、期限を過ぎれば expired", async () => {
+  test("429 と混雑は、段ごと retry-after まで止め、回数を戻し、予約を消す。止めが明けた tick は1件だけ呼ぶ。止めている間は何も読まず、期限を過ぎれば expired", async () => {
     const w = await world()
     const judge = w.useJudge(() => ({ kind: "paused", until: now + 10 * MINUTE, detail: "429" }))
     const first = w.event()
@@ -471,7 +471,8 @@ describe("答えの扱い（3.5の表）", () => {
     expect(judge.calls).toHaveLength(2)
     expect(w.job()).toMatchObject({ next_at: now + 10 * MINUTE, stopped_reason: null })
     expect(w.judgment(first)).toMatchObject({ state: "queued", attempts: 0 })
-    expect(w.calls().map((c) => [c.state, c.cost_nusd])).toEqual(Array(2).fill(["done", costCeiling(PRICE)]))
+    expect(w.calls()).toEqual([])
+    expect(w.job()?.next_at).toBe(now + 10 * MINUTE)
     expect(w.stopped().map((e) => e.dedup_key)).toEqual(["stopped:rate_limited:-:2027-01-15"])
     expect(JSON.parse(w.stopped()[0].after)).toEqual({ reason: "rate_limited", hookId: null, limit: null, used: null, until: new Date(now + 10 * MINUTE).toISOString() })
     w.clock.t = now + 10 * MINUTE - 1
@@ -480,7 +481,11 @@ describe("答えの扱い（3.5の表）", () => {
     w.useJudge(() => yes())
     expect(await w.due()).toBe(true)
     await w.judge()
+    expect([w.execution(first)?.status, w.execution(second)?.status]).toEqual(["pending", "waiting"])
+    w.clock.t += MINUTE
+    await w.judge()
     expect([w.execution(first)?.status, w.execution(second)?.status]).toEqual(["pending", "pending"])
+    expect(w.calls().map((c) => [c.state, c.cost_nusd])).toEqual(Array(2).fill(["done", costOf(USAGE, PRICE)]))
 
     const v = await world()
     v.useJudge(() => ({ kind: "paused", until: now + 2 * DAY, detail: "529" }))
@@ -656,7 +661,7 @@ describe("429 と 529 は上限に数えない（3.5、5.1）", () => {
     expect(w.execution(id)?.status).toBe("expired")
     expect(w.judgment(id)).toMatchObject({ state: "done", outcome: "cancelled", model: null, cost_nusd: null })
     expect(judge.calls).toHaveLength(51)
-    expect(w.stopped().map((e) => e.dedup_key)).toEqual(["stopped:rate_limited:-:2027-01-15"])
+    expect(w.stopped().map((e) => e.dedup_key)).toEqual(["stopped:rate_limited:-:2027-01-15", "stopped:rate_limited:-:2027-01-16"])
   })
 
   test("retry-after が0の 429 が続くと、止めを5、10、20、30分と延ばし、続く間は1件ずつ呼ぶ。24時間の最悪は52回", async () => {
