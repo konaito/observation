@@ -62,7 +62,22 @@ function valueAt(scope: Scope, path: string): Json {
   return value
 }
 
-const textOf = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value))
+// JSON.stringify と再帰で数える処理は、深い値で stack があふれるまで進み、あふれるまでに秒の単位でかかる
+function nestedDeeperThan(value: unknown, max: number): boolean {
+  const open: { node: unknown; depth: number }[] = [{ node: value, depth: 1 }]
+  for (let next = open.pop(); next !== undefined; next = open.pop()) {
+    if (next.node === null || typeof next.node !== "object") continue
+    if (next.depth > max) return true
+    for (const child of Object.values(next.node)) open.push({ node: child, depth: next.depth + 1 })
+  }
+  return false
+}
+
+function textOf(value: Json): string {
+  if (typeof value === "string") return value
+  if (nestedDeeperThan(value, JSON_DEPTH_MAX)) throw new Error(`差し込む値の入れ子が ${JSON_DEPTH_MAX} 段を超える`)
+  return JSON.stringify(value)
+}
 
 function filledAt(scope: Scope, path: string): string {
   const value = valueAt(scope, path)
@@ -121,17 +136,6 @@ function renderBody(node: Json, scope: Scope, marks: Marks, pointer = ""): Json 
   if (Array.isArray(node)) return node.map((n, i) => renderBody(n, scope, marks, pointer + pointerSegment(i)))
   if (node !== null && typeof node === "object") return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, renderBody(v, scope, marks, pointer + pointerSegment(k))]))
   return node
-}
-
-// JSON.stringify と再帰で数える処理は、深い値で stack があふれるまで進み、あふれるまでに秒の単位でかかる
-function nestedDeeperThan(value: unknown, max: number): boolean {
-  const open: { node: unknown; depth: number }[] = [{ node: value, depth: 1 }]
-  for (let next = open.pop(); next !== undefined; next = open.pop()) {
-    if (next.node === null || typeof next.node !== "object") continue
-    if (next.depth > max) return true
-    for (const child of Object.values(next.node)) open.push({ node: child, depth: next.depth + 1 })
-  }
-  return false
 }
 
 export type Prepared = { ok: true; request: PreparedRequest } | { ok: false; error: string }

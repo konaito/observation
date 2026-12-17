@@ -678,7 +678,7 @@ A condition is `{ "path": ..., "op": ..., "value": ... }`.
 In `path`, `headers` and `body` you can insert the same names, written like `{{event.after.title}}`. `{{hook.id}}`, `{{hook.name}}` and `{{execution.id}}` work too. `{{secret.<name>}}` works only in `path` and `headers`. For `path`, see [Sending to a URL that holds the key](#sending-to-a-url-that-holds-the-key).
 
 - If a value does not exist, the request is not sent and counts as failed
-- If the built request is nested more than 1,000 levels deep, the request is not sent and counts as failed
+- If the built request, or a value inserted as text, is nested more than 1,000 levels deep, the request is not sent and counts as failed
 - A value in `path` is escaped to fit between two slashes. Even the `/` in `example/app` becomes `%2F`, so insert the owner and the name separately
 
 ### Following the work you asked for
