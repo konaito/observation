@@ -40,7 +40,7 @@ const Hooks: FC<{ hooks: StoppedHook[] }> = ({ hooks }) =>
       <h3>止まったHook</h3>
       <ul class="rows">
         {hooks.map((hook) => (
-          <li data-hook={hook.id}>
+          <li data-hook={hook.id} data-reason={hook.reason}>
             <a href={pathTo.hook(hook.id)}>
               <div class="row-title">
                 <Title text={hook.name} />

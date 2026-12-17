@@ -16,6 +16,7 @@
 | `POST /api/events` | 断る | 断る | 通す |
 
 - 人は全部の口を使える。`/api/` への書き込みだけは、`content-type` が `application/json` でないものと、別のサイトから送られたもの（`sec-fetch-site`）を 403 で断る。`/api/items` と `/api/links` は前と同じで見ない
+- `/mcp` は、`access.mcp.aud` のアプリの JWT だけを受け、ほかの path はその JWT を断る。email があっても人にしない。`access.mcp.proposers` にある呼び手だけが、Hook を作る、直す、試す、止める道具を使える。`access.mcp` が無ければ 404
 - `POST /webhook/github` は Access の外に出し（bypass のアプリ）、Worker が `X-Hub-Signature-256` で確かめる。GET は middleware が 403 を返す
 
 ## How to get to it (user POV)

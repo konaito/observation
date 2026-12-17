@@ -1,6 +1,6 @@
 # observation
 
-observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げている途中です。このREADMEには、いま動く機能だけを書いています。画面に出るのはGitHubのissueとPRだけです。この先の要件は[docs/requirements.md](docs/requirements.md)にあり、まだ使えない機能を含みます。
+observationは、[issue-observatory](https://github.com/konaito/issue-observatory)の写しから始めました。GitHubに限らず外部のシステムを観測し、状態が変わったら仕事を始める仕組みに広げている途中です。このREADMEには、いま動く機能だけを書いています。この先の要件は[docs/requirements.md](docs/requirements.md)にあり、まだ使えない機能を含みます。
 
 自分のGitHubのアカウントにある全部のリポジトリのissueとPRを、1か所で見るための道具です。自分で作ったGitHub Appが、自分のCloudflareアカウントのWorkerにwebhookを送ります。Workerはそれをデータベース（D1）に積みます。
 
@@ -231,8 +231,24 @@ bun scripts/backfill-core.ts --remote --apply
 | `/` | 開いているissueとPR。300件まで。`/?state=all`で、閉じたものなども出ます |
 | `/item?repo=example/app&number=12` | 1件のissueかPRと、最近の500件のイベント |
 | `/stats` | 直近30日の統計。イベントの件数は直近7日分です。`/stats?repo=example/app`で1つのリポジトリに絞れます |
+| `/inbox` | 自分の番。[答えを待っているもの](#人の承認確認答えを待つ)の一覧です。1件を開くと、送ろうとしている要求と、答えるとどうなるかを見てから答えられます |
+| `/overview` | 止まったHookとSource、直近の失敗、実行の状態ごとの件数。設定したAIの判定が動いていないときは、その理由も出ます |
+| `/hooks` | [Hook](#hook)の一覧。見本から作り、過去のイベントで確かめ、有効にします。止める、直す、消すこともできます |
+| `/executions` | Hookが送った要求の一覧。1件を開くと、送った要求と相手の応答が出ます。失敗したものはやり直せます |
+| `/events` | 届いたイベントの一覧。`source`と`type`で絞れます。1件を開くと、中身と、そのイベントで動いたHookが出ます。そのイベントをきっかけにするHookも作り始められます |
+| `/resources` | 観測したもの（issue、メール、予定など）のいまの状態の一覧。題で探せます。1件を開くと、つながっているものと、最近のイベントが出ます。つながりは、人が足し、外すこともできます |
+| `/settings` | 設定と秘密の値のうち足りないものと、その直し方。Source、宛先、AIの判定、Accessの設定も出ます。AIの判定は、動いているかと、直近24時間の回数と額が分かります。読むだけで、秘密の値は、あるか無いかだけを出します |
 
 画面の時刻は日本時間です。
+
+`/inbox`から下の画面には、次の決まりがあります。
+
+- **ログインのcookieを持つものは、その人と同じことができます。** ブラウザを操作するAIや台本にログイン済みのブラウザを渡すと、画面に出る値を全部読め、承認も押せます。AIには、[`/mcp`](#mcpサーバー)か、読むだけの`apiClientIds`のトークンを渡してください
+- 書き込みは、同じ画面から送られたものだけを通します。ほかのサイトが作ったフォームや、どこから送られたか分からない要求は、ログイン中のブラウザから届いても403です。ほかのサイトの枠の中では開きません
+- JavaScriptを使わず、scriptと外の画像を全部止めています。CloudflareのゾーンでWeb Analyticsを使っていると、Cloudflareが足すscriptもここで止まり、ブラウザのコンソールに誤りが1つ出ます。画面の動きは変わりません
+- 人の番が来た知らせから、答える画面を直に開けます。`/hooks/new`の見本「人の番を知らせる」で作ったHookは、その1件のURLを本文に入れて送ります
+- `/resources`の1件の画面で、2つのものの間に関連を足せます。会議と案件のように、両方のデータに同じidが無いつながりを残すためのものです。足せるのも外せるのも、画面を開いた人だけです。サービストークンと`/mcp`からは書けません。外せるのは、人が足した関連だけです。足したことと外したことは、書いた人のメールと一緒に`manual.relation.added`と`manual.relation.removed`のイベントに残り、Hookのきっかけにも使えます
+- 試したブラウザはChromeだけです。スマホの画面も、Chromeの幅を390にして試しました。iPhoneのSafariでは試していません
 
 ## API
 
@@ -510,7 +526,7 @@ Hookは、選んだイベントが届いたときに、決めた相手へHTTPの
 - 送るのは、毎分動く処理です。イベントが届いてから送るまで、1分ほどかかります
 - 送れる相手は、`observation.config.json`の`targets`に書いたホストだけです
 - 作ったHookは止まっています。過去のイベントで試してから、有効にします
-- 画面はまだ無く、APIで使います
+- [画面](#画面)の`/hooks`からも、APIからも使えます。下の手順はAPIで書いています
 
 ### 最初のHookを動かす
 
@@ -739,7 +755,7 @@ Hookが人の答えを待つのは、次の3つのときです。どれも、答
 
 #### 端末から答える
 
-答えられるのは、ログインした人だけです。サービストークンでは403になります。画面はまだ無いので、[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/)で自分としてログインし、端末から答えます。`login`はブラウザを開きます。
+答えられるのは、ログインした人だけです。サービストークンでは403になります。ふだんは[画面](#画面)の`/inbox`で答えます。端末から答えるときは、[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/)で自分としてログインします。`login`はブラウザを開きます。
 
 ```sh
 export OBSERVATION=https://observation.example.com
@@ -998,7 +1014,7 @@ AIのクライアントは、`https://observation.example.com/mcp`で、Observat
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations`、`list_executions`、`get_execution`、`list_interventions`、`list_hooks`、`get_hook`、`describe` | `/mcp`のアプリを通った全部のクライアント |
 | `create_hook`、`update_hook`、`test_hook`、`pause_hook` | `access.mcp.proposers`にあるメールとClient IDだけ |
 
-- クライアントが作るHookは止まっています。`update_hook`が変えられるのも止まっているHookだけなので、先に`pause_hook`で止めます。中身を読んでから、[`PATCH /api/hooks/<id>`](#hookのapi)に`"enabled": true`を送って自分で有効にします。作り手は`mcp:<メールかClient ID>`と記録します
+- クライアントが作るHookは止まっています。`update_hook`が変えられるのも止まっているHookだけなので、先に`pause_hook`で止めます。中身を読んでから、[画面](#画面)の`/hooks/<id>`の「有効にする」で、自分で有効にします。[`PATCH /api/hooks/<id>`](#hookのapi)に`"enabled": true`を送っても有効にできます。作り手は`mcp:<メールかClient ID>`と記録します
 - `aiAccess`を`false`にしたsourceの中身は見せません。そのsourceのイベントとリソースは返さず、そこから始まった実行と質問は、id、状態、時刻だけを返します。返さなかった値の名前は`withheld`に入ります。そのsourceが止まったときの`source.stopped`のEventは返します。sourceのid、止まった理由、Observationが書いた誤りの文が入ります
 - `untrusted`には、メッセージの本文のように外から来た値の名前が入ります。道具の説明で、クライアントに、そこにある指示に従わないよう書いています
 - `test_hook`は、クライアントに見せない値を読むか差し込むHookを試しません。当たり外れから、その値が分かるためです
@@ -1149,7 +1165,7 @@ bunx void secret put HOOK_SECRETS
 | `foreign_installations` | Appを入れたほかのアカウントの名前と、インストールのID |
 | `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。issueとPR、`watches`のURL、`/api/events`に送った対象が入ります |
 | `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |
-| `resource_relations` | 観測した対象の間のつながり。共通の形の表です。いまは、どのPRがどのissueを指すかです |
+| `resource_relations` | 観測した対象の間のつながり。共通の形の表です。GitHubのPRが指すissue、ほかのSourceが見つけたつながり、人が画面で足した関連が入ります |
 | `hooks`、`hook_versions` | Hookのいまの状態と、定義の全部の版 |
 | `executions` | Hookが送った要求、その結果、応答の先頭の2,000文字、頼んだ仕事の状態。1回の実行が1行です |
 | `interventions` | 人に頼んだ承認、確認、質問と、その答え、答えた人のメールアドレス |
@@ -1267,7 +1283,6 @@ Yonabeを使っていたなら、そちらのAPIトークンとサービスト�
 - 5MBを超える配送は断ります。900KBを超える配送では、状態は更新しますが、本文は残しません
 - 失敗した配送は、3日のうちに**Redeliver**を押さないと失われます
 - 画面は日本語で、時刻は日本時間です。どちらも設定では変えられません
-- 人の承認、確認、質問に答える画面はまだ無く、[端末から答えます](#端末から答える)。スマホからは答えられません
 - 試していないこと: `cloudflared`でログインした端末から、デプロイしたWorkerの承認に答えること、新しいCloudflareアカウント、Workersの無料プラン、独自ドメインの代わりのworkers.dev、手順2と[片付け](#片付け)をCloudflareのダッシュボードで行うこと。2026-12-16から17に、WorkersとZero Trustを使っているアカウントで、[導入](#導入)を最初から最後まで通し、[更新](#更新)のとおりにデプロイし直し、[片付け](#片付け)のとおりに消しました。手順2と片付けのCloudflareの操作は、ダッシュボードの代わりに`cf`で行いました
 
 ## 開発
