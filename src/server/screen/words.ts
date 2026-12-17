@@ -48,14 +48,23 @@ const ERROR: Record<ErrorCode, string> = {
   judge_withheld: "AIに渡さない値を、判定が使っている",
 }
 
-/** 数だけを読む文と、行の無い選択肢は judging を渡す */
-export type ExecutionState = Pick<ExecutionSummary, "status" | "approval"> & (Pick<ExecutionSummary, "dueAt" | "expiresAt"> | { judging: boolean })
+/** 数だけを読む文と、行の無い選択肢は judging と held を渡す */
+export type ExecutionState = Pick<ExecutionSummary, "status" | "approval"> & (Pick<ExecutionSummary, "dueAt" | "expiresAt"> | { judging: boolean; held: boolean })
 
 /** src/core/judgment.ts の awaitingJudgment と同じ形 */
 export const isJudging = (state: ExecutionState): boolean => ("judging" in state ? state.judging : state.status === "waiting" && state.approval === null && state.dueAt === state.expiresAt)
 
+/** 429 で止め置いた実行。src/core/hooks/send.ts の HOLD_PAUSED と dispatch.ts が書き、RELEASE_HELD が戻す形（docs/design/phase-2-hooks.md の7.2） */
+export const heldPending = (alias = "") => `${alias}status = 'pending' AND ${alias}due_at = ${alias}expires_at`
+
+/** heldPending と同じ形。SQL の NULL = NULL は真にならないので、due_at が無ければ止め置きにしない */
+export const isHeld = (state: { status: string | null; dueAt: number | null; expiresAt: number | null } | { held: boolean }): boolean =>
+  "held" in state ? state.held : state.status === "pending" && state.dueAt !== null && state.dueAt === state.expiresAt
+
+export const HELD_DUE = "429を受けた1件が送れたら、順に戻して送る"
+
 export const executionWord = (state: ExecutionState): string =>
-  isJudging(state) ? "AIの判定待ち" : state.status === "waiting" && state.approval === "pending" ? "承認待ち" : EXECUTION[state.status]
+  isJudging(state) ? "AIの判定待ち" : state.status === "waiting" && state.approval === "pending" ? "承認待ち" : isHeld(state) ? "429で止め置いている" : EXECUTION[state.status]
 
 /** /executions の絞り込みは status の値で引くので、waiting を選ぶと承認待ちと判定待ちの実行も出る */
 export const filterWord = (status: ExecutionStatus): string => (status === "waiting" ? "待っている（時刻、承認、AIの判定）" : EXECUTION[status])

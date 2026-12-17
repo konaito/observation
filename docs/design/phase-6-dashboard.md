@@ -99,6 +99,7 @@ Phase 6で作るもの。
 | `waiting`で承認待ち | 承認待ち |
 | `waiting`で判定待ち | AIの判定待ち |
 | `waiting` | 時刻を待っている |
+| `pending`で429の止め置き | 429で止め置いている |
 | `pending` | 次の処理で送る |
 | `sending` | 送っている |
 | `sent` | 送った |
@@ -112,6 +113,13 @@ Phase 6で作るもの。
 色だけで状態を伝えない。状態はいつも言葉で出し、失敗と停止に`--deleted`、送ったものに`--open`を足す。`error_code`は、日本語の文の後に括弧で元の値も書く。元の値でREADMEと設計を引けるようにするためである。
 
 判定待ちは、`approval`がNULLで、`due_at`と`expires_at`が同じ`waiting`である（[Phase 5の3.3](phase-5-ai.md)）。`/executions/:id`の見出し、`/executions`の表、`/hooks/:id`の直近の表と件数、`/overview`の件数、`/events/:id`の表は、どれも`executionWord`で言葉を決める。判定待ちの行には`data-judging`を付ける。
+
+429の止め置きは、`status`が`pending`で、`due_at`が`expires_at`と同じ実行である（[Phase 2の7.2](phase-2-hooks.md)）。止めた時刻を過ぎても、429を受けた1件が送れて戻されるまで送らない。「次の処理で送る」と出すと、次の毎分の処理で送ると読めるので、言葉を分ける。
+
+- 行は`src/server/screen/words.ts`の`isHeld`で見分け、件数のSQLは同じファイルの`heldPending`で数える。2つが同じ行を選ぶことは、coreが429で作った行で試験する。止め置いた行と件数には`data-held`を付ける
+- `/executions/:id`の「送る予定」は、止め置いた実行では時刻を出さず、「429を受けた1件が送れたら、順に戻して送る」と書く。止め置いた実行の`due_at`は期限の時刻なので、そのまま出すと期限に送ると読めるためである。期限は「期限」の行に出る
+- `/hooks/:id`と`/overview`の件数は、止め置きを別の行に数え、同じ言葉で出す。行の言葉だけを変えると、同じ画面で行と件数の言葉が食い違うためである。`/overview`では、止め置きの件数を止め置いていない`pending`の後に置く
+- `/executions`の絞り込みで`pending`を選ぶと、止め置いた実行も出る。選択肢の文は「次の処理で送る」のままにする。選択肢はどの`/executions`にも出るので、変えると止め置いた実行の無い画面まで変わるためである
 
 `/executions`の絞り込みは`status`の値で引くので、`waiting`を選ぶと、時刻を待つ実行に加えて承認待ちと判定待ちの実行も出る。そこで`waiting`の選択肢だけは`executionWord`を使わず、「待っている（時刻、承認、AIの判定）」と書く。行の言葉は、それぞれの待ちの言葉のままにする。待ちの種類ごとに引くには、Coreの`readExecutions`と`GET /api/executions`の`status`の検査を変える必要があるので、選択肢の文だけを直す。
 

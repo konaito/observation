@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { Hono, type Handler } from "hono"
 import { d1Executor } from "../src/core/d1"
-import { hookResultOf, lookupSql, withHookResults, type HookFound } from "../src/server/yonabe-hook"
-import { migratedDatabase, sqliteD1 } from "./helpers/sqlite"
+import { sendDue } from "../src/core/hooks/send"
+import { hookDeps } from "../src/server/hook-env"
+import { hookResultOf, lookupSql, withHookResults, type HookFound, type HookNote } from "../src/server/yonabe-hook"
+import { readers } from "../src/sources/registry"
+import { migratedDatabase, sqliteD1, sqliteExecutor } from "./helpers/sqlite"
 
 // void/db の db は Worker の中でしか作れない。同じ表を持つ bun:sqlite の drizzle に差し替える
 let sqlite: Database = migratedDatabase()
@@ -267,6 +270,56 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     expect(row.hook?.state).toBe("paused")
   })
 
+  const HELD: HookNote = { state: "held", text: "429 で止め置いている。429 を受けた1件が送れたら、順に戻して送る" }
+
+  test("429 で止め置いた行（due_at が expires_at と同じ pending）は、止めた時刻の前も後も、error_code があっても、止め置いていると出す", async () => {
+    const heldAt = NOW + 86_400_000
+    const cases: [string, Exec, number][] = [
+      ["止めた時刻の後", { status: "pending", dueAt: heldAt }, Date.now() - 60_000],
+      ["止めている間", { status: "pending", dueAt: heldAt }, Date.now() + 3_600_000],
+      ["一時的な失敗の後に止め置いた", { status: "pending", errorCode: "transient", dueAt: heldAt }, Date.now() - 60_000],
+      ["前に 429 を受けた行を止め置いた", { status: "pending", errorCode: "limited", dueAt: heldAt }, Date.now() - 60_000],
+    ]
+    for (const [name, exec, pausedUntil] of cases) {
+      sqlite = migratedDatabase()
+      const row = await shown(exec, () => {
+        dispatchedTo(1_000)
+        sqlite.query("UPDATE hooks SET paused_until = ?").run(pausedUntil)
+      })
+      expect([name, row.hook]).toEqual([name, HELD])
+      expect(rowsOf()[0]).toMatchObject({ outcome: "pending", reason: null })
+    }
+  })
+
+  test("src/core/hooks/send.ts が 429 で止め置いた行も、止めた時刻の前と後で、止め置いていると出す", async () => {
+    addHook()
+    dispatchedTo(1_000)
+    await label("d-1", env)
+    const now = Date.now()
+    const first = addEvent("d-0")
+    const mine = addEvent("d-1")
+    const request = JSON.stringify({ target: "yonabe", method: "POST", path: "/api/runs", headers: {}, body: {} })
+    for (const eventId of [first, mine])
+      sqlite
+        .query("INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, created_at, updated_at) VALUES (?, ?, 1, ?, 0, 'pending', 0, 3, ?, ?, ?, ?, ?)")
+        .run(`${HOOK}:${eventId}`, HOOK, eventId, now, now + 86_400_000, request, now, now)
+    const deps = {
+      ...hookDeps({ HOOK_TARGETS: JSON.stringify({ yonabe: { origin: "https://yonabe.example.com" } }), DB: undefined as never }, readers),
+      now: () => now,
+      log: () => {},
+      fetch: async () => new Response("", { status: 429, headers: { "retry-after": "600" } }),
+    }
+    await sendDue(sqliteExecutor(sqlite), deps)
+    const states = sqlite.query("SELECT event_id, error_code, due_at = expires_at AS held FROM executions ORDER BY event_id").all()
+    expect(states).toEqual([
+      { event_id: first, error_code: "limited", held: 0 },
+      { event_id: mine, error_code: null, held: 1 },
+    ])
+    expect((await open(env).rows())[0].hook).toEqual(HELD)
+    sqlite.query("UPDATE hooks SET paused_until = ?").run(now - 1)
+    expect((await open(env).rows())[0].hook).toEqual(HELD)
+  })
+
   test("写すのは1回だけ。2回目に開いたときは D1 を書かず、実行も引かない", async () => {
     addHook()
     await label("d-1", env)
@@ -382,7 +435,7 @@ describe("引き方", () => {
 
   test("表に無い status は failed として写す", () => {
     const found: HookFound = {
-      delivery_id: "d", event_id: 1, received_at: 0, status: "something", approval: null, attempts: 1, due_at: 0, response_status: null, response_excerpt: null, error_code: null, error: null,
+      delivery_id: "d", event_id: 1, received_at: 0, status: "something", approval: null, attempts: 1, due_at: 0, expires_at: 0, response_status: null, response_excerpt: null, error_code: null, error: null,
       run_id: null, run_state: null, result: null, hook_id: HOOK, enabled: 1, paused_until: null, stopped_reason: null, after_event_id: 0, active_since: 0, dispatched: 1,
     }
     expect(hookResultOf(found, HOOK, NOW)).toEqual({ copy: { outcome: "failed", httpStatus: null, attempts: 1, reason: "something", runId: null } })

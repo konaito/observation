@@ -13,7 +13,7 @@ import { readForm } from "../../../src/server/screen/form"
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen, seeOther } from "../../../src/server/screen/page"
 import { Deadline, ExternalLink, Notice, Outside, RequestTable, Subject, Time, Title, Values, visibleText } from "../../../src/server/screen/parts"
-import { errorWord, executionTone, executionWord, isJudging, runTone, runWord } from "../../../src/server/screen/words"
+import { errorWord, executionTone, executionWord, HELD_DUE, isHeld, isJudging, runTone, runWord } from "../../../src/server/screen/words"
 
 const KIND: Record<string, string> = { approval: "承認", review: "確認", question: "質問" }
 const STATE: Record<string, string> = { pending: "待っている", resolved: "答えた", expired: "期限切れ", cancelled: "取り消した" }
@@ -338,9 +338,7 @@ const Times: FC<{ page: ExecutionPage; now: number }> = ({ page: { execution }, 
         <Row name="作った">
           <Time at={execution.createdAt} />
         </Row>
-        <Row name="送る予定">
-          <Time at={execution.dueAt} />
-        </Row>
+        <Row name="送る予定">{isHeld(execution) ? HELD_DUE : <Time at={execution.dueAt} />}</Row>
         <Row name="送り始めた">
           <Time at={execution.startedAt} />
         </Row>
@@ -368,6 +366,7 @@ const Body: FC<{ page: ExecutionPage; targets: Targets; refused: string | null; 
       data-status={execution.status}
       data-approval={execution.approval ?? undefined}
       data-judging={isJudging(execution) ? "true" : undefined}
+      data-held={isHeld(execution) ? "true" : undefined}
     >
       <div class="lead">
         <h2>
