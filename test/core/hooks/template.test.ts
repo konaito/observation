@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { fillPath, fillSecrets, masker, prepare, REQUEST_MAX_BYTES, untrustedHeader } from "../../../src/core/hooks/template"
+import { fillPath, fillSecrets, JSON_DEPTH_MAX, masker, prepare, REQUEST_MAX_BYTES, untrustedHeader } from "../../../src/core/hooks/template"
 import type { HttpAction, Scope } from "../../../src/core/hooks/types"
 import type { Json } from "../../../src/core/types"
 
@@ -193,6 +193,13 @@ describe("大きさ", () => {
   test("深すぎる値は、例外を投げずに組み立てないで終える", () => {
     const x = JSON.parse(`${"[".repeat(200_000)}${"]".repeat(200_000)}`) as Json
     expect(run({ body: { x: "{{event.after.x}}" } }, { x }).ok).toBe(false)
+  })
+
+  test("要求の全体の入れ子が JSON_DEPTH_MAX 段までなら組み立て、1段でも超えたら深すぎるとして組み立てない", () => {
+    const nested = (levels: number) => JSON.parse(`${"[".repeat(levels)}${"]".repeat(levels)}`) as Json
+    const bodyAtLimit = JSON_DEPTH_MAX - 1
+    expect(run({ body: "{{event.after.x}}" }, { x: nested(bodyAtLimit) }).ok).toBe(true)
+    expect(run({ body: "{{event.after.x}}" }, { x: nested(bodyAtLimit + 1) })).toEqual({ ok: false, error: `組み立てた要求の入れ子が ${JSON_DEPTH_MAX} 段を超える` })
   })
 })
 

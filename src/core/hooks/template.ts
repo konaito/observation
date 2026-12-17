@@ -3,6 +3,8 @@ import type { Json } from "../types"
 import type { HookDeps, HttpAction, PreparedRequest, Scope } from "./types"
 
 export const REQUEST_MAX_BYTES = 64 * 1024
+// SQLite の JSON の関数は、これより深い値を JSON でないとして断る（https://www.sqlite.org/json1.html の JSON_MAX_DEPTH）
+export const JSON_DEPTH_MAX = 1000
 export const UNTRUSTED_HEADER = "x-observation-untrusted"
 
 const PLACEHOLDER = /(\{\{[^{}\s]+\}\})/
@@ -121,6 +123,17 @@ function renderBody(node: Json, scope: Scope, marks: Marks, pointer = ""): Json 
   return node
 }
 
+// JSON.stringify と再帰で数える処理は、深い値で stack があふれるまで進み、あふれるまでに秒の単位でかかる
+function nestedDeeperThan(value: unknown, max: number): boolean {
+  const open: { node: unknown; depth: number }[] = [{ node: value, depth: 1 }]
+  for (let next = open.pop(); next !== undefined; next = open.pop()) {
+    if (next.node === null || typeof next.node !== "object") continue
+    if (next.depth > max) return true
+    for (const child of Object.values(next.node)) open.push({ node: child, depth: next.depth + 1 })
+  }
+  return false
+}
+
 export type Prepared = { ok: true; request: PreparedRequest } | { ok: false; error: string }
 
 /** untrusted は、scope の中の未信頼の値の path */
@@ -135,6 +148,7 @@ export function prepare(action: HttpAction, scope: Scope, untrusted: string[] = 
       body: renderBody(action.body ?? null, scope, marks),
       acceptStatus: action.acceptStatus ?? [],
     }
+    if (nestedDeeperThan(request, JSON_DEPTH_MAX)) return { ok: false, error: `組み立てた要求の入れ子が ${JSON_DEPTH_MAX} 段を超える` }
     if (byteLength(JSON.stringify(request)) > REQUEST_MAX_BYTES) return { ok: false, error: `組み立てた要求が ${REQUEST_MAX_BYTES} バイトを超える` }
     return { ok: true, request: marks.pointers.length > 0 ? { ...request, untrusted: marks.pointers } : request }
   } catch (error) {
