@@ -139,7 +139,14 @@ const promptShape = (c: AiCall) => {
 }
 const ledger = (hookId: string) => rows("SELECT state, cost_nusd, input_tokens, output_tokens, stop_reason, error, judgment_id FROM ai_calls WHERE hook_id = ? ORDER BY at", hookId)
 const stoppedEvents = () => rows("SELECT dedup_key, after FROM observation_events WHERE source = 'judgment' AND type = 'judgment.stopped' ORDER BY id").map((r) => ({ key: r.dedup_key, after: JSON.parse(r.after) }))
+/** [fake:status=429] の印を付けた問いで AI に届いた数と、その Hook の台帳の行の数 */
+const limitedCalls = (hookId: string, title: string) => ({ aiCalls: aiCallsAbout(title).filter((c) => userText(c).includes("[fake:status=429]")).length, ledger: ledger(hookId).length })
 const judgeJob = () => one("SELECT next_at, stopped_reason, stopped_at, stopped_fingerprint IS NOT NULL AS fingerprinted, last_error FROM jobs WHERE name = 'judge'")
+const pausedMinutes = (): number | null => {
+  const { next_at } = judgeJob()
+  return next_at ? Math.round((next_at - Date.now()) / MINUTE) : null
+}
+const endPause = () => run("UPDATE jobs SET next_at = ? WHERE name = 'judge'", Date.now() - 1)
 /** 台帳の行を足して上限に近づける。場面の終わりに消す */
 function fill(hookId: string, count: number, nusd = 0): void {
   const at = Date.now() - HOUR
@@ -287,7 +294,7 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     await tick()
   },
 
-  // 429 で判定の段ごと止める。止めている間はどの判定も呼ばず、時刻を過ぎると戻る
+  // 429 で判定の段ごと止める。止めている間はどの判定も呼ばず、時刻を過ぎると戻る。続けて止めると、止める時間の下限が延びる
   async paused(f) {
     const busy = await addHook(readme("[fake:status=429][fake:retry-after=300]", { name: "429 を返す" }))
     const fine = await addHook(readme("[fake:yes]", { name: "止めている間に来た組" }))
@@ -295,7 +302,8 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     await tick()
     await tick()
     const job = judgeJob()
-    f.job = { pausedMinutes: job.next_at ? Math.round((job.next_at - Date.now()) / MINUTE) : null, stopped: job.stopped_reason ?? null }
+    f.job = { pausedMinutes: pausedMinutes(), stopped: job.stopped_reason ?? null }
+    f.once = limitedCalls(busy, f.busy.title)
     const { pausedUntil } = (await api("GET", "/api/ai")).body
     f.shown = { pausedUntil, matches: pausedUntil === new Date(job.next_at).toISOString() }
     f.busyJudgment = (({ state, attempts, outcome }) => ({ state, attempts, outcome }))(judgmentOf(busy, f.busy.eventId))
@@ -306,11 +314,24 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     await tick()
     f.whilePaused = { aiCalls: aiCalls().length - calls, judgment: judgmentOf(fine, f.waiting.eventId).state, execution: executionOf(fine, f.waiting.eventId).status }
     retire(busy)
-    run("UPDATE jobs SET next_at = ? WHERE name = 'judge'", Date.now() - 1)
+    endPause()
     await drain([fine])
     const execution = executionOf(fine, f.waiting.eventId)
     f.afterPause = { status: execution.status, outcome: judgmentOf(fine, f.waiting.eventId).outcome, sent: sentFor(execution.id).length, busy: judgmentOf(busy, f.busy.eventId).outcome }
     retire(fine)
+
+    const long = await addHook(readme("[fake:status=429][fake:retry-after=0]", { name: "429 が続く" }))
+    f.long = await opened("ai-paused", { title: "429 が続く間の依頼", body: ASKING.body })
+    await tick()
+    f.pauses = []
+    for (let i = 0; i < 6; i++) {
+      await tick()
+      f.pauses.push(pausedMinutes())
+      endPause()
+    }
+    f.repeated = limitedCalls(long, f.long.title)
+    retire(long)
+    run("UPDATE jobs SET failures = 0 WHERE name = 'judge'")
   },
 
   // 1つの Hook の回数の上限と、全体の額の上限。上限に達した組は呼ばずに送らず、judgment.stopped を1回だけ出す

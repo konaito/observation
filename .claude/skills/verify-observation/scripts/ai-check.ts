@@ -79,6 +79,8 @@ check("retry", "答えが返らない呼び出しは15秒で切り、やり直�
 check("paused", "429 で判定の段を retry-after まで止め、judgment.stopped（rate_limited）を1つ出す。この組の回数は数えない【設計の3.5】", (f) => [f.job, f.busyJudgment, f.events], [{ pausedMinutes: 5, stopped: null }, { state: "queued", attempts: 0, outcome: null }, 1])
 check("paused", "GET /api/ai の pausedUntil は、呼び直す時刻を ISO の文字列で返す【設計の4.2】", (f) => f.shown.matches, true)
 check("paused", "止めている間は、ほかの Hook の組も AI に送らず待たせる【設計の3.5】", (f) => f.whilePaused, { aiCalls: 0, judgment: "queued", execution: "waiting" })
+check("paused", "429 を受けた呼び出しは、台帳 ai_calls に行を残さない。1回のときも、6回続けたときも同じ【設計の3.5、5.1】", (f) => [f.once, f.repeated], [{ aiCalls: 1, ledger: 0 }, { aiCalls: 6, ledger: 0 }])
+check("paused", "retry-after が0の 429 が続くと、2回目から、止める時間の下限を5分、10分、20分、30分と延ばし、30分より長くしない【設計の3.5】", (f) => f.pauses, [0, 5, 10, 20, 30, 30])
 check("paused", "時刻を過ぎると、待っていた組を判定して送る。止めた Hook の組は取り消す", (f) => f.afterPause, { status: "sent", outcome: "yes", sent: 1, busy: "cancelled" })
 check("limit", "1つの Hook の回数の上限に達した組は、AI を呼ばずに送らない（judge_limited）。ほかの Hook は動く【設計の5.4】", (f) => [f.perHook.statuses, f.perHook.outcomes, f.perHook.others, f.perHook.aiCalls], [["skipped/judge_limited", "skipped/judge_limited"], ["limited", "limited"], ["sent", "sent"], 2])
 check("limit", "上限の judgment.stopped（callsPerHookPerDay）は、同じ日に1回だけ、Hook と数を付けて出す【設計の5.4】", (f) => f.perHook.events.length === 1 && f.perHook.events[0].hookId === true && f.perHook.events[0].limit === f.perHook.events[0].used, true)
