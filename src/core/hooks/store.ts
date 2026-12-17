@@ -97,12 +97,15 @@ const NEWEST_EVENT = "coalesce((SELECT max(id) FROM observation_events), 0)"
 const HAS_ROOM = `(SELECT count(*) FROM hooks WHERE enabled = 1) < ${ENABLED_HOOKS_MAX}`
 
 // 持ち時間の切れた sending は、送っていた tick が落ちた行。残すと、有効に戻した後に送り直される（同じ4.7）
+const CANCELLABLE = `${ACTIVE} AND hook_id = ? AND (status <> 'sending' OR lease_until < ?)`
+
 const cancelActive = (hookId: string, now: number, when: { sql: string; params: Statement["params"] } = { sql: "true", params: [] }): Statement => ({
-  sql:
-    "UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', lease_until = NULL, finished_at = ?, updated_at = ? " +
-    `WHERE ${ACTIVE} AND hook_id = ? AND (status <> 'sending' OR lease_until < ?) AND ${when.sql}`,
+  sql: `UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', lease_until = NULL, finished_at = ?, updated_at = ? WHERE ${CANCELLABLE} AND ${when.sql}`,
   params: [now, now, hookId, now, ...when.params],
 })
+
+/** いま止めると取り消す実行の数。行は n の1列 */
+export const countCancellable = (hookId: string, now: number): Statement => ({ sql: `SELECT count(*) AS n FROM executions WHERE ${CANCELLABLE}`, params: [hookId, now] })
 
 const insertVersion = (hookId: string, version: number, definition: HookDefinition, createdBy: string | null, now: number, when: { sql: string; params: Statement["params"] }): Statement => ({
   sql: `INSERT INTO hook_versions (hook_id, version, definition, created_at, created_by) SELECT ?, ?, ?, ?, ? WHERE ${when.sql}`,
@@ -128,14 +131,16 @@ export async function createHook(exec: Executor, input: { definition: HookDefini
 export async function updateHook(
   exec: Executor,
   id: string,
-  input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null; lockedApproval?: boolean },
+  input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null; lockedApproval?: boolean; onlyStopped?: boolean },
   now: number,
-): Promise<{ ok: true; hook: Hook } | Refusal> {
+): Promise<{ ok: true; hook: Hook; cancelled: number } | Refusal> {
   const [found] = await exec.batch([hookStatement(id)])
   const before = hookIn(found.rows)
   if (!before) return NO_HOOK
   const conflict = (current: number) => refuse(409, `版が違う。いまの版は ${current}。読み直してから変える`)
   if (before.version !== input.version) return conflict(before.version)
+  // MCP でつないだ外の AI は、動いている Hook を変えられない。先に止め、人が中身を見て有効にする（docs/design/phase-5-ai.md の9.4）
+  if (input.onlyStopped && before.enabled) return refuse(409, "動いている Hook は変えられない。先に止める")
   // 間違って外すのを防ぐ印で、守りの本体は設定の targets にある（docs/design/phase-3-executions.md の6.2）
   if (input.lockedApproval && input.definition && before.definition.policy?.approval === true && input.definition.policy?.approval !== true)
     return refuse(403, "policy.approval を外せるのは人だけ")
@@ -144,7 +149,7 @@ export async function updateHook(
   const version = before.version + (input.definition ? 1 : 0)
   const starts = enabled && !before.enabled
   const keepsSchedule = before.enabled && JSON.stringify(definition.trigger) === JSON.stringify(before.definition.trigger)
-  // 読んだ後に別の PATCH が版を進めたか、tick が自動で止めたら、どの文も0行になる
+  // 読んだ後に別の PATCH が版を進めたか、tick が自動で止めたか、人が有効にしたら、どの文も0行になる
   const unchanged = {
     sql: `EXISTS (SELECT 1 FROM hooks WHERE id = ? AND version = ? AND enabled = ?)${starts ? ` AND ${HAS_ROOM}` : ""}`,
     params: [id, before.version, before.enabled ? 1 : 0],
@@ -152,14 +157,15 @@ export async function updateHook(
   const set: [sql: string, value?: number | null][] = [["version = ?", version], ["enabled = ?", enabled ? 1 : 0], ["updated_at = ?", now]]
   if (enabled && !keepsSchedule) set.push(["next_run_at = ?", nextRunOf(definition, now)])
   if (starts) set.push([`after_event_id = ${NEWEST_EVENT}`], ["active_since = ?", now], ["consecutive_failures = 0"], ["paused_until = NULL"], ["stopped_reason = NULL"], ["stopped_at = NULL"])
+  const cancels = enabled !== before.enabled
   const written = await exec.batch([
     ...(input.definition ? [insertVersion(id, version, definition, input.createdBy, now, unchanged)] : []),
-    ...(enabled !== before.enabled ? [cancelActive(id, now, unchanged)] : []),
+    ...(cancels ? [cancelActive(id, now, unchanged)] : []),
     { sql: `UPDATE hooks SET ${set.map(([sql]) => sql).join(", ")} WHERE id = ? AND ${unchanged.sql}`, params: [...set.flatMap(([, value]) => (value === undefined ? [] : [value])), id, ...unchanged.params] },
     hookStatement(id),
   ])
   const after = hookIn(written[written.length - 1].rows)
-  if (written[written.length - 2].changes > 0 && after) return { ok: true, hook: after }
+  if (written[written.length - 2].changes > 0 && after) return { ok: true, hook: after, cancelled: cancels ? written[written.length - 3].changes : 0 }
   if (!after) return NO_HOOK
   if (after.version !== before.version) return conflict(after.version)
   if (after.enabled !== before.enabled) return refuse(409, "読んだ後に Hook の状態が変わった。読み直してから変える")
@@ -208,21 +214,37 @@ function summaryOf<T extends SummaryRow>({ result, ...row }: T): Omit<T, "result
 
 const executionIn = (rows: Record<string, unknown>[]): Execution | null => (rows[0] ? summaryOf(rows[0] as SummaryRow & { request: string | null; responseExcerpt: string | null }) : null)
 
-/** status と runState は、新しい順に RECENT_EXECUTIONS 件の中から絞る。当たる行が少ないときに、終わった実行を全部読まないため */
-export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; runState?: RunState; limit: number }): Promise<ExecutionSummary[]> {
-  const { hookId, status, runState, limit } = filter
+// Hook で絞らない文は rowid の範囲で読むので、ページの境目で並びが変わらないよう、1ページ目も rowid の順にする（docs/design/phase-6-dashboard.md の付録A-3）
+function windowOf(hookId: string | undefined, before: string | undefined, count: number): { sql: string; params: Statement["params"]; order: string } {
+  if (hookId === undefined) {
+    const order = "rowid DESC"
+    if (before === undefined) return { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count], order }
+    const at = "(SELECT rowid FROM executions WHERE id = ?)"
+    return { sql: `rowid < ${at} AND rowid >= ${at} - ?`, params: [before, before, count], order }
+  }
+  const older = before === undefined ? { sql: "", params: [] } : { sql: " AND (created_at, rowid) < (SELECT created_at, rowid FROM executions WHERE id = ?)", params: [before] }
+  return {
+    sql: `rowid IN (SELECT rowid FROM executions WHERE hook_id = ?${older.sql} ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
+    params: [hookId, ...older.params, count],
+    order: "created_at DESC, rowid DESC",
+  }
+}
+
+/**
+ * status と runState は、新しい順に RECENT_EXECUTIONS 件の中から絞る。当たる行が少ないときに、終わった実行を全部読まないため。
+ * before は実行の id で、それより古い行だけを読む。無い id なら何も返さない
+ */
+export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; runState?: RunState; before?: string; limit: number }): Promise<ExecutionSummary[]> {
+  const { hookId, status, runState, before, limit } = filter
   const count = status === undefined && runState === undefined ? limit : RECENT_EXECUTIONS
-  const recent =
-    hookId === undefined
-      ? { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count] }
-      : { sql: "rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)", params: [hookId, count] }
+  const recent = windowOf(hookId, before, count)
   const matching = [
     ...(status === undefined ? [] : [{ sql: "AND status = ?", value: status }]),
     ...(runState === undefined ? [] : [{ sql: "AND run_state = ?", value: runState }]),
   ]
   const [result] = await exec.batch([
     {
-      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.map((m) => m.sql).join(" ")} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.map((m) => m.sql).join(" ")} ORDER BY ${recent.order} LIMIT ?`,
       params: [...recent.params, ...matching.map((m) => m.value), limit],
     },
   ])

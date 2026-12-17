@@ -61,6 +61,7 @@ textarea, input:is([type="text"], [type="number"], [type="search"]), select { wi
 textarea.json { min-height: 360px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
 .inline-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 0 0 16px; }
 .inline-form select, .inline-form input { width: auto; max-width: 100%; }
+.inline-form > * { min-width: 0; max-width: 100%; }
 .answer { position: sticky; bottom: 0; margin-top: 24px; padding: 12px 0 16px; border-top: 1px solid var(--border); background: var(--background); }
 .answer .buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 240px)); gap: 8px; }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }

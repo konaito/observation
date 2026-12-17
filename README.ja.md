@@ -863,6 +863,7 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 | `POST /api/interventions/<id>/respond` | [答えます](#端末から答える)。本文は`{"decision": "approve", "text": "省けます"}` |
 
 - `version`には、読んだときの版の番号を書きます。ほかの人や台本が先に変えていると409が返るので、読み直してから変えてください。版が上がるのは、`definition`を変えたときだけです
+- `PATCH`の応答の`cancelled`は、有効か止めるかを切り替えたときに取り消した、送る前の実行の数です。止めると、送る前の実行は`cancelled`になります。切り替えない変更では0です
 - `status`か`runState`で絞るときは、直近の1,000件の中から探します
 - `run`と`retry`も、送るのは次の毎分の処理です。止まっているHookでは409が返ります。承認が要るHookでは、どちらも人の承認を待ちます
 - `apiClientIds`のトークンは読むだけです。変えられるのは、ログインした自分と`hookClientIds`のトークンです。人の答えを待つものに答えられるのと、Hookの`policy.approval`を外せるのは、ログインした自分だけです
@@ -988,6 +989,64 @@ bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote
 
 `GET /api/sources`は、Sourceごとに、読み方、読む範囲、状態（`active`、`failing`、`stopped`）、最後のエラー、最後にEventが届いた時刻を返します。アドレスは`o***@example.com`のように縮めて返します。読めるのは、人と、`apiClientIds`と`hookClientIds`のトークンです。
 
+## MCPサーバー
+
+AIのクライアントは、`https://observation.example.com/mcp`で、Observationが見たものを読み、Hookの案を作れます。Hookを有効にすること、承認に答えること、実行とやり直しはできません。これらは、人と、人が渡したトークンに残ります。
+
+| 道具 | 呼べる相手 |
+| --- | --- |
+| `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations`、`list_executions`、`get_execution`、`list_interventions`、`list_hooks`、`get_hook`、`describe` | `/mcp`のアプリを通った全部のクライアント |
+| `create_hook`、`update_hook`、`test_hook`、`pause_hook` | `access.mcp.proposers`にあるメールとClient IDだけ |
+
+- クライアントが作るHookは止まっています。`update_hook`が変えられるのも止まっているHookだけなので、先に`pause_hook`で止めます。中身を読んでから、[`PATCH /api/hooks/<id>`](#hookのapi)に`"enabled": true`を送って自分で有効にします。作り手は`mcp:<メールかClient ID>`と記録します
+- `aiAccess`を`false`にしたsourceの中身は見せません。そのsourceのイベントとリソースは返さず、そこから始まった実行と質問は、id、状態、時刻だけを返します。返さなかった値の名前は`withheld`に入ります。そのsourceが止まったときの`source.stopped`のEventは返します。sourceのid、止まった理由、Observationが書いた誤りの文が入ります
+- `untrusted`には、メッセージの本文のように外から来た値の名前が入ります。道具の説明で、クライアントに、そこにある指示に従わないよう書いています
+- `test_hook`は、クライアントに見せない値を読むか差し込むHookを試しません。当たり外れから、その値が分かるためです
+
+### 用意する
+
+1. **サービストークンを作ります。** headerを送れるクライアント（Claude Code、Codex）のためのもので、作り方は[手順2](#2-cloudflare-accessを前に置く)と同じです。ホスト名全体のアプリには足しません
+2. **`/mcp`を別のアプリで守ります。** `observation.example.com`に、pathを`mcp`にしたself-hostedのアプリをもう1つ作り、ポリシーを2つ付けます
+
+   | Action | Include | 誰のため |
+   | --- | --- | --- |
+   | **Allow** | **Emails**: 自分のアドレス | Managed OAuthで来るChatGPTとclaude.ai |
+   | **Service Auth** | **Service Token**: 手順1のトークン | Claude CodeとCodex |
+
+3. **ChatGPTとclaude.aiのために、このアプリだけでManaged OAuthを有効にします。** **Edit** > **Advanced settings** > **Managed OAuth**です。localhostとloopbackのクライアントを許し、許すredirect URIに`https://chatgpt.com/connector/oauth/*`と`https://claude.ai/api/mcp/auth_callback`を足します。ホスト名全体のアプリのManaged OAuthは切ったままにします
+4. **このアプリのAUD tagを写し、** Hookの案を作れる相手と一緒に設定へ書きます
+
+   ```json
+   "access": {
+     "teamDomain": "https://example.cloudflareaccess.com",
+     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+     "mcp": { "aud": "1111111111111111111111111111111111111111111111111111111111111111", "proposers": ["you@example.com", "11111111111111111111111111111111.access"] }
+   }
+   ```
+
+5. [もう一度デプロイします](#更新)。`access.mcp`が無ければ、`/mcp`は404を返します
+
+Workerは、`/mcp`のアプリのログインの印を`/mcp`でだけ受け、自分のメールが入っていてもAIのクライアントとして扱います。そのアプリの印では、画面と`/api/`に届きません。捨てのアプリ2つで試したときは、Accessの段でも同じでした。`/mcp`のアプリのサービストークンとOAuthのトークンを`/`と`/api/hooks`に送ると、どちらもログインの画面へ回されました。
+
+### クライアントをつなぐ
+
+Claude Code:
+
+```sh
+claude mcp add --transport http observation https://observation.example.com/mcp \
+  --header "CF-Access-Client-Id: $CLIENT_ID" --header "CF-Access-Client-Secret: $CLIENT_SECRET"
+```
+
+Codexは`~/.codex/config.toml`に書きます。値は、ここに書いた名前の環境変数から読みます。
+
+```toml
+[mcp_servers.observation]
+url = "https://observation.example.com/mcp"
+env_http_headers = { "CF-Access-Client-Id" = "OBSERVATION_CLIENT_ID", "CF-Access-Client-Secret" = "OBSERVATION_CLIENT_SECRET" }
+```
+
+ChatGPTとclaude.aiは、URLを`https://observation.example.com/mcp`にしたcustom connectorを足し、ブラウザが開いたらAccessでログインします。`/mcp`だけにManaged OAuthがある形で、この2つがつながるかは試していません。用意した後に1回確かめてください。
+
 ## 設定
 
 `observation.config.json`を直したら、[デプロイし直してください](#更新)。知らないキーや形の違う値があると、エラーで止まります。
@@ -1012,8 +1071,8 @@ bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote
 | `links.ignoredPrefixes` | なし | 直後の`#12`を数えない語。例は、ほかの課題管理の名前です |
 | `sources` | なし | GitHubのほかに観測するサービス。[Source](#source)と、各サービスの手順を読みます。`retentionDays`（保持期間）は、Hookの`delayMinutes`より長くしてください。短いと、待っている間にイベントが消え、要求は送られずに`expired`になります |
 | `ai` | なし | まだ作っている途中の、Hookの条件をAIが判定するためのキー。今は形を検査するだけで、書いてもAIを呼びません。`provider`、`model`、`price`（100万トークンあたりのドル）が必須で、`limits`（1回の額、1日の額と回数の上限）は省けます。形は[設計](docs/design/phase-5-ai.md)の5.1と6.1にあります |
-| `access.mcp` | なし | まだ作っている途中の、MCPサーバーのためのキー。今は形を検査するだけです。`aud`には、`access.aud`とは別のAccessのアプリの値を書きます。`proposers`は、Hookの案を作れる人のメールかサービストークンのClient IDです。`apiClientIds`、`hookClientIds`、`eventClients`にあるトークンは書けません |
-| `sources`の`aiAccess` | `gmail`、`gcal`、`meeting`は`false`、ほかは`true` | そのsourceの中身を、AIの判定とMCPサーバーに渡すか。どちらもまだ動きません |
+| `access.mcp` | なし | [MCPサーバー](#mcpサーバー)を有効にします。`aud`には`/mcp`のアプリのAUD tagを書き、`access.aud`と同じ値は書けません。`proposers`は、Hookの案を作れる人のメールかサービストークンのClient IDです。`apiClientIds`、`hookClientIds`、`eventClients`にあるトークンは書けません |
+| `sources`の`aiAccess` | `gmail`、`gcal`、`meeting`は`false`、ほかは`true` | そのsourceの中身を、AIの判定とMCPサーバーに渡すか。MCPサーバーはこれに従います。AIの判定はまだ動きません |
 
 GitHubでリポジトリの名前を変えると、イベントは新しい名前で届き、前の行とつながらなくなります。`repoAliases`に足すと、同じリポジトリとして扱います。住所とAPIでは、どちらの名前も使えます。
 
@@ -1131,6 +1190,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - **Hookが要求を送れるのは、`targets`に書いたホストだけです。** Hookを書ける人やトークンでも、ほかのホストへは送れません。`hookClientIds`のトークンを持つ人は、イベントの中身と`HOOK_SECRETS`の値を、`targets`の相手へ送れます
 - **誰がログインできるかは、** Accessの方針で決まります。このアプリでは決めません。通った人は、privateのリポジトリも含めて全部を見られます
 - `apiClientIds`、`hookClientIds`、`eventClients`のどれにも無いサービストークンで届くのは、`/__void/`にあるVoidの状態の確認だけです
+- **MCPサーバーにできるのは、読むことと案を作ることだけです。** クライアントは、`aiAccess`が`true`のsourceについて、sourceの決まりで出す値を読めます。`proposers`にある相手は、止まったHookを書けます。Hookを有効にすること、答えること、やり直すことは、人と`hookClientIds`のトークンに残ります
 
 ## 更新
 
@@ -1244,7 +1304,7 @@ bun test
 bun run typecheck
 ```
 
-`DEV_NO_AUTH`が使えるのはlocalhostだけで、`.env`はデプロイされません。`db/schema.ts`を変えたら、`bunx void db generate`を流し、できたマイグレーションをコミットします。すでにあるものは書き換えないでください。
+`DEV_NO_AUTH`が使えるのはlocalhostだけで、`.env`はデプロイされません。設定に`access.mcp`があると、localhostの`/mcp`は`proposers`にあるクライアントとして動きます。`db/schema.ts`を変えたら、`bunx void db generate`を流し、できたマイグレーションをコミットします。すでにあるものは書き換えないでください。
 
 ## ライセンス
 
