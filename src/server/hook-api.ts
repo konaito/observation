@@ -14,6 +14,8 @@ export type Reply = { status: 200 | 201 | 400 | 403 | 404 | 409; body: Record<st
 export type Problem = { path: string; message: string }
 type Fields = Record<string, unknown>
 
+/** 保存前の定義を確かめるときの hook.id。h_ と12文字の id の形に当たらない */
+export const UNSAVED_HOOK = "h_unsaved"
 const LIMIT_DEFAULT = 50
 const LIMIT_MAX = 200
 const STATUSES: readonly ExecutionStatus[] = ["waiting", "pending", "sending", "sent", "failed", "skipped", "cancelled", "expired"]
@@ -116,7 +118,7 @@ export async function changeHook(exec: Executor, deps: HookDeps, caller: Caller,
   if (!input || problems.length > 0 || given.problems.length > 0) return invalid([...problems, ...given.problems])
   if (caller.kind === "agent" && input.enabled === true) return AGENT_CANNOT_ENABLE
   const updated = await updateHook(exec, id, { version: input.version, definition: given.definition, enabled: input.enabled, createdBy: caller.id, lockedApproval: caller.kind !== "person", onlyStopped: caller.kind === "agent" && given.definition !== undefined }, deps.now())
-  return updated.ok ? ok({ hook: hookView(updated.hook) }) : refused(updated)
+  return updated.ok ? ok({ hook: hookView(updated.hook), cancelled: updated.cancelled }) : refused(updated)
 }
 
 export async function removeHook(exec: Executor, id: string, now: number): Promise<Reply> {
@@ -131,6 +133,14 @@ export async function testHook(exec: Executor, deps: HookDeps, id: string, body:
   const { eventId } = body as { eventId?: number }
   const results = await tryHook(exec, deps, found.hook, eventId ?? null)
   return eventId !== undefined && results.length === 0 ? missing(" Event ") : ok({ results })
+}
+
+/** 保存していない定義を検査し、直近の Event に当てる。D1 に書かず、外へ送らない。hookId は、保存した Hook の画面から確かめるときの id */
+export async function checkDefinition(exec: Executor, deps: HookDeps, body: unknown, hookId: string | null = null): Promise<Reply> {
+  const shape = problemsIn(body, { definition: anything })
+  const { definition, problems } = definitionIn((body as Fields | null)?.definition, deps)
+  if (!definition || shape.length > 0) return invalid([...shape, ...problems])
+  return ok({ definition, results: await tryHook(exec, deps, { id: hookId ?? UNSAVED_HOOK, definition }, null) })
 }
 
 export async function startHook(exec: Executor, deps: HookDeps, id: string, body: unknown): Promise<Reply> {

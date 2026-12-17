@@ -210,7 +210,8 @@ describe("どの呼び手も、有効化、run、retry、respond に届かない
       expect((await changeHook(call.exec, call.hooks, caller, created.id, { version: 1, enabled: true })).status).toBe(403)
     }
     const hook = (await addHook(call.exec, call.hooks, person, { definition: definition(), enabled: true })).body.hook as { id: string }
-    expect(value(await use("pause_hook", { id: hook.id })).hook.enabled).toBe(false)
+    addExecution(db, { id: `${hook.id}:1`, hook: hook.id, event: 1 })
+    expect(value(await use("pause_hook", { id: hook.id }))).toMatchObject({ hook: { enabled: false }, cancelled: 1 })
     expect(db.query("SELECT count(*) AS n FROM hooks WHERE enabled = 1").get()).toEqual({ n: 0 })
   })
 

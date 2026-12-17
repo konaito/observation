@@ -863,6 +863,7 @@ Then create a hook with this content.
 | `POST /api/interventions/<id>/respond` | [Answers it](#answering-from-a-terminal). The body is `{"decision": "approve", "text": "optional"}` |
 
 - `version` is the version you read. If someone else changed the hook first, the answer is 409. Read it again before changing it. Only a new `definition` raises the version
+- The `cancelled` in the `PATCH` answer is the number of executions not sent yet that were cancelled when `enabled` changed. Stopping a hook turns them into `cancelled`. It is 0 when `enabled` does not change
 - With `status` or `runState`, only the latest 1,000 requests are searched
 - `run` and `retry` also wait for the next run of the every-minute job. They answer 409 for a stopped hook. If the hook needs approval, both wait for a person
 - A token in `apiClientIds` can only read. You, logged in, and tokens in `hookClientIds` can change things. Only you, logged in, can answer what waits for a person and take `policy.approval` off a hook
