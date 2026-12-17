@@ -4,9 +4,9 @@
 # 署名つきの issues.labeled を送る。偽の Yonabe が受けた回数、D1 の yonabe_requests の行、/item の [data-testid=yonabe] の行で判定する。
 # 使い方: .claude/skills/verify-observation/scripts/yonabe-local.sh
 set -euo pipefail
-REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
-HERE="$REPO/.claude/skills/verify-observation/scripts"
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
 . "$HERE/lib.sh"
 OUT="$(evidence_dir yonabe-local)"

@@ -3,10 +3,11 @@
 # yonabe ラベルに何もしない、改名の別名が無い、/api/links の repo の既定が無い、番号だけの参照を読まない、許可していないアカウントを積まない。
 # 使い方: .claude/skills/verify-observation/scripts/minimal-local.sh
 set -euo pipefail
-REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
-. "$REPO/.claude/skills/verify-observation/scripts/lib.sh"
+. "$HERE/lib.sh"
 OUT="$(evidence_dir minimal-local)"
 cd "$REPO"
 KIDS_UNDER="$REPO"
