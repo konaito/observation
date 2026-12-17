@@ -5,7 +5,7 @@ import { open } from "./screen-lib"
 import { ACTIVE, addHook, api, app, base, callsOf, close, DAY, db, executions, finish, hookRow, HOUR, MINUTE, must, one, out, patch, play, refusal, rest, retire, rows, run, save, scene, settle, statuses, tick, ticks, until, webhook, WEBHOOK_SECRET, type Call, type Facts, type Issue, type Row } from "./drive-lib"
 
 const SECRETS = {
-  dest: { token: "fake-dest-token", room: "998877665544332211", path_token: "tok_PATH-fake_0123456789", wide: "x/../path-secret-refused" },
+  dest: { token: "fake-dest-token", room: "998877665544332211", path_token: "tok_PATH-fake_0123456789", wide: "x/path-secret-refused" },
   guarded: { token: "fake-guarded-token" },
   yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
 }
