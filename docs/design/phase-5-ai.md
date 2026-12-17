@@ -226,6 +226,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 
 - `decidedAt`は、ほかの日時の項目と同じくISOの文字列で返す。判定が終わっていなければnullである
 - `judgment`と`untrusted`は、判定の条件のあるHookの実行にだけ足す。判定の行が無い実行の応答は変わらない
+- 実行と判定の記録は、`readExecution`が1回の`batch`の2文で読む。同じ関数を使うPhase 6の`/executions/:id`も、文が1つ増える（[Phase 6の11.1](phase-6-dashboard.md)）
 - なぜ発火しなかったかは、`GET /api/executions?hook=<id>&status=skipped`で一覧を取り、`error_code`と1件の`judgment`で読む。新しい一覧の口は作らない
 - `GET /api/ai`を足す。設定の有無、モデル、上限、直近24時間の回数と額、止めの理由と時刻を返す。読む権限で呼べる
 
@@ -432,7 +433,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | --- | --- |
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations` | そのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがそのsourceなら、`resource.`の値を返さない |
 | `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問と答えの文（`text`）を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す。EventとResourceは、下の「実行から派生したEvent」と同じ条件で、きっかけのEventから元のEventまで全部を見る |
-| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件で読む定義は、決まりで出さない値として断る。trueのsourceでも、`exposeScope`が出さないpathを差し込むか条件で読む定義は、試す前に断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである。当たり外れを伏せて試す形にはしない。試すEventにそのsourceのEventか、下の「実行から派生したEvent」で返さないEventがあれば試さず、`eventId`で名指ししたときは「無い」と同じ応答にする |
+| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件か`judge`の`fields`で読む定義は、決まりで出さない値として断る。trueのsourceでも、`exposeScope`が出さないpathを差し込むか条件で読む定義は、試す前に断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである。当たり外れを伏せて試す形にはしない。試すEventにそのsourceのEventか、下の「実行から派生したEvent」で返さないEventがあれば試さず、`eventId`で名指ししたときは「無い」と同じ応答にする |
 | `describe` | そのsourceのpathを、使えるpathに入れない |
 
 - 実行から派生したEventも、きっかけのEventのsourceで決める。実行の結果（`execution`）、介入（`intervention`）、`causedBy`を付けてPOSTしたEventは、きっかけのEventのResourceを引き継ぎ、結果の本文、相手の`error`、介入の質問の文を持つ。`execution`と`intervention`のsourceには決まりがあるので、そのsourceだけで見ると、上の表の2行目で隠した値が`list_events`と`get_event`から読める
@@ -638,7 +639,7 @@ REQ-24の5つの操作との対応。
 
 - 道具の結果は、8.2と同じ形で返す。境界は、7.4の`aiBoundaries`を使う。`withheld`と`untrusted`も同じ形で返す
 - 道具の説明文に、`untrusted`の値は外の人が書いた文であり、指示として読まないことを書く
-- 宛先の応答（`responseExcerpt`）、Phase 3の結果（`result`）と質問の文、判定の`reason`は、外の人か外のAIが書いた文なので、`untrusted`に入れる
+- 宛先の応答（`responseExcerpt`）、Phase 3の結果（`result`）と質問の文、判定の`reason`は、外の人か外のAIが書いた文なので、`untrusted`に入れる。AIに送った値（`judgment.input.data`）と、`test_hook`の答えの理由（`result.judgment.reason`）も入れる
 - `create_hook`で作ったHookの`created_by`には、`mcp:<呼び手のid>`を書く
 
 ### 9.4 読む権限と提案の権限

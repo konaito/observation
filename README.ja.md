@@ -1070,9 +1070,9 @@ ChatGPTとclaude.aiは、URLを`https://observation.example.com/mcp`にしたcus
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
 | `links.ignoredPrefixes` | なし | 直後の`#12`を数えない語。例は、ほかの課題管理の名前です |
 | `sources` | なし | GitHubのほかに観測するサービス。[Source](#source)と、各サービスの手順を読みます。`retentionDays`（保持期間）は、Hookの`delayMinutes`より長くしてください。短いと、待っている間にイベントが消え、要求は送られずに`expired`になります |
-| `ai` | なし | まだ作っている途中の、Hookの条件をAIが判定するためのキー。今は形を検査するだけで、書いてもAIを呼びません。`provider`、`model`、`price`（100万トークンあたりのドル）が必須で、`limits`（1回の額、1日の額と回数の上限）は省けます。形は[設計](docs/design/phase-5-ai.md)の5.1と6.1にあります |
+| `ai` | なし | Hookの条件をAIが判定するためのキー。これと秘密の値の`AI_API_KEY`がそろうと、判定の条件まで進んだEventと、判定を頼んだ試しでAIを呼び、1回ごとにAIの提供元の費用がかかります。直近24時間の回数と額の上限は`limits`で決めます。省くと、300回、1つのHookで50回、0.50ドルです。上限に達するとAIを呼ばず、HookはそのEventについて何も送りません。額は`price`（100万トークンあたりのドル）から計算するので、実際の単価を書きます。`provider`、`model`、`price`が必須です。形は[設計](docs/design/phase-5-ai.md)の5.1と6.1にあります |
 | `access.mcp` | なし | [MCPサーバー](#mcpサーバー)を有効にします。`aud`には`/mcp`のアプリのAUD tagを書き、`access.aud`と同じ値は書けません。`proposers`は、Hookの案を作れる人のメールかサービストークンのClient IDです。`apiClientIds`、`hookClientIds`、`eventClients`にあるトークンは書けません |
-| `sources`の`aiAccess` | `gmail`、`gcal`、`meeting`は`false`、ほかは`true` | そのsourceの中身を、AIの判定とMCPサーバーに渡すか。MCPサーバーはこれに従います。AIの判定はまだ動きません |
+| `sources`の`aiAccess` | `gmail`、`gcal`、`meeting`は`false`、ほかは`true` | そのsourceの中身を、AIの判定とMCPサーバーに渡すか。どちらもこれに従います |
 
 GitHubでリポジトリの名前を変えると、イベントは新しい名前で届き、前の行とつながらなくなります。`repoAliases`に足すと、同じリポジトリとして扱います。住所とAPIでは、どちらの名前も使えます。
 
@@ -1084,7 +1084,7 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | `YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN` | Yonabeを使うとき |
 | `YONABE_MODEL` | Yonabeを使うとき。無くても動きます |
 | `HOOK_SECRETS` | トークンや鍵を送るHookを使うとき。[Hookのためのキー](#hookのためのキー)を見てください |
-| `AI_API_KEY` | `ai`を使うとき。今はまだ読みません |
+| `AI_API_KEY` | `ai`を使うとき。両方がそろうまでAIを呼びません |
 
 ### Hookのためのキー
 
