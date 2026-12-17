@@ -1018,8 +1018,9 @@ AIのクライアントは、`https://observation.example.com/mcp`で、Observat
 
    ```json
    "access": {
-     "aud": "…",
-     "mcp": { "aud": "<`/mcp`のアプリのAUD tag>", "proposers": ["you@example.com", "0123456789abcdef.access"] }
+     "teamDomain": "https://example.cloudflareaccess.com",
+     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+     "mcp": { "aud": "1111111111111111111111111111111111111111111111111111111111111111", "proposers": ["you@example.com", "11111111111111111111111111111111.access"] }
    }
    ```
 

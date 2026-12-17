@@ -1018,8 +1018,9 @@ An AI client can read what Observation saw and draft hooks at `https://observati
 
    ```json
    "access": {
-     "aud": "…",
-     "mcp": { "aud": "<AUD tag of the /mcp application>", "proposers": ["you@example.com", "0123456789abcdef.access"] }
+     "teamDomain": "https://example.cloudflareaccess.com",
+     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+     "mcp": { "aud": "1111111111111111111111111111111111111111111111111111111111111111", "proposers": ["you@example.com", "11111111111111111111111111111111.access"] }
    }
    ```
 
