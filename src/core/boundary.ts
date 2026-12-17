@@ -105,7 +105,13 @@ function keptEntries(value: JsonObject, shown: boolean, visit: Visit): JsonObjec
 export type Sides = Pick<Scope, "event" | "resource">
 export type Exposed<S extends Sides = Scope> = { scope: S; untrusted: string[] }
 
-const boundaryOf = (boundaries: Boundaries, source: Json | undefined): Boundary | undefined => (typeof source === "string" && Object.hasOwn(boundaries, source) ? boundaries[source] : undefined)
+/** 当たる source が無い値の決まりの鍵。人に見せる境界だけが持つ */
+export const ANY_SOURCE = "*"
+
+const boundaryOf = (boundaries: Boundaries, source: Json | undefined): Boundary | undefined => {
+  if (typeof source === "string" && Object.hasOwn(boundaries, source)) return boundaries[source]
+  return Object.hasOwn(boundaries, ANY_SOURCE) ? boundaries[ANY_SOURCE] : undefined
+}
 
 /** source の決まりが無いか。AI の判定と MCP は、AiBoundaries にこれを聞き、true の source は type や id も AI に渡さない */
 export const isUnknownSource = (boundaries: Boundaries, source: Json | undefined): boolean => boundaryOf(boundaries, source) === undefined

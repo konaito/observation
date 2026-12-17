@@ -863,6 +863,7 @@ Then create a hook with this content.
 | `POST /api/interventions/<id>/respond` | [Answers it](#answering-from-a-terminal). The body is `{"decision": "approve", "text": "optional"}` |
 
 - `version` is the version you read. If someone else changed the hook first, the answer is 409. Read it again before changing it. Only a new `definition` raises the version
+- The `cancelled` in the `PATCH` answer is the number of executions not sent yet that were cancelled when `enabled` changed. Stopping a hook turns them into `cancelled`. It is 0 when `enabled` does not change
 - With `status` or `runState`, only the latest 1,000 requests are searched
 - `run` and `retry` also wait for the next run of the every-minute job. They answer 409 for a stopped hook. If the hook needs approval, both wait for a person
 - A token in `apiClientIds` can only read. You, logged in, and tokens in `hookClientIds` can change things. Only you, logged in, can answer what waits for a person and take `policy.approval` off a hook
@@ -1146,6 +1147,12 @@ bunx void deploy --platform cloudflare
 Run the same commands, without `git pull`, after changing the settings. New migrations are applied during the deployment. If the new version does not answer, Void puts the previous one back, but it does not undo migrations.
 
 To update from another computer, copy `observation.config.json` and `void.lock.json` there first.
+
+Before updating to the version that adds two indexes for the screens, count rows with the command below. Its migration (`20261216221149_curly_thunderbolt.sql`) writes one row to D1 for each existing row: every execution, and every event an execution wrote. D1 on the free plan writes up to 100,000 rows a day. If the count is over 90,000, switch to the Workers paid plan before updating, or stay on the previous version. 90,000 leaves the rest of the day's limit for webhooks and Hooks.
+
+```sh
+bunx void db execute --remote "SELECT (SELECT count(*) FROM executions) + (SELECT count(*) FROM observation_events WHERE cause_execution_id IS NOT NULL) AS n"
+```
 
 ### Copy old rows into the shared tables
 

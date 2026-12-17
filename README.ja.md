@@ -863,6 +863,7 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 | `POST /api/interventions/<id>/respond` | [答えます](#端末から答える)。本文は`{"decision": "approve", "text": "省けます"}` |
 
 - `version`には、読んだときの版の番号を書きます。ほかの人や台本が先に変えていると409が返るので、読み直してから変えてください。版が上がるのは、`definition`を変えたときだけです
+- `PATCH`の応答の`cancelled`は、有効か止めるかを切り替えたときに取り消した、送る前の実行の数です。止めると、送る前の実行は`cancelled`になります。切り替えない変更では0です
 - `status`か`runState`で絞るときは、直近の1,000件の中から探します
 - `run`と`retry`も、送るのは次の毎分の処理です。止まっているHookでは409が返ります。承認が要るHookでは、どちらも人の承認を待ちます
 - `apiClientIds`のトークンは読むだけです。変えられるのは、ログインした自分と`hookClientIds`のトークンです。人の答えを待つものに答えられるのと、Hookの`policy.approval`を外せるのは、ログインした自分だけです
@@ -1146,6 +1147,12 @@ bunx void deploy --platform cloudflare
 設定を変えたときも、`git pull`を除いて同じコマンドを流します。新しいマイグレーションはデプロイの中で当たります。新しい版が応答しなければ、Voidが前の版に戻します。マイグレーションは戻しません。
 
 別のコンピューターから更新するときは、先に`observation.config.json`と`void.lock.json`をそこへ写してください。
+
+画面の索引を2つ足す版へ上げる前に、次のコマンドで行を数えてください。この版のマイグレーション（`20261216221149_curly_thunderbolt.sql`）は、いまある行の数だけD1に書きます。書く行は、実行の行と、実行が書いたEventの行の合計です。無料プランのD1が1日に書ける行は10万です。数が9万を超えるときは、Workersの有料プランに切り替えてから上げるか、前の版のままにしてください。9万は、10万からその日のwebhookとHookの書き込みの分を残した目安です。
+
+```sh
+bunx void db execute --remote "SELECT (SELECT count(*) FROM executions) + (SELECT count(*) FROM observation_events WHERE cause_execution_id IS NOT NULL) AS n"
+```
 
 ### 共通の形の表へ写す
 
