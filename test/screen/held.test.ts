@@ -145,3 +145,72 @@ describe("429 で止め置いた実行（status が pending で、due_at が exp
     expect(textsIn(page, '[data-testid="counts"] tr .status')).toEqual([QUEUED, HELD])
   })
 })
+
+describe("429 で止め置いた間に組み立てられなかった実行（template の pending）", () => {
+  const HELD_FAIL = "429を受けた1件が送れたら、戻して失敗にする"
+  const UNBUILT = "送らない。要求を組み立てられなかった（template）。"
+
+  test("/executions/:id は、次の処理で失敗にするとも、戻して送るとも書かず、戻した後に失敗にすると書く。coreはそのとおりに動く", async () => {
+    const app = screenApp({ "/executions/:id": one }, { env: ENV })
+    const exec = sqliteExecutor(app.db)
+    let now = NOW
+    const answers: number[] = []
+    const deps = { ...hookDeps({ ...ENV, DB: undefined as never }, readers), now: () => now, log: () => {}, fetch: async () => new Response("{}", { status: answers.shift() ?? 200 }) }
+    let fired = 0
+    const types = new Map<string, string>()
+    async function makeHook(name: string) {
+      const type = `github.issue.kind${types.size + 1}`
+      const definition: HookDefinition = { name, trigger: { event: type }, conditions: [], action: { type: "http", target: "notify", method: "POST", path: "/messages", body: { text: "{{event.after.title}}" } } }
+      const made = await createHook(exec, { definition, enabled: true, createdBy: null }, now)
+      if (!made.ok) throw new Error(made.error)
+      types.set(made.hook.id, type)
+      return made.hook.id
+    }
+    async function fire(hookId: string, after: Record<string, unknown>) {
+      const { lastInsertRowid } = app.db
+        .prepare("INSERT INTO observation_events (source, type, dedup_key, occurred_at, received_at, after, payload) VALUES ('github', ?1, ?2, ?3, ?3, ?4, '{}')")
+        .run(types.get(hookId)!, `k${(fired += 1)}`, now, JSON.stringify(after))
+      await dispatch(exec, deps)
+      return `${hookId}:${lastInsertRowid}`
+    }
+    async function send(...replies: number[]) {
+      answers.push(...replies)
+      await sendDue(exec, deps)
+      expect(answers).toEqual([])
+    }
+    const shownOf = async (id: string) => {
+      const page = await html(app, executionPath(id))
+      const attributes = (testId: string): Record<string, string | undefined> => elementsIn(page).find((e) => e.attributes["data-testid"] === testId)?.attributes ?? {}
+      return {
+        status: attributes("execution")["data-status"],
+        held: attributes("execution")["data-held"] ?? null,
+        word: textsIn(page, '[data-testid="status"]')[0],
+        unsent: attributes("sent")["data-unsent"] ?? null,
+        text: textsIn(page, '[data-testid="sent"] > p').join("|"),
+        due: textsIn(page, '[data-testid="times"] tr').find((row) => row.startsWith("送る予定")),
+      }
+    }
+    const heldTemplate = { status: "pending", held: "true", word: HELD, unsent: "template", text: `${UNBUILT}${HELD_FAIL}`, due: `送る予定${HELD_FAIL}` }
+
+    const limited = await makeHook("止める")
+    const first = await fire(limited, { title: "題" })
+    const before = await fire(limited, {})
+    await send(429)
+    const whilePaused = await fire(limited, {})
+    const unheld = await fire(await makeHook("ふつう"), {})
+    for (const id of [before, whilePaused]) expect([id, await shownOf(id)]).toEqual([id, heldTemplate])
+    const plain = await shownOf(unheld)
+    expect(plain).toMatchObject({ status: "pending", held: null, word: QUEUED, unsent: "template", text: `${UNBUILT}次の処理で失敗にする` })
+    expect(plain.due).not.toContain(HELD_FAIL)
+
+    const { paused_until } = app.db.query("SELECT paused_until FROM hooks WHERE id = ?").get(limited) as { paused_until: number }
+    now = paused_until + 1
+    for (const id of [before, whilePaused]) expect([id, await shownOf(id)]).toEqual([id, heldTemplate])
+    await send(200)
+    expect((await shownOf(first)).status).toBe("sent")
+    for (const id of [before, whilePaused]) expect([id, await shownOf(id)]).toEqual([id, heldTemplate])
+    await send()
+    for (const id of [before, whilePaused])
+      expect([id, await shownOf(id)]).toEqual([id, { status: "failed", held: null, word: "失敗", unsent: "template", text: "送らなかった。要求を組み立てられなかった（template）", due: expect.stringMatching(/^送る予定\d/) }])
+  })
+})

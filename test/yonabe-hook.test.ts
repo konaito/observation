@@ -222,6 +222,8 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     const later = NOW + 30 * 60_000
     const cases: [Exec | null, (eventId: number) => void, string, string | RegExp][] = [
       [{ status: "waiting", approval: "pending" }, () => {}, "approval", "承認待ち"],
+      // core が書く承認待ちは、判定待ちと同じく due_at が expires_at と同じ（src/core/hooks/dispatch.ts の AWAIT_APPROVAL）
+      [{ status: "waiting", approval: "pending", dueAt: NOW + 86_400_000 }, () => {}, "approval", "承認待ち"],
       [{ status: "waiting", dueAt: later }, () => {}, "delayed", /に送る$/],
       [{ status: "pending", errorCode: "limited", dueAt: later }, () => {}, "limited", /^429 で .+ に送り直す$/],
       [{ status: "pending", errorCode: "transient", dueAt: later }, () => {}, "retrying", /^一時的な失敗。.+ に送り直す$/],
@@ -318,6 +320,47 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     expect((await open(env).rows())[0].hook).toEqual(HELD)
     sqlite.query("UPDATE hooks SET paused_until = ?").run(now - 1)
     expect((await open(env).rows())[0].hook).toEqual(HELD)
+  })
+
+  test("AI の判定待ち（approval が無く、due_at が expires_at と同じ waiting）は、期限の時刻に送るとは出さない", async () => {
+    const row = await shown({ status: "waiting", dueAt: NOW + 86_400_000 })
+    expect(row.hook).toEqual({ state: "judging", text: "AI の判定待ち。当てはまると答えるまで送らない" })
+    expect(rowsOf()[0]).toMatchObject({ outcome: "pending", reason: null })
+  })
+
+  test("止め置いた間に組み立てられなかった行は、戻して送るとは出さず、戻した後に失敗にすると出す。src/core/hooks/send.ts はそのとおりに動く", async () => {
+    addHook()
+    // 止め置いた行を戻す文は、hook_versions と結んだ Hook だけを見る
+    sqlite.query("INSERT INTO hook_versions (hook_id, version, definition, created_at) VALUES (?, 1, '{}', 0)").run(HOOK)
+    dispatchedTo(1_000)
+    await label("d-1", env)
+    let now = Date.now()
+    const first = addEvent("d-0")
+    const mine = addEvent("d-1")
+    const request = JSON.stringify({ target: "yonabe", method: "POST", path: "/api/runs", headers: {}, body: {} })
+    const insert = "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at) VALUES (?, ?, 1, ?, 0, 'pending', 0, 3, ?, ?, ?, ?, ?, ?, ?)"
+    sqlite.query(insert).run(`${HOOK}:${first}`, HOOK, first, now, now + 86_400_000, request, null, null, now, now)
+    sqlite.query(insert).run(`${HOOK}:${mine}`, HOOK, mine, now, now + 86_400_000, null, "template", "event.issue が無い", now, now)
+    const answers = [429]
+    const deps = {
+      ...hookDeps({ HOOK_TARGETS: JSON.stringify({ yonabe: { origin: "https://yonabe.example.com" } }), DB: undefined as never }, readers),
+      now: () => now,
+      log: () => {},
+      fetch: async () => new Response("", { status: answers.shift() ?? 202, headers: { "retry-after": "600" } }),
+    }
+    await sendDue(sqliteExecutor(sqlite), deps)
+    expect(sqlite.query("SELECT status, error_code, due_at = expires_at AS held FROM executions WHERE event_id = ?").get(mine)).toEqual({ status: "pending", error_code: "template", held: 1 })
+    const held: HookNote = { state: "held", text: "429 で止め置いている。429 を受けた1件が送れたら、戻して失敗にする" }
+    expect((await open(env).rows())[0].hook).toEqual(held)
+    now += 600_000
+    await sendDue(sqliteExecutor(sqlite), deps)
+    expect(sqlite.query("SELECT status FROM executions WHERE event_id = ?").get(first)).toEqual({ status: "sent" })
+    expect((await open(env).rows())[0].hook).toEqual(held)
+    await sendDue(sqliteExecutor(sqlite), deps)
+    expect(answers).toEqual([])
+    const [row] = await open(env).rows()
+    expect(row).toMatchObject({ outcome: "failed", reason: "template: event.issue が無い" })
+    expect(row.hook).toBeUndefined()
   })
 
   test("写すのは1回だけ。2回目に開いたときは D1 を書かず、実行も引かない", async () => {
@@ -473,6 +516,23 @@ describe("/item の表", () => {
     expect(copied.attrs).not.toContain("data-hook")
     expect(copied.cells).toContain("受け付けた")
     expect(copied.cells).toContain("r_1")
+  })
+
+  test("AI の判定待ちの行は data-hook が judging で、期限の時刻に送るとは出さない。時刻を待つ行は今までどおり", async () => {
+    addHook()
+    dispatchedTo(1_000)
+    await label("d-judging", { YONABE_HOOK: HOOK })
+    await label("d-delayed", { YONABE_HOOK: HOOK })
+    addExecution(addEvent("d-judging"), { status: "waiting", dueAt: NOW + 86_400_000 })
+    addExecution(addEvent("d-delayed"), { status: "waiting", dueAt: NOW + 30 * 60_000 })
+    const rows = await page({ YONABE_HOOK: HOOK })
+    const judging = rows.find((r) => r.delivery === "d-judging")!
+    expect(judging.attrs).toContain('data-hook="judging"')
+    expect(judging.cells).toContain("AI の判定待ち。当てはまると答えるまで送らない")
+    expect(judging.cells).not.toContain("に送る")
+    const delayed = rows.find((r) => r.delivery === "d-delayed")!
+    expect(delayed.attrs).toContain('data-hook="delayed"')
+    expect(delayed.cells).toContain("に送る")
   })
 
   test("yonabe.hook が無ければ、pending の行は今までどおり「送信中」で、data-hook を付けない", async () => {

@@ -13,7 +13,7 @@ import { readForm } from "../../../src/server/screen/form"
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen, seeOther } from "../../../src/server/screen/page"
 import { Deadline, ExternalLink, Notice, Outside, RequestTable, Subject, Time, Title, Values, visibleText } from "../../../src/server/screen/parts"
-import { errorWord, executionTone, executionWord, HELD_DUE, isHeld, isJudging, runTone, runWord } from "../../../src/server/screen/words"
+import { errorWord, executionTone, executionWord, HELD_DUE, HELD_UNBUILT, isHeld, isJudging, runTone, runWord } from "../../../src/server/screen/words"
 
 const KIND: Record<string, string> = { approval: "承認", review: "確認", question: "質問" }
 const STATE: Record<string, string> = { pending: "待っている", resolved: "答えた", expired: "期限切れ", cancelled: "取り消した" }
@@ -155,12 +155,14 @@ const expiredWhile = ({ execution: { approval, judgment }, request }: ExecutionP
 
 type Unsent = { key: string; text: string; toJudgment: boolean }
 
+const unbuilt = ({ execution: { status, errorCode }, request }: ExecutionPage): boolean => status === "pending" && request === null && errorCode === "template"
+
 /** 送っていない理由。これから送る実行と、1度でも送り始めた実行では null */
 function unsentOf(page: ExecutionPage): Unsent | null {
   const { execution, request } = page
   const { status, errorCode, startedAt, judgment } = execution
   if (isJudging(execution)) return { key: "judging", text: "まだ送っていない。AIが当てはまると答えるまで送らない", toJudgment: judgment !== undefined }
-  if (status === "pending" && request === null && errorCode === "template") return { key: errorCode, text: `送らない。${errorWord(errorCode)}。次の処理で失敗にする`, toJudgment: false }
+  if (unbuilt(page)) return { key: "template", text: `送らない。${errorWord("template")}。${isHeld(execution) ? HELD_UNBUILT : "次の処理で失敗にする"}`, toJudgment: false }
   const neverStarted = startedAt === null && status !== "failed"
   if (!ENDED.includes(status) || (request !== null && !neverStarted)) return null
   if (errorCode !== null) return { key: errorCode, text: `送らなかった。${errorWord(errorCode)}`, toJudgment: skippedByJudgment(execution) }
@@ -330,7 +332,7 @@ const Causes: FC<{ page: ExecutionPage }> = ({ page: { execution, event, written
 
 const ACTIVE: readonly string[] = ["waiting", "pending", "sending"]
 
-const Times: FC<{ page: ExecutionPage; now: number }> = ({ page: { execution }, now }) => (
+const Times: FC<{ page: ExecutionPage; now: number }> = ({ page, page: { execution }, now }) => (
   <section data-testid="times">
     <h3>時刻</h3>
     <table class="kv">
@@ -338,7 +340,7 @@ const Times: FC<{ page: ExecutionPage; now: number }> = ({ page: { execution }, 
         <Row name="作った">
           <Time at={execution.createdAt} />
         </Row>
-        <Row name="送る予定">{isHeld(execution) ? HELD_DUE : <Time at={execution.dueAt} />}</Row>
+        <Row name="送る予定">{isHeld(execution) ? (unbuilt(page) ? HELD_UNBUILT : HELD_DUE) : <Time at={execution.dueAt} />}</Row>
         <Row name="送り始めた">
           <Time at={execution.startedAt} />
         </Row>

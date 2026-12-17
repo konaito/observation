@@ -3,7 +3,7 @@
 import type { Executor } from "../core/types"
 import { GITHUB_SOURCE } from "../sources/github/map"
 import { formatTime } from "./layout"
-import { isHeld } from "./screen/words"
+import { isHeld, isJudging } from "./screen/words"
 import { classify, clip, type Outcome } from "./yonabe"
 
 export type HookNote = { state: HookNoteState; text: string }
@@ -15,6 +15,7 @@ export type HookNoteState =
   | "undecided"
   | "unmatched"
   | "approval"
+  | "judging"
   | "delayed"
   | "held"
   | "limited"
@@ -101,9 +102,12 @@ export function hookResultOf(found: HookFound | undefined, hookId: string, now: 
       if (found.dispatched === null || found.event_id > found.dispatched) return note("undecided", "Hook の判定を待っている")
       return note("unmatched", "Hook の条件に合わなかった")
     case "waiting":
-      return found.approval === "pending" ? note("approval", "承認待ち") : note("delayed", `${formatTime(found.due_at)} に送る`)
+      if (found.approval === "pending") return note("approval", "承認待ち")
+      if (isJudging({ status: found.status, approval: found.approval, dueAt: found.due_at, expiresAt: found.expires_at })) return note("judging", "AI の判定待ち。当てはまると答えるまで送らない")
+      return note("delayed", `${formatTime(found.due_at)} に送る`)
     case "pending":
-      if (isHeld({ status: found.status, dueAt: found.due_at, expiresAt: found.expires_at })) return note("held", "429 で止め置いている。429 を受けた1件が送れたら、順に戻して送る")
+      if (isHeld({ status: found.status, dueAt: found.due_at, expiresAt: found.expires_at }))
+        return note("held", `429 で止め置いている。429 を受けた1件が送れたら、${found.error_code === "template" ? "戻して失敗にする" : "順に戻して送る"}`)
       if (found.error_code === "limited") return note("limited", `429 で ${formatTime(found.due_at)} に送り直す`)
       if ((found.paused_until ?? 0) > now) return note("paused", `429 で ${formatTime(found.paused_until)} まで止めている`)
       if (found.error_code === "transient") return note("retrying", `一時的な失敗。${formatTime(found.due_at)} に送り直す`)

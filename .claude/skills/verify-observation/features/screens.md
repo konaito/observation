@@ -10,7 +10,7 @@
 | `/inbox/:id` | 送るもの、答えるとどうなるか、答えるボタン | `data-open`、`[data-testid=request]`、`[data-testid=closed]` の `data-decision` |
 | `/overview` | 止まっている Hook と Source、動いていない AI の判定、直近の失敗、状態ごとの数 | `[data-testid=stopped-hooks]` の `data-hook` と `data-reason`、`[data-testid=ai]` の `data-state`（動いているときと、設定が無いときは出ない）、`[data-testid=failures]`、`[data-testid=calm]` |
 | `/hooks`、`/hooks/new`、`/hooks/:id` | 作る、確かめる、試す、有効にする、止める、直す、消す | `[data-testid=hook-state]` の `data-state`、`[data-testid=stopped]` の `data-reason`、`[data-testid=try-result]` の `data-sends` |
-| `/executions`、`/executions/:id` | 絞り込み、AI の判定の答えと理由、要求（見出しは「送る要求」か「送った要求」。決まりは設計の3.3）と相手の応答、やり直し | `data-status`、`data-judging`（AI の判定待ちの実行だけ。`/hooks/:id` と `/events/:id` の行、`/hooks/:id` と `/overview` の件数にも付く）、`data-run-state`、`[data-testid=reason]` の `data-error-code`、`[data-testid=sent]` の `data-unsent`（要求を送っていない理由の印。設計の3.3）、`[data-testid=judgment]` の `data-outcome`（判定の条件の無い Hook の実行には出ない）、`[data-testid=to-judgment]` の `href` |
+| `/executions`、`/executions/:id` | 絞り込み、AI の判定の答えと理由、要求（見出しは「送る要求」か「送った要求」。決まりは設計の3.3）と相手の応答、やり直し | `data-status`、`data-judging`（AI の判定待ちの実行だけ。`/hooks/:id` と `/events/:id` の行、`/hooks/:id` と `/overview` の件数にも付く）、`data-held`（429 で止め置いた実行だけ。付く所は `data-judging` と同じ）、`data-run-state`、`[data-testid=reason]` の `data-error-code`、`[data-testid=sent]` の `data-unsent`（要求を送っていない理由の印。設計の3.3）、`[data-testid=judgment]` の `data-outcome`（判定の条件の無い Hook の実行には出ない）、`[data-testid=to-judgment]` の `href` |
 | `/events`、`/events/:id` | `source` と `type` で絞る。届いた値の全部と、その Event で作られた実行 | `[data-testid=events]` の行の `data-id`、`[data-testid=made]` の `data-count` |
 | `/resources`、`/resources/:id` | 題で探す。いまの状態、関連、直近の Event。人が関連を足し、外す | `[data-testid=relation]` の `data-other`、`data-type`、`data-origin`、`data-direction`、`[data-testid=candidate]` の `data-known` と `data-filled` |
 | `/settings` | 足りない設定と秘密の値、Source、宛先、AI の判定、Access。読むだけ | `[data-testid=missing]` の `data-count`、`tr[data-secret]` の `data-state`、`tr[data-source]` の `data-state`、`[data-testid=ai]` の `data-state`、`tr[data-ai]` の `data-count` と `data-limit`、`tr[data-access=mcp]` の `data-state` |
@@ -38,5 +38,6 @@
 - サービストークンが画面で関連を書けないのは、`access.ts`、画面の `_middleware.ts`、`relation-api.ts` の3か所が断るため。1か所だけ壊しても `token` の場面は通る
 - `ai` の場面は、`screens-drive.ts` の `AI` に書いた1日の上限（`callsPerDay`）をちょうど使い切る。数えるのは、Event の yes と no、`/test`、401、上限に届く分の yes の5回である。429 と 529 の1回は、偽の AI が受けても回数と額に数えない（#118）。AI を呼ぶ Event を足したら、上限と `screens-check.ts` の回数を一緒に増やす。後の `hostile` と `phone` は AI に聞けないので、判定の行を `judge` で D1 に直に書く
 - 429 で止めた後は、`jobs` の `judge` の行の `next_at` と一緒に `failures` も0に戻す。残ると1回の tick で1件しか呼ばず、次の 429 で止める時間も長くなる
+- 429 で止め置いた実行（`status` が `pending` で、`due_at` が `expires_at` と同じ）は、行と件数に「429で止め置いている」と出る。止めた時刻を過ぎても、429 を受けた1件が送れて戻されるまで送らない。`/executions/:id` の「送る予定」は時刻を出さず、「429を受けた1件が送れたら、順に戻して送る」と出す。止め置いた間に組み立てられなかった実行は送らないので、要求の節と「送る予定」に「429を受けた1件が送れたら、戻して失敗にする」と出し、`data-unsent` は `template`。絞り込みで `pending` を選ぶと止め置いた実行も出る。決まりは設計の3.3、見分けは `src/server/screen/words.ts` の `isHeld` と、件数の SQL の `heldPending`
 - `replay-compare.sh` は `/executions/:id` を開かない。実行の画面が前の版と同じかは、その台本では分からない
 - フォームの改行は CRLF で届く。画面は LF に直して保存し、送る
