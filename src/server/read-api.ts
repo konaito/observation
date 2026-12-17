@@ -1,13 +1,13 @@
 // 読む API（docs/design/phase-5-ai.md の8章と4.2）の中身。routes/ のファイルは、ここの関数を呼ぶだけにする（test/read.test.ts で確かめる）
 import type { Context } from "hono"
 import { d1Executor } from "../core/d1"
-import { readUsage } from "../core/judgment"
+import { readUsage, type Usage } from "../core/judgment"
 import { listEvents, listRelations, listResources, readEvent, readResource, type EventQuery, type Read, type ReadDeps, type RelationQuery, type ResourceQuery } from "../core/read"
 import type { Executor } from "../core/types"
 import { aiIn } from "../judges/settings"
 import { sourceBoundaries } from "../sources/boundaries"
 import { readers } from "../sources/registry"
-import { invalid, type Reply } from "./hook-api"
+import { invalid, iso, isoOrNull, type Reply } from "./hook-api"
 import type { HookEnv } from "./hook-env"
 
 /** REST は人にもトークンにも Phase 4 の決まりで返す。aiAccess は見ない（7.4 の最後の行） */
@@ -34,6 +34,9 @@ export async function resourceOne(exec: Executor, deps: ReadDeps, id: string): P
 
 export const relationList = async (exec: Executor, deps: ReadDeps, query: RelationQuery): Promise<Reply> => replyOf(await listRelations(exec, deps, query))
 
+/** GET /api/ai と MCP の describe が返す、判定を待つ時刻と止めた時刻 */
+export const usageTimes = ({ pausedUntil, stopped }: Usage) => ({ pausedUntil: isoOrNull(pausedUntil), stopped: stopped && { ...stopped, at: iso(stopped.at) } })
+
 /** 設定の有無、モデル、上限、直近24時間の回数と額、止めの理由と時刻（4.2）。baseUrl は導入先の中の宛先なので返さない */
 export async function aiStatus(exec: Executor, env: Pick<HookEnv, "AI_SETTINGS" | "AI_API_KEY">, now: number): Promise<Reply> {
   const ai = aiIn(env)
@@ -49,8 +52,7 @@ export async function aiStatus(exec: Executor, env: Pick<HookEnv, "AI_SETTINGS" 
       model: ai?.model ?? null,
       limits: ai?.limits ?? null,
       last24h: { calls: usage.calls, testCalls: usage.testCalls, usd: usage.costNusd / 1e9 },
-      pausedUntil: usage.pausedUntil,
-      stopped: usage.stopped,
+      ...usageTimes(usage),
     },
   }
 }

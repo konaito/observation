@@ -139,7 +139,7 @@ const promptShape = (c: AiCall) => {
 }
 const ledger = (hookId: string) => rows("SELECT state, cost_nusd, input_tokens, output_tokens, stop_reason, error, judgment_id FROM ai_calls WHERE hook_id = ? ORDER BY at", hookId)
 const stoppedEvents = () => rows("SELECT dedup_key, after FROM observation_events WHERE source = 'judgment' AND type = 'judgment.stopped' ORDER BY id").map((r) => ({ key: r.dedup_key, after: JSON.parse(r.after) }))
-const judgeJob = () => one("SELECT next_at, stopped_reason, stopped_fingerprint IS NOT NULL AS fingerprinted, last_error FROM jobs WHERE name = 'judge'")
+const judgeJob = () => one("SELECT next_at, stopped_reason, stopped_at, stopped_fingerprint IS NOT NULL AS fingerprinted, last_error FROM jobs WHERE name = 'judge'")
 /** 台帳の行を足して上限に近づける。場面の終わりに消す */
 function fill(hookId: string, count: number, nusd = 0): void {
   const at = Date.now() - HOUR
@@ -296,6 +296,8 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     await tick()
     const job = judgeJob()
     f.job = { pausedMinutes: job.next_at ? Math.round((job.next_at - Date.now()) / MINUTE) : null, stopped: job.stopped_reason ?? null }
+    const { pausedUntil } = (await api("GET", "/api/ai")).body
+    f.shown = { pausedUntil, matches: pausedUntil === new Date(job.next_at).toISOString() }
     f.busyJudgment = (({ state, attempts, outcome }) => ({ state, attempts, outcome }))(judgmentOf(busy, f.busy.eventId))
     f.events = stoppedEvents().filter((e) => e.after.reason === "rate_limited").length
     f.waiting = await opened("ai-paused", { title: "止めている間の依頼", body: ASKING.body })
@@ -375,6 +377,8 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     f.wrong = { ...f.wrong, status: execution.status, errorCode: execution.error_code, outcome: judgmentOf(f.hook, f.wrong.eventId).outcome, sent: sentFor(execution.id).length, apiKeys: aiCallsAbout(f.wrong.title).map((c) => c.apiKey) }
     const job = judgeJob()
     f.job = { stopped: job.stopped_reason ?? null, fingerprinted: job.fingerprinted === 1 }
+    const { stopped } = (await api("GET", "/api/ai")).body
+    f.shown = { stopped, matches: stopped?.reason === "auth" && stopped.at === new Date(job.stopped_at).toISOString() }
     f.events = stoppedEvents().filter((e) => e.after.reason === "auth").length
     const tried = await api("POST", `/api/hooks/${f.hook}/test`, { eventId: facts.fire?.asking?.eventId ?? 1, judge: true })
     f.test = { http: tried.status, state: tried.body?.results?.[0]?.judgment?.state ?? null }

@@ -23,6 +23,8 @@ export type AnthropicOptions = { now?: () => number; timeoutMs?: number }
 type Body = { ok: true; text: string } | { ok: false }
 
 const RETRY_STATUSES = [408, 409]
+// サーバーがその要求に対応していないという意味で、同じ要求を送り直しても直らない（RFC 9110 の15.6.2と15.6.6）
+const UNSUPPORTED_STATUSES = [501, 505]
 const AUTH_STATUSES = [401, 403]
 const PAUSE_STATUSES = [429, 529]
 const ERROR_TYPE = /^[a-z_]{1,40}$/
@@ -88,7 +90,7 @@ function failureOf(error: unknown, sdk: typeof Anthropic, now: number, timedOut:
   const detail = statusText(error)
   if (PAUSE_STATUSES.includes(status)) return { kind: "paused", until: pausedUntil(error.headers, now), detail }
   if (AUTH_STATUSES.includes(status)) return { kind: "broken", reason: "auth", detail }
-  if (status >= 500 || RETRY_STATUSES.includes(status)) return { kind: "retry", detail }
+  if ((status >= 500 && !UNSUPPORTED_STATUSES.includes(status)) || RETRY_STATUSES.includes(status)) return { kind: "retry", detail }
   return { kind: "broken", reason: "config", detail }
 }
 
