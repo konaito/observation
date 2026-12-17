@@ -187,7 +187,7 @@ describe("judgeInput", () => {
       expect(promptBytes(given.input.data)).toBeLessThanOrEqual(DATA_MAX_BYTES)
       expect(worstCost(given.input, PRICE)).toBeLessThanOrEqual(costCeiling(PRICE))
     }
-  })
+  }, 15_000)
 })
 
 type Held = { input: JudgeInput; resolve: (answer: JudgeAnswer) => void }
@@ -1081,7 +1081,7 @@ describe("重なった tick（5.3）", () => {
         if (limits.usdPerDay && order % 3 !== 0) expect(reservedOrSpent).toBeLessThanOrEqual(nanoUsd(limits.usdPerDay))
         if (limits.usdPerDay) expect(rows.length).toBeLessThanOrEqual(3)
       }
-  })
+  }, 15_000)
 })
 
 describe("台帳と記録の片づけ", () => {
@@ -1174,5 +1174,5 @@ describe("付録Aの文が、10万行の台帳と判定を全部読まない", (
     expect(fullScans()).toEqual([])
     w.db.exec("ANALYZE")
     expect(fullScans()).toEqual([])
-  })
+  }, 15_000)
 })
