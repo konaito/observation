@@ -99,6 +99,34 @@ test("一覧に、毎分の処理と Polling の状態を入れる", async () =>
   })
 })
 
+describe("止めたときに取り消した実行の数（#85）", () => {
+  const statusOf = (db: Database, hookId: string) => db.query("SELECT status FROM executions WHERE hook_id = ? ORDER BY id").all(hookId).map((r) => (r as { status: string }).status)
+  const enabledHook = async (call: ReturnType<typeof api>["call"]) => (await call("POST", "/hooks", { definition, enabled: true })).body.hook.id as string
+
+  test("送る前の実行が2件ある Hook を止めると、応答の数が2で、2件が cancelled になる", async () => {
+    const { db, call } = api()
+    const id = await enabledHook(call)
+    const event = addEvent(db)
+    for (let i = 0; i < 2; i += 1) expect((await call("POST", `/hooks/${id}/run`, { eventId: event })).status).toBe(201)
+    expect(statusOf(db, id)).toEqual(["pending", "pending"])
+    const stopped = await call("PATCH", `/hooks/${id}`, { version: 1, enabled: false })
+    expect(stopped).toMatchObject({ status: 200, body: { hook: { enabled: false }, cancelled: 2 } })
+    expect(statusOf(db, id)).toEqual(["cancelled", "cancelled"])
+  })
+
+  test("送っている途中の実行は数えない。止めない変更と、有効にするときは0", async () => {
+    const { db, call } = api()
+    const id = await enabledHook(call)
+    const event = addEvent(db)
+    await call("POST", `/hooks/${id}/run`, { eventId: event })
+    db.prepare("UPDATE executions SET status = 'sending', lease_until = ? WHERE hook_id = ?").run(Date.now() + 60_000, id)
+    expect((await call("PATCH", `/hooks/${id}`, { version: 1, definition: { ...definition, name: "直した" } })).body.cancelled).toBe(0)
+    expect((await call("PATCH", `/hooks/${id}`, { version: 2, enabled: false })).body.cancelled).toBe(0)
+    expect((await call("PATCH", `/hooks/${id}`, { version: 2, enabled: true })).body.cancelled).toBe(0)
+    expect(statusOf(db, id)).toEqual(["sending"])
+  })
+})
+
 test("版の違う PATCH は409で、いまの版を返す", async () => {
   const { call } = api()
   const { id } = (await call("POST", "/hooks", { definition })).body.hook

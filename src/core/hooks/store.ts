@@ -97,12 +97,15 @@ const NEWEST_EVENT = "coalesce((SELECT max(id) FROM observation_events), 0)"
 const HAS_ROOM = `(SELECT count(*) FROM hooks WHERE enabled = 1) < ${ENABLED_HOOKS_MAX}`
 
 // 持ち時間の切れた sending は、送っていた tick が落ちた行。残すと、有効に戻した後に送り直される（同じ4.7）
+const CANCELLABLE = `${ACTIVE} AND hook_id = ? AND (status <> 'sending' OR lease_until < ?)`
+
 const cancelActive = (hookId: string, now: number, when: { sql: string; params: Statement["params"] } = { sql: "true", params: [] }): Statement => ({
-  sql:
-    "UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', lease_until = NULL, finished_at = ?, updated_at = ? " +
-    `WHERE ${ACTIVE} AND hook_id = ? AND (status <> 'sending' OR lease_until < ?) AND ${when.sql}`,
+  sql: `UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', lease_until = NULL, finished_at = ?, updated_at = ? WHERE ${CANCELLABLE} AND ${when.sql}`,
   params: [now, now, hookId, now, ...when.params],
 })
+
+/** いま止めると取り消す実行の数。行は n の1列 */
+export const countCancellable = (hookId: string, now: number): Statement => ({ sql: `SELECT count(*) AS n FROM executions WHERE ${CANCELLABLE}`, params: [hookId, now] })
 
 const insertVersion = (hookId: string, version: number, definition: HookDefinition, createdBy: string | null, now: number, when: { sql: string; params: Statement["params"] }): Statement => ({
   sql: `INSERT INTO hook_versions (hook_id, version, definition, created_at, created_by) SELECT ?, ?, ?, ?, ? WHERE ${when.sql}`,
@@ -130,7 +133,7 @@ export async function updateHook(
   id: string,
   input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null; lockedApproval?: boolean },
   now: number,
-): Promise<{ ok: true; hook: Hook } | Refusal> {
+): Promise<{ ok: true; hook: Hook; cancelled: number } | Refusal> {
   const [found] = await exec.batch([hookStatement(id)])
   const before = hookIn(found.rows)
   if (!before) return NO_HOOK
@@ -152,14 +155,15 @@ export async function updateHook(
   const set: [sql: string, value?: number | null][] = [["version = ?", version], ["enabled = ?", enabled ? 1 : 0], ["updated_at = ?", now]]
   if (enabled && !keepsSchedule) set.push(["next_run_at = ?", nextRunOf(definition, now)])
   if (starts) set.push([`after_event_id = ${NEWEST_EVENT}`], ["active_since = ?", now], ["consecutive_failures = 0"], ["paused_until = NULL"], ["stopped_reason = NULL"], ["stopped_at = NULL"])
+  const cancels = enabled !== before.enabled
   const written = await exec.batch([
     ...(input.definition ? [insertVersion(id, version, definition, input.createdBy, now, unchanged)] : []),
-    ...(enabled !== before.enabled ? [cancelActive(id, now, unchanged)] : []),
+    ...(cancels ? [cancelActive(id, now, unchanged)] : []),
     { sql: `UPDATE hooks SET ${set.map(([sql]) => sql).join(", ")} WHERE id = ? AND ${unchanged.sql}`, params: [...set.flatMap(([, value]) => (value === undefined ? [] : [value])), id, ...unchanged.params] },
     hookStatement(id),
   ])
   const after = hookIn(written[written.length - 1].rows)
-  if (written[written.length - 2].changes > 0 && after) return { ok: true, hook: after }
+  if (written[written.length - 2].changes > 0 && after) return { ok: true, hook: after, cancelled: cancels ? written[written.length - 3].changes : 0 }
   if (!after) return NO_HOOK
   if (after.version !== before.version) return conflict(after.version)
   if (after.enabled !== before.enabled) return refuse(409, "読んだ後に Hook の状態が変わった。読み直してから変える")
