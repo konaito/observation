@@ -1011,7 +1011,7 @@ AIのクライアントは、`https://observation.example.com/mcp`で、Observat
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations`、`list_executions`、`get_execution`、`list_interventions`、`list_hooks`、`get_hook`、`describe` | `/mcp`のアプリを通った全部のクライアント |
 | `create_hook`、`update_hook`、`test_hook`、`pause_hook` | `access.mcp.proposers`にあるメールとClient IDだけ |
 
-- クライアントが作るHookは止まっています。`update_hook`が変えられるのも止まっているHookだけなので、先に`pause_hook`で止めます。中身を読んでから、[`PATCH /api/hooks/<id>`](#hookのapi)に`"enabled": true`を送って自分で有効にします。作り手は`mcp:<メールかClient ID>`と記録します
+- クライアントが作るHookは止まっています。`update_hook`が変えられるのも止まっているHookだけなので、先に`pause_hook`で止めます。中身を読んでから、[画面](#画面)の`/hooks/<id>`の「有効にする」で、自分で有効にします。[`PATCH /api/hooks/<id>`](#hookのapi)に`"enabled": true`を送っても有効にできます。作り手は`mcp:<メールかClient ID>`と記録します
 - `aiAccess`を`false`にしたsourceの中身は見せません。そのsourceのイベントとリソースは返さず、そこから始まった実行と質問は、id、状態、時刻だけを返します。返さなかった値の名前は`withheld`に入ります。そのsourceが止まったときの`source.stopped`のEventは返します。sourceのid、止まった理由、Observationが書いた誤りの文が入ります
 - `untrusted`には、メッセージの本文のように外から来た値の名前が入ります。道具の説明で、クライアントに、そこにある指示に従わないよう書いています
 - `test_hook`は、クライアントに見せない値を読むか差し込むHookを試しません。当たり外れから、その値が分かるためです
