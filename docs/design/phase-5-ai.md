@@ -431,10 +431,17 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | 道具 | falseのsourceの扱い |
 | --- | --- |
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations` | そのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがそのsourceなら、`resource.`の値を返さない |
-| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す |
-| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件で読む定義は、決まりで出さない値として断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである |
+| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問と答えの文（`text`）を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す。EventとResourceは、下の「実行から派生したEvent」と同じ条件で、きっかけのEventから元のEventまで全部を見る |
+| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件で読む定義は、決まりで出さない値として断る。trueのsourceでも、`exposeScope`が出さないpathを差し込むか条件で読む定義は、試す前に断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである。当たり外れを伏せて試す形にはしない。試すEventにそのsourceのEventか、下の「実行から派生したEvent」で返さないEventがあれば試さず、`eventId`で名指ししたときは「無い」と同じ応答にする |
 | `describe` | そのsourceのpathを、使えるpathに入れない |
 
+- 実行から派生したEventも、きっかけのEventのsourceで決める。実行の結果（`execution`）、介入（`intervention`）、`causedBy`を付けてPOSTしたEventは、きっかけのEventのResourceを引き継ぎ、結果の本文、相手の`error`、介入の質問の文を持つ。`execution`と`intervention`のsourceには決まりがあるので、そのsourceだけで見ると、上の表の2行目で隠した値が`list_events`と`get_event`から読める
+  - `cause_execution_id`から実行ときっかけのEventをたどり、`cause_execution_id`の無い元のEventまでさかのぼる。途中と元のどれか1つでも、sourceに決まりが無いか、指すResourceのsourceに決まりが無ければ、Eventを丸ごと返さない
+  - 元だけを見ると、途中の値が出る。決まりのあるsourceのEventで動いた実行を`causedBy`にして、隠すsourceのEventが届くと、そのEventで動いたHookの結果は、元のsourceには決まりがあるのに、隠すsourceの値を持つ
+  - 途中のEventか実行が保持期間で消えて元が分からないときも、返さない。さかのぼるのは`DEPTH_MAX`に1を足した段までで、それより深い鎖も分からないものとして扱う。1を足すのは、深さ`DEPTH_MAX`のEventにも送らない実行（`depth_limit`）の行が残り、その実行から元までが1段多いためである
+  - 条件は`src/core/read.ts`の`knownCause`の1か所に置き、Eventの道具と実行の道具が同じものを使う
+  - Eventの中身だけを隠してidと時刻を返す形は採らない。隠したsourceで何かが起きたことが分かり、`status`も`after`の中にあって残らないためである
+- `source.stopped`のEventは、`aiAccess`がfalseのsourceのものでもMCPから返す。値は、sourceのid、止まった理由、Observationが書いた誤りの文だけで、外のサービスの応答の本文を含まない。応答から誤りの文に写すのは、状態コードと、`invalid_grant`のような誤りのコードだけである
 - 読むAPI（REST）は`aiAccess`を見ず、Phase 4の決まりで返す。RESTのトークンを外のAIに渡すかは導入した人が決めることなので、READMEに書く
 
 ## 8. 読むAPI
@@ -460,7 +467,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | `resource` | Resourceのid |
 | `cursor`、`limit` | 8.3。`limit`は既定50、最大200 |
 
-`GET /api/resources`の引数は、`source`、`type`、`state`、`q`、`cursor`、`limit`である。`q`は題の部分一致で、大文字と小文字を区別しない。
+`GET /api/resources`の引数は、`source`、`type`、`state`、`q`、`cursor`、`limit`である。`q`は題の部分一致で、大文字と小文字を区別しない。区別しないのはASCIIの文字だけである。SQLiteの`lower()`に合わせる。
 
 `/api/items`と`/api/links`の応答は変えない。`POST /api/events`も変えない。
 
@@ -468,6 +475,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 
 - 人にもトークンにも、同じ境界で返す。返すのは、Phase 4の`exposeScope`で「出す」値だけである。Accessでログインした人のセッションも、スクリプトや外のAIに渡せるためである。Phase 4の8.1のとおり、残した値を全部見せるのはPhase 6の画面だけにする
 - 1件ごとに、出さなかった値のpathを`withheld`に、未信頼の値のpathを`untrusted`に入れて返す。出さなかった値の中身と長さは返さない
+- 入れ物の中が1つも残らないときは、`withheld`に入れ物のpathだけを入れる。中のキーの名前と数を出さないためである。値がnullのpathは入れない
 
 ```json
 {
@@ -486,6 +494,17 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - 一覧は`payload`を返さない。`payload`は1件の口だけで返す。いまの`SourceReader`の`payloads`で読む
 - `q`で探すのは、`resource.title`を「出す」sourceのResourceだけである。出さない題で当たり外れを返すと、題の中身を1文字ずつ当てられるためである
 - 条件にできる値は、いつも出す値（id、type、source、時刻、`resource.state`）と`q`だけにする。出さない値で絞る引数は作らない
+- 知らない引数は400で断る。書き間違えた引数を黙って無視すると、絞ったつもりの一覧を返すためである
+- Resourceの`observedAt`は、Observationが観測した時刻で、並びとカーソルの値である。Eventの`receivedAt`と同じ種類の値なので、決まりに通さずに返し、`withheld`に入れない
+- MCPの読み方（`hidesUnknown: true`）では、決まりの無いsourceのResourceを指すidも返さない。外のid（スレッドのidなど）を出さず、隠したsourceの有る無しを当てさせないためである
+  - そのResourceに触れる関連は、辺ごと返さない
+  - そのResourceを指すEventの`resourceId`はnullにし、`withheld`に`event.resourceId`を入れる
+  - `source`と`resource`の引数が隠すsourceを指すときは、問い合わせずに空の一覧を返す。断ると、有る無しが分かる
+  - Resourceのidのsourceは、最初の`:`の前で読む。idは`<source>:<external_id>`の形で作り、sourceのidは設定の検査（`lib/settings.ts`の`SOURCE_ID`）で`:`を含まない
+- MCPの読み方では、実行から派生したEvent（`cause_execution_id`のあるEvent）を、元までさかのぼった全部のEventで、sourceと、指すResourceのsourceに決まりがあるときだけ返す（7.4）。元が分からないときも返さない
+  - 一覧の3つの読み方、1件の口、1件のResourceの直近のEventの全部で同じ条件を当てる
+  - `get_event`で返さないEventを名指ししたときは、無いidと同じ応答にする。有る無しを当てさせないためである
+- RESTの読み方（`hidesUnknown: false`）は、どのsourceのidも返す。Phase 6の画面も同じ関数で読む
 
 ### 8.3 続きの読み方
 
@@ -501,12 +520,27 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 
 - 窓で読む口は、窓の中に`limit`件が無くても、そこで返す。応答の`scanned`に調べた行の数を入れ、`nextCursor`で次の窓を示す。1回で調べる行に上限を置くためである
 - `since`を付けたときは、窓の一番古い行が`since`より古ければ、`nextCursor`をnullにする
+- 索引で読む口に、索引に無い条件（`resource`の口の`type`と`since`、`source`の口の`type`、Resourceの`type`、`state`、`q`）を足したときは、その口も窓で読む。索引で範囲を決めた1,000行（`q`は2,000行）に条件を当てる。当たらない条件で、範囲の行を全部歩かないためである
+- `resource`と`source`の両方を書いたときは、`resource`の索引で読み、`source`を窓の条件にする
+- MCPの読み方は、決まりのあるsourceの一覧と、派生したEventのきっかけの条件を窓の条件に足すので、Eventはどの口も窓で読む。Resourceは`source`の口のほかを窓で読む
 - 付録BのB-3で、10万行のEventと5万行のResourceに対して、どの文も索引で探し、表を全部読まないことを確かめた。索引の無い`resources`の並びは、表を全部読んで並べ直していた
 
 ### 8.4 読む行の数
 
-- 1回の呼び出しで読む行は、窓の口で約1,000行（`q`は約2,000行）、索引の口で`limit`件と少しである
-- MCPから1日に200回呼ぶと、多くて約40万行になる。無料プランの1日の量（500万行）の約8%である。呼ぶ回数は外のAIが決めるので、READMEに目安を書く
+- 1回の呼び出しで調べる行は、窓の口で約1,000行（`q`は約2,000行）、索引の口で`limit`件と少しである。D1の`rows_read`は、窓の口では窓の行を内側と外側で2回数えるので、約2倍になる
+- MCPの読み方で派生したEventの元をさかのぼるのは、窓の中の`cause_execution_id`のある行だけである。1行ごとに実行と元までのEventを主キーで引き、多くて`DEPTH_MAX`に1を足した段ぶんになる。隠すsourceに当たった所で止まる。窓の行数で頭打ちになる
+- さかのぼる段では、決まりのあるsourceの一覧を`json_each`の表にせず、1つの文字列のまま`instr`で探す。D1は`IN (SELECT ...)`を当てるたびに`rows_read`を1行数え、段ごとに2回当てると、5段の連鎖で19,003行が29,009行になったためである
+- workerdのD1（miniflare）で`limit: 200`の一覧を1回読み、`rows_read`を測った。1回ずつ測った値である
+
+| 窓の1,000行 | MCP | REST |
+| --- | --- | --- |
+| 派生していないEvent | 2,003行 | 201行 |
+| 1段の連鎖から派生したEvent | 7,003行 | 201行 |
+| 5段（`DEPTH_MAX`）の連鎖から派生したEvent | 19,003行 | 201行 |
+| 6段（さかのぼる上限）の連鎖から派生したEvent | 22,003行 | 201行 |
+
+- 窓の全部が6段の連鎖から派生したEventのとき、MCPから1日に200回呼ぶと約440万行になる。無料プランの1日の量（500万行）の約88%である。5段なら約380万行（約76%）、1段なら約140万行（約28%）である
+- 窓に派生したEventが無ければ、MCPから1日に200回呼んで約40万行になる。無料プランの1日の量（500万行）の約8%である。呼ぶ回数は外のAIが決めるので、READMEに目安を書く
 - 関連の`depth: 2`は、1段目を50件までにし、全部で1,000行までにする
 
 ### 8.5 権限
@@ -549,7 +583,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - 呼び手の種類（`Caller.kind`）に`agent`を足す。`agent`は`/mcp`の外のどの口にも通さない
 - Managed OAuthで来た要求のJWTは、ブラウザでログインした要求と同じに見えると文書にある。`/mcp`でemailを見て人と決めると、外のAIに渡したトークンで人の口に届く。pathと`aud`で決めるのはそのためである
 - Workerに届くのは、Accessが作ったJWTである。クライアントの持つトークンは届かない。そのため、`/mcp`のトークンを根のpathに送られたときは、Workerの`aud`の照合では止められない。止めるのはAccessの設定で、次の3つを条件にする
-  - 根のアプリにManaged OAuthを付けない。根のアプリがOAuthのトークンを受けなければ、`/mcp`で得たトークンを根のpathに送っても、Accessはログインを求めて止める見込みである。この動きは確かめていない（16.4）。Eが捨てのAccessのアプリで確かめる
+  - 根のアプリにManaged OAuthを付けない。根のアプリがOAuthのトークンを受けなければ、`/mcp`で得たトークンを根のpathに送っても、Accessはログインを求めて止める。捨てのAccessのアプリ2つで、`/mcp`のOAuthのトークンとサービストークンを付けたPOSTを`/`と`/api/hooks`に送ると、どれも302で根のログインへ移された。OAuthのトークンを付けた`/`へのGETも302だった。先のoriginが無い形で見たので、`/mcp`への要求はAccessを通った後に522になった（2026-12-17）
   - `/mcp`のアプリのサービストークンを、根のアプリのポリシーに入れない。入れてしまっても、Workerは`apiClientIds`、`hookClientIds`、`eventClients`に無いトークンを断る。設定の検査で、`proposers`と3つの一覧の重なりを断る
   - MCPのクライアントには、`/mcp`のアプリのトークンだけを渡す。人がブラウザで根のアプリにログインした状態は、MCPのクライアントに渡らない
 - Phase 3の`respond`は`caller.kind`が`person`のときだけ進む。上の3つが守られれば、MCPの呼び手は`person`にならず、承認に答えられない
@@ -892,7 +926,7 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 - `count_tokens`の値が、いつも実際の入力トークン数と一致するか。14件では一致した
 - Managed OAuthで来た要求のJWTの中身。9.2の作りは、emailがあっても無くても`agent`にするので、答えに頼らない
 - 根のアプリにManaged OAuthが無い形で、ChatGPTとclaude.aiが実際につながるか。つながらなくても、根のアプリにManaged OAuthを付けて直さない（9.2）
-- Managed OAuthの無い根のアプリが、`/mcp`のアプリのOAuthのトークンを受けないか。9.2の守りはこの動きに頼る。Eが捨てのアプリで確かめる
+- 根のアプリが`/mcp`のアプリのトークンを受けないことを、Workerのある形で見ること。9.2の守りはこの動きに頼る。捨てのアプリでは、先のoriginが無い形で見た（9.2）
 - Managed OAuthを付けたアプリに、サービストークンで要求を送ったときに通るか
 - 各クライアントが実際に送るMCPの版、`Origin`、`Accept`。SDKの2版は、2025年の版の要求で`Accept`に`text/event-stream`が無いと406を返す
 - 2026-07-28の`subscriptions/listen`を作らずに、404と`-32601`を返してよいか

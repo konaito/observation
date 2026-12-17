@@ -3,7 +3,7 @@ import { Hono } from "hono"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { readFileSync } from "node:fs"
 import now from "../middleware/01.access"
-import { isApiClient, sourceWebhookId, type Caller } from "../src/server/access"
+import { authorizeAgent, isApiClient, sourceWebhookId, type AccessRequest, type Caller } from "../src/server/access"
 import before from "./fixtures/access-before"
 
 describe("isApiClient", () => {
@@ -22,6 +22,7 @@ describe("isApiClient", () => {
 
 const ORIGIN = "https://observation.example.com"
 const AUD = "0".repeat(64)
+const MCP_AUD = "1".repeat(64)
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 const JSON_BODY = { "content-type": "application/json" }
 
@@ -50,6 +51,9 @@ const ROUTES: [method: string, path: string][] = [
   ["POST", "/api/interventions"],
   ["GET", "/api/interventions/:id"],
   ["POST", "/api/interventions/:id/respond"],
+  ["POST", "/mcp"],
+  ["GET", "/mcp"],
+  ["DELETE", "/mcp"],
   ["GET", "/inbox/:id"],
   ["POST", "/inbox/:id"],
 ]
@@ -61,14 +65,16 @@ const warn = spyOn(console, "warn").mockImplementation(() => {})
 let jwksServer: ReturnType<typeof Bun.serve>
 let env: Record<string, string>
 const headers = {} as Record<Who, Record<string, string>>
+type McpWho = "oauth" | "proposer" | "token" | "proposer-token" | "nameless"
+const mcpHeaders = {} as Record<McpWho, Record<string, string>>
 
 beforeAll(async () => {
   const [good, other] = [await generateKeyPair("RS256"), await generateKeyPair("RS256")]
   const jwk = { ...(await exportJWK(good.publicKey)), kid: "k", alg: "RS256" }
   jwksServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ keys: [jwk] }) })
   const team = `http://127.0.0.1:${jwksServer.port}`
-  const sign = async (claims: Record<string, unknown>, key = good.privateKey) => ({
-    "cf-access-jwt-assertion": await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(team).setAudience(AUD).setExpirationTime("1h").sign(key),
+  const sign = async (claims: Record<string, unknown>, key = good.privateKey, audience = AUD) => ({
+    "cf-access-jwt-assertion": await new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(team).setAudience(audience).setExpirationTime("1h").sign(key),
   })
   Object.assign(headers, {
     person: await sign({ email: "person@example.com" }),
@@ -81,6 +87,13 @@ beforeAll(async () => {
     broken: { "cf-access-jwt-assertion": "x" },
     none: {},
   } satisfies Record<Who, Record<string, string>>)
+  Object.assign(mcpHeaders, {
+    oauth: await sign({ email: "person@example.com" }, good.privateKey, MCP_AUD),
+    proposer: await sign({ email: "owner@example.com" }, good.privateKey, MCP_AUD),
+    token: await sign({ common_name: "mcp.access" }, good.privateKey, MCP_AUD),
+    "proposer-token": await sign({ common_name: "drafter.access" }, good.privateKey, MCP_AUD),
+    nameless: await sign({}, good.privateKey, MCP_AUD),
+  } satisfies Record<McpWho, Record<string, string>>)
   env = {
     CF_ACCESS_TEAM_DOMAIN: team,
     CF_ACCESS_AUD: AUD,
@@ -139,11 +152,13 @@ const NOT_FORM = "forbidden: writes need content-type: application/x-www-form-ur
 describe("10.2 の表", () => {
   const isRead = (m: string) => m === "GET" || m === "HEAD"
   const HOOK_PATHS = ["/api/hooks", "/api/hooks/h_1", "/api/hooks/h_1/test", "/api/hooks/h_1/run", "/api/executions", "/api/executions/h_1:12", "/api/executions/h_1:12/retry"]
+  const READ_PATHS = ["/api/events/1", "/api/resources", "/api/resources/mail:t1", "/api/relations", "/api/ai"]
   const INTERVENTION_PATHS = ["/api/interventions", "/api/interventions/h_1:12:approval", "/api/interventions/h_1:12:approval/respond"]
   const rows: [paths: string[], passes: (who: Who, method: string) => boolean][] = [
     [["/api/items", "/api/links"], (who) => who === "person" || who === "api"],
     [HOOK_PATHS, (who, m) => who === "person" || who === "hook" || (who === "api" && isRead(m))],
-    [["/api/events"], (who, m) => who === "person" || (who === "event" && m === "POST")],
+    [["/api/events"], (who, m) => who === "person" || (who === "event" && m === "POST") || ((who === "api" || who === "hook") && isRead(m))],
+    [READ_PATHS, (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
     [INTERVENTION_PATHS, (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
     [["/api/sources"], (who, m) => who === "person" || ((who === "api" || who === "hook") && isRead(m))],
   ]
@@ -166,7 +181,7 @@ describe("10.2 の表", () => {
   })
 
   test("一覧に無い /api/ の path は、どのトークンも断り、人は通す", async () => {
-    for (const path of ["/api/interventionsx", "/api/sourcesx", "/api/sources/slack", "/api/resources", "/api/relations", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/events/1"])
+    for (const path of ["/api/interventionsx", "/api/sourcesx", "/api/sources/slack", "/api/resourcesx", "/api/relations/1", "/api/aix", "/api/mcp", "/api/", "/api/items/1", "/api/hooksx", "/api/hook", "/api/eventsx"])
       for (const method of METHODS) {
         for (const who of ["api", "hook", "event", "unlisted"] as Who[]) expect({ who, method, path, ...seen(await as(who, method, path, JSON_BODY)) }).toMatchObject({ who, method, path, status: 403, passed: false })
         expect((await as("person", method, path, JSON_BODY)).passed).toBe(true)
@@ -526,6 +541,108 @@ describe("前の middleware との違い", () => {
         }
     expect([...opened].sort()).toEqual(["event api", "hook api"])
   }, MANY)
+})
+
+describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
+  const MCP_WHO: McpWho[] = ["oauth", "proposer", "token", "proposer-token", "nameless"]
+  const ALL_WHO: Who[] = ["person", "api", "hook", "event", "unlisted", "nameless", "other-key", "broken", "none"]
+  const withMcp = () => ({ ...env, CF_ACCESS_MCP_AUD: MCP_AUD, ACCESS_MCP_PROPOSERS: "owner@example.com,drafter.access" })
+  const mcp = (who: McpWho, method: string, path: string, vars: Record<string, string> = withMcp()) => ask(now, method, path, { ...mcpHeaders[who], ...JSON_BODY }, vars)
+
+  test("/mcp の aud の JWT は、email があっても無くても agent にし、proposers にある呼び手だけに提案の権限を付ける", async () => {
+    const callers: [McpWho, string | null, "read" | "propose"][] = [
+      ["oauth", "person@example.com", "read"],
+      ["proposer", "owner@example.com", "propose"],
+      ["token", "mcp.access", "read"],
+      ["proposer-token", "drafter.access", "propose"],
+      ["nameless", null, "read"],
+    ]
+    for (const [who, id, role] of callers)
+      for (const method of ["POST", "GET", "DELETE"]) expect(await mcp(who, method, "/mcp")).toMatchObject({ route: `${method} /mcp`, caller: { kind: "agent", id, source: null, role } })
+    expect((await mcp("proposer", "POST", "/mcp?x=1")).caller).toMatchObject({ kind: "agent", role: "propose" })
+  })
+
+  test("/mcp は、画面と API の aud の JWT を受けない", async () => {
+    for (const who of ALL_WHO)
+      for (const method of METHODS) {
+        const { passed, status } = await ask(now, method, "/mcp", { ...headers[who], ...JSON_BODY }, withMcp())
+        expect({ who, method, passed, status }).toEqual({ who, method, passed: false, status: 403 })
+      }
+  })
+
+  test("/mcp の JWT は、/mcp の外のどの口にも、どの書き方でも届かない", async () => {
+    const paths = [
+      ...new Set(ROUTES.map(([, route]) => route.replace(":id", "h_1"))),
+      ...["/mcp/", "/mcp//", "//mcp", "/MCP", "/Mcp", "/%6dcp", "/%6Dcp", "/mcp%2f", "/mcp%00", "/mcp/x", "/x/%2e%2e/mcp", "/api/mcp", "/mcp/../api/hooks", "/mcp/%2e%2e/api/hooks"],
+      ...["/__void/ping", "/__void/../mcp", "/api/hooks?x=/mcp", "/webhook/github", "/nothing"],
+    ]
+    let reached = 0
+    for (const path of paths)
+      for (const method of METHODS)
+        for (const who of MCP_WHO)
+          for (const vars of [withMcp(), env]) {
+            // GitHub の webhook は Access の外で、署名で確かめる
+            if (path === "/webhook/github" && method === "POST") continue
+            const answer = await ask(now, method, path, { ...mcpHeaders[who], ...JSON_BODY }, vars)
+            const atMcp = vars !== env && new URL(ORIGIN + path).pathname === "/mcp"
+            if (answer.passed) {
+              reached++
+              expect({ path, method, who, atMcp, kind: answer.caller?.kind, route: answer.route ?? `${method} /mcp` }).toEqual({ path, method, who, atMcp: true, kind: "agent", route: `${method === "HEAD" ? "GET" : method} /mcp` })
+            } else expect({ path, method, who, status: answer.status }).toEqual({ path, method, who, status: 403 })
+          }
+    expect(reached).toBeGreaterThan(0)
+  })
+
+  test("access.mcp が無ければ、/mcp は誰がどう送っても、route の無い path と同じに判定する", async () => {
+    const gate = ({ passed, status, caller }: Answer) => ({ passed, caller, status: passed ? "passed" : status })
+    for (const method of METHODS)
+      for (const who of ALL_WHO)
+        for (const vars of [env, { ...env, DEV_NO_AUTH: "1" }]) {
+          const sent = { ...headers[who], ...JSON_BODY }
+          expect({ method, who, ...gate(await ask(now, method, "/mcp", sent, vars)) }).toEqual({ method, who, ...gate(await ask(now, method, "/nothing", sent, vars)) })
+        }
+    for (const who of MCP_WHO) expect({ who, ...gate(await mcp(who, "POST", "/mcp", env)) }).toEqual({ who, ...gate(await mcp(who, "POST", "/nothing", env)) })
+  })
+
+  test("access.mcp を足しても、/mcp の外の口の応答は変わらない", async () => {
+    const paths = ["/", "/item", "/stats", "/api/items", "/api/links", "/api/hooks", "/api/hooks/h_1", "/api/events", "/api/interventions/h_1:12:approval/respond", "/__void/ping", "/nothing", "/mcp/", "/%6dcp"]
+    for (const path of paths)
+      for (const method of METHODS)
+        for (const who of ALL_WHO) {
+          const sent = { ...headers[who], ...JSON_BODY }
+          expect({ path, method, who, ...seen(await ask(now, method, path, sent, withMcp())) }).toEqual({ path, method, who, ...seen(await ask(now, method, path, sent, env)) })
+        }
+  })
+
+  test("手元で確認を飛ばしたとき、/mcp だけを提案の権限を持つ agent にする", async () => {
+    const local = (path: string, vars: Record<string, string>) => ask(now, "POST", path, JSON_BODY, { DEV_NO_AUTH: "1", ...vars }, "http://127.0.0.1:5317")
+    expect((await local("/mcp", { CF_ACCESS_MCP_AUD: MCP_AUD })).caller).toEqual({ kind: "agent", id: null, source: null, role: "propose" })
+    expect((await local("/api/hooks", { CF_ACCESS_MCP_AUD: MCP_AUD })).caller).toEqual({ kind: "person", id: null, source: "manual" })
+    // access.mcp が無ければ、/mcp も route の無い path と同じ人の決まりで判定する
+    const gate = ({ passed, caller }: Answer) => ({ passed, caller })
+    expect(gate(await local("/mcp", {}))).toEqual(gate(await local("/nothing", {})))
+    expect((await ask(now, "POST", "/mcp", JSON_BODY, { DEV_NO_AUTH: "1", CF_ACCESS_MCP_AUD: MCP_AUD })).status).toBe(403)
+  })
+
+  test("/mcp への JSON の POST は、人の書き込みの決まり（phase-6 の6.2）より先に、/mcp の決まりで判定する", async () => {
+    const sent = (who: McpWho | Who, aud: "mcp" | "root") => ({ ...(aud === "mcp" ? mcpHeaders[who as McpWho] : headers[who as Who]), ...JSON_BODY, "sec-fetch-site": "cross-site", origin: "https://evil.example.com" })
+    expect(await ask(now, "POST", "/mcp", sent("oauth", "mcp"), withMcp())).toMatchObject({ passed: true, caller: { kind: "agent", id: "person@example.com", role: "read" } })
+    expect(await ask(now, "POST", "/mcp", sent("person", "root"), withMcp())).toMatchObject({ passed: false, status: 403, text: "forbidden: invalid access token" })
+    const local = await ask(now, "POST", "/mcp", { ...JSON_BODY, "sec-fetch-site": "cross-site" }, { DEV_NO_AUTH: "1", CF_ACCESS_MCP_AUD: MCP_AUD }, "http://127.0.0.1:5317")
+    expect(local).toMatchObject({ passed: true, caller: { kind: "agent", id: null, role: "propose" } })
+  })
+
+  test("authorizeAgent は、届いた path と router の path の両方が /mcp のときだけ通す", () => {
+    const request = (pathname: string, path: string) => ({ method: "POST", pathname, path, contentType: "application/json", fetchSite: undefined }) as AccessRequest
+    expect(authorizeAgent(request("/mcp", "/mcp"), { email: "a@example.com" }, {}).ok).toBe(true)
+    for (const [pathname, path] of [
+      ["/%6dcp", "/mcp"],
+      ["/mcp", "/api/hooks"],
+      ["/mcp/", "/mcp"],
+      ["/api/hooks", "/api/hooks"],
+    ])
+      expect(authorizeAgent(request(pathname, path), { email: "a@example.com" }, {})).toEqual({ ok: false, reason: "forbidden: an MCP token is limited to /mcp" })
+  })
 })
 
 describe("Source の Webhook の受け口", () => {
