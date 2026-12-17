@@ -1,4 +1,4 @@
-// Hook と watch の偽の宛先。hooks-local.sh が HOOK_TARGETS と YONABE_URL に向ける。受けた要求は、header と本文を受けたまま1行1件の JSON で LOG に追記する。
+// Hook と watch の偽の宛先。hooks-local.sh、executions-local.sh、screens-local.sh が HOOK_TARGETS や YONABE_URL に向ける。受けた要求は、header と本文を受けたまま1行1件の JSON で LOG に追記する。
 // 応え方は path の最後の区切りで決める。.json で終わる path には DIR の同じ名前のファイルを返す。
 // 使い方: bun fake-target.ts <port> <log.jsonl> <dir>
 import { appendFileSync } from "node:fs"
@@ -20,8 +20,14 @@ function answerRuns(raw: string, nth: number): Response {
   return json(202, { run: { id: `r_fake${nth}`, repo, issue, state: "queued", branch: `yonabe/issue-${issue}-fake${nth}` } })
 }
 
-async function answer(mode: string, nth: number, authorization: string | null): Promise<Response> {
+async function answer(mode: string, nth: number, authorization: string | null, raw: string): Promise<Response> {
   switch (mode) {
+    case "s201":
+      return json(201, { nth })
+    case "s401-thrice":
+      return nth <= 3 ? json(401, { error: "no" }) : json(202, { nth })
+    case "echo":
+      return new Response(raw, { headers: { "content-type": "application/json" } })
     case "limit-once":
       return nth === 1 ? json(429, { error: "busy" }, { "retry-after": "600" }) : json(202, { nth })
     case "s401":
@@ -53,7 +59,7 @@ Bun.serve({
     seen.set(pathname, nth)
     appendFileSync(log, `${JSON.stringify({ at: Date.now(), method: request.method, path: pathname + search, headers: Object.fromEntries(request.headers), raw })}\n`)
     if (pathname.endsWith(".json")) return new Response(Bun.file(`${dir}/${basename(pathname)}`), { headers: { "content-type": "application/json" } })
-    return pathname === "/api/runs" ? answerRuns(raw, nth) : answer(basename(pathname), nth, request.headers.get("authorization"))
+    return pathname === "/api/runs" ? answerRuns(raw, nth) : answer(basename(pathname), nth, request.headers.get("authorization"), raw)
   },
 })
 console.log(`fake target on ${port}`)

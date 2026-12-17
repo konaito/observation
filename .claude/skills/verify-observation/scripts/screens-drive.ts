@@ -1,0 +1,535 @@
+// screens-local.sh が場面ごとに呼ぶ。画面を開いてフォームを送り、起きたこと（応答の番号、data-testid と data- の値、D1 の行、偽の相手が受けた要求）を facts.json に書く。良し悪しは screens-check.ts が決める。
+// 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> DEV_PID=<開発サーバーの pid> BROWSER=<agent-browser のセッション> bun screens-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
+import { mkdirSync, readFileSync } from "node:fs"
+import { accessHeaders, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, must, one, out, person, play, rest, rows, scene, settle, tick, ticks, token, unread, webhook, WEBHOOK_SECRET, type Facts, type Row } from "./drive-lib"
+import { readmeHook } from "./readme-json"
+import { actAs, dangersIn, elementsIn, has, land, open, press, pressed, SAME_ORIGIN, shapeOf, shownRequest, submit, testid, the, type Page, type Pressed } from "./screen-lib"
+
+const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "", DEV_PID = "", BROWSER = "" } = process.env
+const AUD = "a".repeat(64)
+const CLIENTS = { read: "read-client.access", hook: "hook-client.access", event: "event-client.access", other: "other-client.access" }
+const SECRETS = {
+  yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
+  "yonabe-answer": { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_answer" },
+  notify: { token: "fake-notify-token" },
+  guarded: { token: "fake-guarded-token" },
+}
+const ISSUE = "github.issue.created"
+
+const enc = encodeURIComponent
+const repoIs = (repo: string) => ({ path: "event.payload.repository.full_name", op: "eq", value: `example/${repo}` })
+const definitionIn = (page: Page): Row => JSON.parse(elementsIn(page.html, testid("definition"))[0].text)
+const typed = (definition: Row) => JSON.stringify(definition, null, 2)
+const executionOf = (hookId: string, eventId: number | null) => one("SELECT id, status, approval, attempts, error_code, response_status FROM executions WHERE hook_id = ? AND event_id = ?", hookId, eventId)
+const interventionOf = (id: string) => one("SELECT status, decision, text, responded_by FROM interventions WHERE id = ?", id)
+
+/** D1 の全部の表の中身。書き込みが1つでもあれば変わる */
+function tables(): string {
+  const names = rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").map((r) => r.name as string)
+  return JSON.stringify(names.map((name) => [name, rows(`SELECT * FROM "${name}"`)]))
+}
+
+type Sent = { method: string; path: string; body: unknown; authorized: boolean }
+/** 偽の宛先が受けた要求。秘密の値は、届いたかどうかだけを残す */
+const received = (path: string, target: "notify" | "guarded" = "notify"): Sent[] =>
+  callsOf("dest", path).map((c) => ({ method: c.method, path: c.path, body: JSON.parse(c.raw), authorized: c.headers.authorization === `Bearer ${SECRETS[target].token}` }))
+
+/** きっかけの選択肢に出るように、その Event を1つ送っておく */
+async function seed(): Promise<void> {
+  if (rows("SELECT 1 FROM observation_events WHERE type = ?", ISSUE).length === 0) await webhook({ repo: "example/seed" })
+}
+
+const idIn = (page: Page): string => {
+  const id = /^\/hooks\/(h_\w+)$/.exec(page.location ?? "")?.[1]
+  if (page.status !== 303 || !id) throw new Error(`Hook を作れなかった（${page.status}）: ${elementsIn(page.html, testid("problems")).map((e) => e.text).join("")}`)
+  return id
+}
+const act = async (hookId: string, action: string, fill: Record<string, string> = {}): Promise<Page> => press(await open(`/hooks/${hookId}`), { name: "do", value: action }, fill)
+
+/** 見本を入れ、定義を打ち直し、作り、有効にする */
+async function makeHook(sample: { sample: string; target: string; type?: string }, edit: (definition: Row) => Row, enable = true): Promise<string> {
+  await seed()
+  const filled = await press(await open("/hooks/new"), { form: "sample-form" }, { type: ISSUE, ...sample })
+  const id = idIn(await press(filled, { name: "do", value: "create" }, { definition: typed(edit(definitionIn(filled))) }))
+  if (enable) await land(await act(id, "enable"))
+  return id
+}
+const issueHook = (name: string, path: string, over: Row = {}) => (d: Row): Row => ({ ...d, name, conditions: [repoIs(name)], action: { ...d.action, path, body: { text: "{{event.after.title}}" } }, policy: { ...d.policy, maxPerHour: 100 }, ...over })
+
+/** 承認待ちを1つ作り、介入の id を返す */
+async function asked(hookId: string, repo: string, title: string): Promise<{ id: string; execution: string; event: number }> {
+  const { eventId } = await webhook({ repo: `example/${repo}`, title })
+  await settle(hookId)
+  const execution = `${hookId}:${eventId}`
+  return { id: `${execution}:approval`, execution, event: eventId! }
+}
+const inbox = (id: string) => `/inbox/${enc(id)}`
+const waitingIds = (page: Page) => elementsIn(page.html, testid("intervention")).map((e) => e.attributes["data-id"])
+
+const { SCREENS } = (await import(`${app}/src/server/screen/nav.ts`)) as { SCREENS: { name: string; ready: boolean }[] }
+/** 1つの場面の物が出る画面を開くための id */
+type World = { hook: string; event: number; intervention: string; execution: string }
+/** row は、一覧の中のその物の行。行があれば行だけを、無ければ画面の全体を比べる */
+type ScreenPath = { screen: string; name: string; path(w: World): string; row?(w: World): string }
+const PAGES: ScreenPath[] = [
+  { screen: "inbox", name: "自分の番", path: () => "/inbox", row: (w) => `${testid("intervention")}[data-id="${w.intervention}"]` },
+  { screen: "inbox", name: "答えたものも出す自分の番", path: () => "/inbox?status=all", row: (w) => `${testid("intervention")}[data-id="${w.intervention}"]` },
+  { screen: "inbox", name: "介入の1件", path: (w) => inbox(w.intervention) },
+  { screen: "overview", name: "概要", path: () => "/overview" },
+  { screen: "hooks", name: "Hook の一覧", path: () => "/hooks", row: (w) => `tr[data-id="${w.hook}"]` },
+  // 選んだ写しの option にだけ selected が付くので、見本の欄は比べない
+  { screen: "hooks", name: "Hook の写しを作る", path: (w) => `/hooks/new?sample=${enc(`copy:${w.hook}`)}`, row: () => testid("definition-form") },
+  { screen: "hooks", name: "Event から Hook を作る", path: (w) => `/hooks/new?event=${w.event}` },
+  { screen: "hooks", name: "Hook の1件", path: (w) => `/hooks/${w.hook}` },
+  { screen: "executions", name: "実行の一覧", path: () => "/executions", row: (w) => `tr[data-id="${w.execution}"]` },
+  { screen: "executions", name: "実行の1件", path: (w) => `/executions/${enc(w.execution)}` },
+]
+
+/** 開発サーバーのポートで待っている pid と、その始まった時刻 */
+function listener(): { pid: number; since: string } {
+  const run = (...args: string[]) => Bun.spawnSync(args).stdout.toString().trim()
+  const pid = run("lsof", "-nP", "-t", `-iTCP:${new URL(base).port}`, "-sTCP:LISTEN")
+  return { pid: Number(pid), since: run("ps", "-o", "lstart=", "-p", pid) }
+}
+
+const seenByYonabe = (): Row[] =>
+  readFileSync(`${out}/yonabe.jsonl`, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+
+/** 相手の仕事の状態を、終わるか人を待つまで読む。読む時刻は待たない */
+async function follow(hookId: string, execution: string): Promise<string[]> {
+  const state = () => one("SELECT run_state FROM executions WHERE id = ?", execution).run_state
+  const states = [state()]
+  for (let i = 0; i < 6 && unread(hookId) > 0; i++) {
+    checkNow(hookId)
+    await tick()
+    states.push(state())
+  }
+  return states
+}
+
+// 本物の値と同じ長さで、HTML と向きを変える文字と実行できる URL を含まない値を対にする。長さが違うと、畳む所が変わって形が違って見える
+const EVIL = `<script>alert(1)</script></textarea></title><img src=x onerror=alert(1)>\u202e\u200b"'><a href="javascript:alert(1)">x</a>&lt;b&gt;`
+const EVIL_URL = "javascript:alert(1)"
+const WORLDS = {
+  plain: { text: "ふつうの題".repeat(EVIL.length).slice(0, EVIL.length), url: "ftp://example.com/1".slice(0, EVIL_URL.length) },
+  evil: { text: EVIL, url: EVIL_URL },
+}
+const KINDS = ["issue", "pushed"] as const
+
+type Measured = { path: string; screen: string; width: number; scrollWidth: number; buttons: number; outside: string[]; sticky: { top: number; bottom: number; height: number }[]; height: number }
+const MEASURE = `(() => {
+  const box = (e) => e.getBoundingClientRect()
+  const shown = [...document.querySelectorAll("main button, main a.button")].filter((e) => e.checkVisibility() && !e.closest("nav"))
+  return {
+    path: location.pathname + location.search,
+    screen: document.querySelector("main")?.dataset.screen ?? null,
+    width: innerWidth,
+    height: innerHeight,
+    scrollWidth: document.documentElement.scrollWidth,
+    buttons: shown.length,
+    outside: shown.filter((e) => box(e).left < 0 || box(e).right > innerWidth || box(e).width === 0).map((e) => e.dataset.testid ?? e.name + "=" + e.value),
+    sticky: [...document.querySelectorAll("form.answer button")].map((e) => ({ top: box(e).top, bottom: box(e).bottom, height: box(e).height })),
+  }
+})()`
+function browse(...args: string[]): string {
+  const done = Bun.spawnSync(["agent-browser", "--session", BROWSER, ...args], { timeout: 60_000 })
+  if (done.exitCode !== 0) throw new Error(`agent-browser ${args.join(" ").slice(0, 200)} が ${done.exitCode}: ${done.stderr.toString().slice(0, 400)}${done.stdout.toString().slice(0, 400)}`)
+  return done.stdout.toString().trim()
+}
+const evaluate = (js: string) => JSON.parse(browse("eval", js))
+const shot = (name: string) => void browse("screenshot", "--full", `${out}/phone/${name}.png`)
+
+const tokenOf = (name: keyof typeof CLIENTS) => accessHeaders(token(CLIENTS[name]))
+
+const scenes: Record<string, (f: Facts) => Promise<void>> = {
+  async make(f) {
+    f.pids = { shell: Number(DEV_PID), start: listener() }
+    const past = await webhook({ repo: "example/make", title: "作る前" })
+    const filled = await press(await open("/hooks/new"), { form: "sample-form" }, { sample: "event", type: ISSUE, target: "notify" })
+    const sample = definitionIn(filled)
+    f.sample = { status: filled.status, trigger: sample.trigger, target: sample.action.target }
+    const definition = issueHook("make", "/make/s201")(sample)
+    const untouched = tables()
+    const checked = await press(filled, { name: "do", value: "check" }, { definition: typed(definition) })
+    f.checked = {
+      status: checked.status,
+      results: elementsIn(checked.html, testid("try-result")).map((e) => [Number(e.attributes["data-event-id"]) === past.eventId, e.attributes["data-sends"]]),
+      request: shownRequest(checked),
+      kept: Bun.deepEquals(definitionIn(checked), definition),
+      wrote: tables() !== untouched,
+      calls: received("/make").length,
+    }
+    const created = await press(checked, { name: "do", value: "create" })
+    const id = idIn(created)
+    f.created = { status: created.status, enabled: hookRow(id).enabled, version: hookRow(id).version, screen: the(await land(created), "hook-state")?.["data-state"] }
+    await webhook({ repo: "example/make", title: "止まっている間" })
+    await ticks(2)
+    f.off = received("/make").length
+
+    const tried = await act(id, "test", { eventId: String(past.eventId) })
+    f.tried = { status: tried.status, results: elementsIn(tried.html, testid("try-result")).map((e) => e.attributes["data-sends"]), calls: received("/make").length }
+
+    const enabled = await act(id, "enable")
+    f.enabled = { status: enabled.status, enabled: hookRow(id).enabled, screen: the(await land(enabled), "hook-state")?.["data-state"] }
+    const on = await webhook({ repo: "example/make", title: "動いている間" })
+    await settle(id)
+    await ticks(2)
+    f.calls = received("/make")
+
+    const own = await open(`/hooks/${id}`)
+    const link = elementsIn(own.html, `${testid("executions")} tr[data-id="${id}:${on.eventId}"] a`)[0]?.attributes.href ?? ""
+    const execution = await open(link)
+    f.execution = { status: execution.status, state: the(execution, "execution")?.["data-status"], request: shownRequest(execution), http: elementsIn(execution.html, `${testid("response-status")} td`).map((e) => e.text) }
+
+    const saved = await act(id, "save", { definition: typed(issueHook("make", "/make-changed/s201")(sample)) })
+    await webhook({ repo: "example/make", title: "直した後" })
+    await settle(id)
+    f.saved = { status: saved.status, version: hookRow(id).version, old: received("/make").length, calls: received("/make-changed") }
+
+    const stopped = await act(id, "stop")
+    await webhook({ repo: "example/make", title: "止めた後" })
+    await ticks(2)
+    f.stopped = { status: stopped.status, enabled: hookRow(id).enabled, reason: hookRow(id).stopped_reason, calls: received("/make").length + received("/make-changed").length }
+    f.pids.end = listener()
+    clear(id)
+  },
+
+  async fail(f) {
+    const id = await makeHook({ sample: "event", target: "notify" }, issueHook("fail", "/fail/s401-thrice"))
+    f.overviewBefore = elementsIn((await open("/overview")).html, `${testid("stopped-hooks")} [data-hook="${id}"]`).length
+    const events: (number | null)[] = []
+    for (let i = 1; i <= 3; i++) {
+      events.push((await webhook({ repo: "example/fail", title: `失敗${i}` })).eventId)
+      await settle(id)
+    }
+    const row = hookRow(id)
+    f.stopped = { enabled: row.enabled, reason: row.stopped_reason, failures: row.consecutive_failures, calls: received("/fail").length }
+    const own = await open(`/hooks/${id}`)
+    f.own = { state: the(own, "hook-state")?.["data-state"], reason: the(own, "stopped")?.["data-reason"] }
+    const overview = await open("/overview")
+    f.overview = {
+      // 理由の元の値は data 属性に無いので、行の文の中の値で見る
+      hook: elementsIn(overview.html, `${testid("stopped-hooks")} [data-hook="${id}"]`).map((e) => e.text.includes("consecutive_failures")),
+      failures: elementsIn(overview.html, `${testid("failures")} tbody tr[data-status="failed"]`).filter((e) => e.attributes["data-id"].startsWith(`${id}:`)).length,
+      calm: has(overview, "calm"),
+    }
+    const execution = `${id}:${events[0]}`
+    const failed = await open(`/executions/${enc(execution)}`)
+    f.failed = { state: the(failed, "execution")?.["data-status"], code: the(failed, "reason")?.["data-error-code"], http: elementsIn(failed.html, `${testid("response-status")} td`).map((e) => e.text) }
+    const forced = await submit({ method: "POST", path: `/executions/${enc(execution)}`, fields: { do: "retry" } })
+    f.whileStopped = { offered: has(failed, "retry"), status: forced.status, refused: has(forced, "refused"), calls: received("/fail").length }
+
+    const enabled = await act(id, "enable")
+    const retried = await press(await open(`/executions/${enc(execution)}`), { name: "do", value: "retry" })
+    const early = received("/fail").length
+    await settle(id)
+    await ticks(2)
+    const keys = callsOf("dest", "/fail").map((c) => c.headers["idempotency-key"])
+    const sent = await open(`/executions/${enc(execution)}`)
+    f.retried = {
+      codes: [enabled.status, retried.status],
+      early,
+      titles: received("/fail").map((c) => (c.body as Row).text),
+      sameKey: keys[3] !== undefined && keys[3] === keys[0],
+      state: the(sent, "execution")?.["data-status"],
+      http: elementsIn(sent.html, `${testid("response-status")} td`).map((e) => e.text),
+      hook: the(await open(`/hooks/${id}`), "hook-state")?.["data-state"],
+      overview: elementsIn((await open("/overview")).html, `${testid("stopped-hooks")} [data-hook="${id}"]`).length,
+    }
+    clear(id)
+  },
+
+  async approve(f) {
+    const id = await makeHook({ sample: "approval", target: "guarded" }, issueHook("approve", "/approve/ok"))
+    const yes = await asked(id, "approve", "承認する分")
+    const no = await asked(id, "approve", "断る分")
+    const both = await asked(id, "approve", "同時に答える分")
+    const list = await open("/inbox")
+    f.listed = { ours: waitingIds(list).filter((i) => i.startsWith(`${id}:`)).sort(), count: elementsIn(list.html, testid("waiting")).map((e) => e.text), all: waitingIds(list).length }
+    f.asked = [yes.id, no.id, both.id].sort()
+
+    const item = await open(inbox(yes.id))
+    f.item = { status: item.status, ...the(item, "item") }
+    f.shown = shownRequest(item)
+    f.early = received("/approve").length
+    const approved = await press(item, { name: "decision", value: "approve" })
+    const done = await land(approved)
+    f.approved = { status: approved.status, done: [the(done, "done")?.["data-id"] === yes.id, the(done, "done")?.["data-decision"]], beforeTick: received("/approve").length }
+    await ticks(3)
+    f.sent = received("/approve", "guarded")
+
+    const rejected = await press(await open(inbox(no.id)), { name: "decision", value: "reject" })
+    await ticks(2)
+    f.rejected = { status: rejected.status, decision: interventionOf(no.id).decision, execution: executionOf(id, no.event).status, calls: received("/approve").length }
+
+    const opened = await open(inbox(both.id))
+    const decisions = ["approve", "reject"]
+    const answers = await Promise.all(decisions.map((value) => press(opened, { name: "decision", value })))
+    await ticks(3)
+    const won = decisions[answers.findIndex((a) => a.status === 303)] ?? null
+    const lost = answers.find((a) => a.status !== 303)
+    f.race = {
+      codes: answers.map((a) => a.status).sort(),
+      won,
+      kept: interventionOf(both.id).decision,
+      loser: lost ? { closed: the(lost, "closed"), answerable: has(lost, "answer") } : null,
+      calls: received("/approve").length - f.sent.length,
+      resolved: rows("SELECT 1 FROM observation_events WHERE source = 'intervention' AND type = 'intervention.resolved' AND cause_execution_id = ?", both.execution).length,
+    }
+    clear(id)
+  },
+
+  async question(f) {
+    const paste = (definition: Row) => () => definition
+    const ask = await makeHook({ sample: "event", target: "yonabe" }, paste(readmeHook("yonabeラベルでPRを頼む")))
+    const reply = await makeHook({ sample: "answer", target: "yonabe-answer" }, paste(readmeHook("質問への答えで続きを頼む")))
+    const { eventId } = await webhook({ repo: "example/screen-ask", action: "labeled", label: "yonabe" })
+    await settle(ask)
+    const execution = `${ask}:${eventId}`
+    f.states = await follow(ask, execution)
+    const id = `${execution}:question`
+    const list = await open("/inbox")
+    f.listed = elementsIn(list.html, `${testid("intervention")}[data-id="${id}"]`).map((e) => e.attributes["data-kind"])
+    const item = await open(inbox(id))
+    const runId = one("SELECT run_id FROM executions WHERE id = ?", execution).run_id
+    const messages = () => seenByYonabe().filter((c) => c.method === "POST" && c.path === `/api/runs/${runId}/messages`)
+    f.item = { open: the(item, "item")?.["data-open"], question: has(item, "question"), hooks: the(item, "resolved-hooks")?.["data-count"], warned: has(item, "no-answer-hook") }
+    const empty = await press(item, { name: "decision", value: "answer" })
+    f.empty = { status: empty.status, problems: elementsIn(empty.html, `${testid("problems")} li`).map((e) => e.attributes["data-path"]), left: interventionOf(id).status, open: the(empty, "item")?.["data-open"] }
+    const answered = await press(empty, { name: "decision", value: "answer" }, { text: "B にする\n理由は <2つ> ある" })
+    await settle(reply)
+    f.answered = { status: answered.status, done: the(await land(answered), "done")?.["data-decision"], text: interventionOf(id).text, messages: messages().map((c) => c.body) }
+    const [next] = executions(reply)
+    f.resumed = await follow(reply, next.id)
+    await ticks(2)
+    f.after = {
+      messages: messages().length,
+      events: rows("SELECT type FROM observation_events WHERE source = 'execution' AND cause_execution_id = ?", next.id).map((e) => e.type),
+      run: the(await open(`/executions/${enc(next.id)}`), "run")?.["data-run-state"],
+    }
+    clear(ask, reply)
+  },
+
+  // 断る要求は、通る要求と送り主の header だけが違う
+  async forge(f) {
+    const id = await makeHook({ sample: "approval", target: "guarded" }, issueHook("forge", "/forge/ok"))
+    const waiting = await asked(id, "forge", "ほかのサイトから答えさせる分")
+    const filled = await press(await open("/hooks/new"), { form: "sample-form" }, { sample: "event", type: ISSUE, target: "notify" })
+    const posts: Record<string, Pressed> = {
+      answer: pressed(await open(inbox(waiting.id)), { name: "decision", value: "approve" }),
+      create: pressed(filled, { name: "do", value: "create" }, { definition: typed({ ...definitionIn(filled), name: "ほかのサイトが作る Hook" }) }),
+      stop: pressed(await open(`/hooks/${id}`), { name: "do", value: "stop" }),
+      // やり直しのボタンは失敗した実行にだけ出るので、同じ形の要求を組み立てる
+      retry: { method: "POST", path: `/executions/${enc(waiting.execution)}`, fields: { do: "retry" } },
+    }
+    const other = "https://elsewhere.example"
+    const senders: Record<string, Record<string, string>> = {
+      crossSite: { ...SAME_ORIGIN, "sec-fetch-site": "cross-site" },
+      sameSite: { ...SAME_ORIGIN, "sec-fetch-site": "same-site" },
+      typed: { ...SAME_ORIGIN, "sec-fetch-site": "none" },
+      crossSiteOrigin: { "sec-fetch-site": "cross-site", origin: other },
+      otherOrigin: { origin: other },
+      otherPort: { origin: SAME_ORIGIN.origin.replace(/:\d+$/, ":1") },
+      nullOrigin: { origin: "null" },
+      nothing: {},
+    }
+    const before = tables()
+    f.refused = {}
+    for (const [sender, site] of Object.entries(senders)) {
+      f.refused[sender] = {}
+      for (const [name, post] of Object.entries(posts)) f.refused[sender][name] = (await submit(post, site)).status
+    }
+    f.wrote = tables() !== before
+    f.waiting = interventionOf(waiting.id).status
+    await ticks(2)
+    f.calls = received("/forge").length
+    const hooks = () => one("SELECT count(*) AS n FROM hooks").n
+    const many = hooks()
+    f.allowed = { create: (await submit(posts.create)).status, answer: (await submit(posts.answer, { origin: SAME_ORIGIN.origin })).status }
+    f.allowed.made = hooks() - many
+    f.allowed.decision = interventionOf(waiting.id).decision
+    f.allowed.stop = (await submit(posts.stop)).status
+    f.allowed.enabled = hookRow(id).enabled
+    clear(id)
+  },
+
+  async hostile(f) {
+    const pushed = "example.hostile.happened"
+    f.worlds = {}
+    const worlds: Record<string, World> = {}
+    const hooks: string[] = []
+    for (const [name, { text, url }] of Object.entries(WORLDS)) {
+      const at = `hostile-${name}`
+      const event = (key: string) => ({ type: pushed, deduplicationKey: `${at}-${key}`, actor: text, resource: { type: text, externalId: `${key}/${text}`, title: text, state: text, data: { [text]: text, url } }, after: { title: text, world: name, url, deep: { [text]: [text, url] } }, payload: { [text]: text, url } })
+      const send = async (kind: (typeof KINDS)[number], key: string): Promise<number> => {
+        if (kind === "issue") return (await webhook({ repo: `example/${at}`, title: text, url, delivery: `${at}-${key}` })).eventId!
+        await must("POST", "/api/events", event(`pushed-${key}`))
+        return one("SELECT id FROM observation_events WHERE dedup_key = ?", `${at}-pushed-${key}`).id
+      }
+      for (const kind of KINDS) {
+        await send(kind, "first")
+        const body = { title: "{{event.after.title}}", resource: "{{event.resourceId}}", shown: "{{resource.title}}", link: "{{resource.url}}", type: "{{event.type}}" }
+        const hook = await makeHook({ sample: "approval", target: "guarded", type: kind === "issue" ? ISSUE : pushed }, (d) => ({
+          ...d,
+          name: text,
+          conditions: [kind === "issue" ? repoIs(at) : { path: "event.after.world", op: "eq", value: name }],
+          action: { ...d.action, path: `/${at}-${kind}/echo`, body: kind === "issue" ? body : { ...body, deep: "{{event.after.deep}}", own: "{{event.after.url}}" } },
+          policy: { approval: true, maxPerHour: 100 },
+        }))
+        hooks.push(hook)
+        const sent = await send(kind, "sent")
+        const waiting = await send(kind, "waiting")
+        await settle(hook)
+        await press(await open(inbox(`${hook}:${sent}:approval`)), { name: "decision", value: "approve" })
+        await settle(hook)
+        worlds[`${name}-${kind}`] = { hook, event: waiting, intervention: `${hook}:${waiting}:approval`, execution: `${hook}:${sent}` }
+        f.worlds[`${name}-${kind}`] = { calls: callsOf("dest", `/${at}-${kind}`).length, sent: executionOf(hook, sent).status, waiting: executionOf(hook, waiting).approval }
+      }
+    }
+    f.pages = {}
+    for (const { name, path, row } of PAGES)
+      for (const kind of KINDS) {
+        const [plain, evil] = [worlds[`plain-${kind}`], worlds[`evil-${kind}`]]
+        const [a, b] = [await open(path(plain)), await open(path(evil))]
+        const [from, to] = [shapeOf(a.html, row?.(plain)), shapeOf(b.html, row?.(evil))]
+        const at = from.findIndex((element, i) => element !== to[i])
+        f.pages[`${name}（${kind}）`] = {
+          codes: [a.status, b.status],
+          elements: from.length > 0,
+          difference: from.length === to.length && at === -1 ? null : [at, from.length, to.length, from[at] ?? null, to[at] ?? null],
+          dangers: dangersIn(b.html),
+          // 値がその画面に出ていなければ、形が同じでも何も確かめていない
+          carried: elementsIn(b.html, row?.(evil) ?? "main").some((e) => e.text.includes("alert(1)") || Object.values(e.attributes).some((v) => v.includes("alert(1)"))),
+        }
+      }
+    const echo = Object.entries(worlds).map(([name, w]) => [name, one("SELECT response_excerpt AS e FROM executions WHERE id = ?", w.execution).e?.includes(name.startsWith("evil") ? "alert(1)" : "ふつうの題")])
+    f.echoed = Object.fromEntries(echo)
+    // 打った定義は、誤りのある形のまま返る
+    const broken = await press(await open("/hooks/new"), { name: "do", value: "check" }, { definition: `{"name": "${EVIL}` })
+    f.typed = { status: broken.status, dangers: dangersIn(broken.html), textareas: elementsIn(broken.html, "textarea").length }
+    clear(...hooks)
+  },
+
+  async phone(f) {
+    mkdirSync(`${out}/phone`, { recursive: true })
+    const id = await makeHook({ sample: "approval", target: "guarded" }, issueHook("phone", "/phone/ok"))
+    const waiting = await asked(id, "phone", "電話から承認する分。長い題でも横にはみ出さないかを見るため、題を長くしてある https://example.com/a/very/long/path/without/any/space/in/it")
+    const left = await asked(id, "phone", "後で見る分")
+    browse("open", "about:blank")
+    browse("set", "viewport", "390", "844")
+    browse("open", `${base}/`)
+    f.entry = { nav: evaluate(`[...document.querySelectorAll("main > nav a")].map((a) => [a.getAttribute("href"), a.dataset.testid ?? null])`), width: evaluate("innerWidth") }
+    shot("index")
+    browse("click", testid("inbox-entry"))
+    browse("wait", 'main[data-screen="inbox"]')
+    f.measured = []
+    const measure = (name: string) => {
+      f.measured.push({ name, ...(evaluate(MEASURE) as Measured) })
+      shot(name)
+    }
+    f.arrived = evaluate("location.pathname")
+    measure("inbox")
+    browse("click", `${testid("intervention")}[data-id="${waiting.id}"] a`)
+    browse("wait", testid("answer"))
+    f.opened = evaluate(`document.querySelector('${testid("item")}').dataset.id`) === waiting.id
+    measure("inbox-item")
+    browse("screenshot", `${out}/phone/inbox-item-first.png`)
+    browse("click", `${testid("answer")} button[value="approve"]`)
+    browse("wait", testid("done"))
+    f.done = evaluate(`(({ dataset }) => [dataset.id, dataset.decision])(document.querySelector('${testid("done")}'))`)
+    measure("inbox-done")
+    await settle(id)
+    await tick()
+    f.id = waiting.id
+    f.calls = received("/phone", "guarded").map(({ method, path, authorized }) => ({ method, path, authorized }))
+    f.kept = interventionOf(waiting.id).decision
+    for (const [i, { screen, path }] of PAGES.entries()) {
+      browse("open", `${base}${path({ hook: id, event: waiting.event, intervention: left.id, execution: waiting.execution })}`)
+      measure(`${String(i + 1).padStart(2, "0")}-${screen}`)
+    }
+    browse("close")
+    clear(id)
+  },
+
+  async "token:before"(f) {
+    const id = await makeHook({ sample: "approval", target: "guarded" }, issueHook("token", "/token/ok"))
+    const first = await asked(id, "token", "人が承認する分")
+    const second = await asked(id, "token", "残す分")
+    Object.assign(f, { hook: id, approve: first.id, world: { hook: id, event: second.event, intervention: second.id, execution: second.execution } })
+  },
+  // DEV_NO_AUTH の無い設定で立て直した後。毎分の処理の口も JWT を求めるので、tick は呼ばない
+  async "token:after"(f) {
+    const world = f.world as World
+    const me = await accessHeaders(person("one@example.com"))
+    const codes = async () => {
+      const found: Record<string, number> = {}
+      for (const { name, path } of PAGES) found[name] = (await open(path(world))).status
+      return found
+    }
+    f.screens = {}
+    actAs({})
+    f.screens.nobody = await codes()
+    actAs(me)
+    f.screens.person = await codes()
+    const answer = pressed(await open(inbox(f.approve)), { name: "decision", value: "approve" })
+    const filled = await press(await open("/hooks/new"), { form: "sample-form" }, { sample: "event", type: ISSUE, target: "notify" })
+    const create = pressed(filled, { name: "do", value: "create" }, { definition: typed({ ...definitionIn(filled), name: "トークンが作る Hook" }) })
+    const definition = { ...definitionIn(filled), name: "トークンが API で作る Hook" }
+
+    const before = tables()
+    f.posts = {}
+    f.respond = {}
+    for (const name of Object.keys(CLIENTS) as (keyof typeof CLIENTS)[]) {
+      const headers = await tokenOf(name)
+      actAs(headers)
+      f.screens[name] = await codes()
+      f.posts[name] = [(await submit(answer)).status, (await submit(create)).status]
+      f.respond[name] = (await api("POST", `/api/interventions/${enc(f.approve)}/respond`, { decision: "approve" }, headers)).status
+    }
+    f.readCreates = (await api("POST", "/api/hooks", { definition }, await tokenOf("read"))).status
+    f.readReads = (await api("GET", "/api/hooks", undefined, await tokenOf("read"))).status
+    f.wrote = tables() !== before
+    f.hookCreates = (await api("POST", "/api/hooks", { definition }, await tokenOf("hook"))).status
+
+    actAs(me)
+    const approved = await submit(answer)
+    const closed = await open(inbox(f.approve))
+    f.person = { status: approved.status, row: interventionOf(f.approve), closed: the(closed, "closed"), named: elementsIn(closed.html, testid("closed")).some((e) => e.text.includes("one@example.com")), answerable: has(closed, "answer") }
+    f.createdBy = one("SELECT created_by AS createdBy FROM hook_versions ORDER BY created_at DESC LIMIT 1").createdBy
+    actAs({})
+  },
+}
+
+function environment(mode: string): string {
+  // DEV_NO_AUTH の無い設定では、Worker が http の宛先を断る。立て直した後は何も送らないので、つながらない住所でよい
+  const [dest, yonabe] = mode === "access" ? ["https://dest.example.com", "https://yonabe.example.com"] : [DEST_AT, YONABE_AT]
+  const origins = { notify: { origin: dest }, guarded: { origin: dest, approval: true }, yonabe: { origin: yonabe }, "yonabe-answer": { origin: yonabe } }
+  return [
+    ...(mode === "access" ? [] : ["DEV_NO_AUTH=1"]),
+    `GITHUB_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
+    `CF_ACCESS_TEAM_DOMAIN=${ACCESS_AT}`,
+    `CF_ACCESS_AUD=${AUD}`,
+    `ACCESS_API_CLIENT_IDS=${CLIENTS.read}`,
+    `ACCESS_HOOK_CLIENT_IDS=${CLIENTS.hook}`,
+    `ACCESS_EVENT_CLIENTS=${CLIENTS.event}=ci`,
+    `YONABE_URL=${yonabe}`,
+    // 無い Hook の id を入れ、受け口の経路を動かさない
+    "YONABE_HOOK=h_000000000000",
+    `YONABE_ACCESS_CLIENT_ID=${SECRETS.yonabe.clientId}`,
+    `YONABE_ACCESS_CLIENT_SECRET=${SECRETS.yonabe.clientSecret}`,
+    `YONABE_API_TOKEN=${SECRETS.yonabe.token}`,
+    `HOOK_TARGETS='${JSON.stringify(origins)}'`,
+    `HOOK_SECRETS='${JSON.stringify(SECRETS)}'`,
+  ].join("\n")
+}
+
+if (scene === "env") console.log(environment(rest[0] ?? ""))
+else if (scene === "finish") {
+  finish(Object.values(SECRETS).flatMap((s) => Object.values(s)))
+  // 画面を足した人が PAGES に足し忘れると、hostile、token、phone がその画面を見ないまま通る
+  facts.end.unvisited = SCREENS.filter((s) => s.ready && !PAGES.some((p) => p.screen === s.name)).map((s) => s.name)
+} else await play(scenes)
+close()
