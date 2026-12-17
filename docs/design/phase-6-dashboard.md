@@ -81,7 +81,7 @@ Phase 6で作るもの。
 | `/hooks` | 名前、状態、きっかけ、宛先、直近1,000件の中の件数と失敗の数、止まった理由。AIが作って止まっているもの | 「Hookはまだ無い」と、作るボタン | 止まったものを先に並べる |
 | `/hooks/:id` | 8.4 | 実行が無ければ「まだ動いていない」と、試す節へのリンク | 止まった理由、時刻、失敗した実行へのリンクを上に出す |
 | `/executions` | 作った時刻、Hook、状態、相手の仕事の状態、HTTPの番号、理由。50件ずつ | 絞り込みを外すリンク | 失敗の行の状態を赤い字で書く |
-| `/executions/:id` | 状態と理由、AIの判定（下の3.4）、送った要求、相手の応答の先頭、相手の仕事の状態とURL、成果物、きっかけのEvent、書いたEvent、介入、時刻の列 | 要求が無い実行は「まだ組み立てていない」。判定の行が無い実行には、AIの判定の節を出さない | 理由を上に出し、やり直すボタンを置く。やり直せない理由もここに出す |
+| `/executions/:id` | 状態と理由、AIの判定（下の3.4）、送った要求、相手の応答の先頭、相手の仕事の状態とURL、成果物、きっかけのEvent、書いたEvent、介入、時刻の列 | 時刻を待つ実行の要求は「まだ組み立てていない」。送っていないほかの実行は、その理由（下の3.3）。判定の行が無い実行には、AIの判定の節を出さない | 理由を上に出し、やり直すボタンを置く。やり直せない理由もここに出す |
 | `/events` | 受けた時刻、type、Resource、`actor`。50件ずつ | 「まだ何も届いていない」と`/settings`へのリンク | 絞り込みの値が誤りなら、その場に理由を出す |
 | `/events/:id` | 共通の項目、`before`、`after`、`payload`、このEventで作られた実行 | 実行が無ければ「このEventで動いたHookは無い」 | 消えたEventは404の画面で、保持期間で消えることがあると書く |
 | `/resources` | 題、type、状態、観測した時刻。50件ずつ | 同上 | 同上 |
@@ -97,6 +97,7 @@ Phase 6で作るもの。
 | 値 | 画面の言葉 |
 | --- | --- |
 | `waiting`で承認待ち | 承認待ち |
+| `waiting`で判定待ち | AIの判定待ち |
 | `waiting` | 時刻を待っている |
 | `pending` | 次の処理で送る |
 | `sending` | 送っている |
@@ -109,6 +110,26 @@ Phase 6で作るもの。
 | `runState`の`succeeded`、`failed`、`cancelled`、`unknown` | 終わった、失敗した、取り消された、分からない |
 
 色だけで状態を伝えない。状態はいつも言葉で出し、失敗と停止に`--deleted`、送ったものに`--open`を足す。`error_code`は、日本語の文の後に括弧で元の値も書く。元の値でREADMEと設計を引けるようにするためである。
+
+判定待ちは、`approval`がNULLで、`due_at`と`expires_at`が同じ`waiting`である（[Phase 5の3.3](phase-5-ai.md)）。`/executions/:id`の見出し、`/executions`の表、`/hooks/:id`の直近の表と件数、`/overview`の件数、`/events/:id`の表は、どれも`executionWord`で言葉を決める。判定待ちの行には`data-judging`を付ける。`/executions`の絞り込みは`status`の値で引くので、「時刻を待っている」を選ぶと、承認待ちと判定待ちの実行も出る。
+
+`/executions/:id`の「送った要求」の節は、要求を送っていない実行では、送っていない理由を書く。節の`data-unsent`に、下の表の印を書く。
+
+| 実行 | 文 | 印 |
+| --- | --- | --- |
+| 時刻を待っていて、要求が無い | まだ組み立てていない | 無し |
+| 判定待ち | まだ送っていない。AIが当てはまると答えるまで送らない | `judging` |
+| 送らずに終わり、`error_code`がある | 送らなかった。`<error_codeの文>` | `error_code`の値 |
+| 承認待ちのまま期限が切れた | 送らなかった。承認の無いまま期限が切れた | `expired` |
+| 判定待ちのまま期限が切れた | 送らなかった。AIの判定が出る前に期限が切れた | `expired` |
+| ほかの期限切れ | 送らなかった。送る前に期限が切れた | `expired` |
+
+- 送らずに終わった実行は、`skipped`、要求の無い`failed`、送り始める前（`started_at`がNULL）に終わった`cancelled`と`expired`である
+- 組み立てた要求が残っていれば、文の後に「送るはずだった要求は次のとおり」と書き、要求の表を出す。表だけを出すと、人が断った実行も送ったように読めるためである
+- 判定待ちと、判定が理由で送らなかった実行では、文の後にAIの判定の節へのリンクを出す
+- 1度でも送り始めた実行では、後で取り消しても期限が切れても、要求の表だけを出す。相手に届いたかもしれないためである
+- 要求のある`failed`（`config`と`approval_required`）にも文を出さない。429で断られた後の回では、前に送ったことが実行の行から分からないためである
+- やり直した実行では、やり直した後に送り始めたかで決める。前の回の記録は、やり直すときに消える
 
 ### 3.4 AIの判定の節
 
@@ -886,7 +907,7 @@ ORDER BY created_at DESC, rowid DESC LIMIT ?4
 ### A-4 因果をたどる
 
 ```sql
-SELECT id, executions.hook_id, status, approval, error_code, executions.created_at, json_extract(v.definition, '$.name') AS name
+SELECT id, executions.hook_id, status, approval, due_at, expires_at, error_code, executions.created_at, json_extract(v.definition, '$.name') AS name
 FROM executions LEFT JOIN hook_versions v ON v.hook_id = executions.hook_id AND v.version = hook_version WHERE event_id = ?1 ORDER BY executions.rowid LIMIT 51;
 SELECT id, source, type, received_at FROM observation_events WHERE cause_execution_id = ?1 ORDER BY id LIMIT 20;
 SELECT id, kind, status FROM interventions WHERE id IN (?1 || ':approval', ?1 || ':review', ?1 || ':question');
@@ -920,7 +941,8 @@ FROM executions NOT INDEXED WHERE rowid > (SELECT max(rowid) FROM executions) - 
 SELECT source, type, count(*) AS n FROM observation_events NOT INDEXED
 WHERE id > (SELECT max(id) FROM observation_events) - 1000 GROUP BY source, type ORDER BY n DESC LIMIT 100;
 -- 概要
-SELECT status, count(*) AS n FROM executions WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY status;
+SELECT status, status = 'waiting' AND approval IS 'pending' AS asking, status = 'waiting' AND due_at = expires_at AND approval IS NULL AS judging, count(*) AS n
+FROM executions WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY status, asking, judging;
 SELECT id, hook_id, error_code, response_status, created_at FROM executions
 WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 AND status IN ('failed', 'expired') ORDER BY created_at DESC, rowid DESC LIMIT 10;
 ```

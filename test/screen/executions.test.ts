@@ -18,7 +18,7 @@ import { readOverview, TICK_LATE_MS, tickLate } from "../../src/server/screen/ov
 import { executionWord, runWord } from "../../src/server/screen/words"
 import { readers } from "../../src/sources/registry"
 import { migratedDatabase, sqliteD1, sqliteExecutor } from "../helpers/sqlite"
-import { elementsIn, hiddenIn, otherSchemes, PERSON, screenApp, shapeOf } from "./helpers"
+import { elementsIn, hiddenIn, otherSchemes, PERSON, screenApp, shapeOf, textsIn } from "./helpers"
 
 const NOW = Date.now()
 const MINUTE = 60_000
@@ -86,7 +86,7 @@ describe("/executions の一覧", () => {
     expect(rows.map((row) => row["data-id"])).toEqual([...RUN_STATES.map((s) => `run-${s}`).reverse(), ...statuses.map(([id]) => id).reverse()])
     for (const [id, status, approval] of statuses) {
       expect(rows.find((row) => row["data-id"] === id)).toMatchObject({ "data-status": status, ...(approval ? { "data-approval": approval } : {}) })
-      expect(html).toContain(`>${executionWord({ status, approval: approval as "pending" | null })}</span>`)
+      expect(html).toContain(`>${executionWord({ status, approval: approval as "pending" | null, judging: false })}</span>`)
     }
     for (const runState of RUN_STATES) {
       expect(rows.find((row) => row["data-id"] === `run-${runState}`)?.["data-run-state"]).toBe(runState)
@@ -281,7 +281,7 @@ describe("/executions/:id", () => {
       expect(app.counts()).toEqual({ batches: 3, statements: 8 })
       const html = await response.text()
       expect(testIds(html, "execution")[0].attributes).toMatchObject({ "data-id": id, "data-status": status })
-      expect(html).toContain(`data-testid="status">${executionWord({ status, approval: approval as "pending" | null })}</span>`)
+      expect(html).toContain(`data-testid="status">${executionWord({ status, approval: approval as "pending" | null, judging: false })}</span>`)
       const deadline = elementsIn(html).some(({ attributes }) => attributes.class === "deadline")
       expect([id, deadline]).toEqual([id, ["waiting", "pending", "sending", "asking"].includes(id)])
     }
@@ -549,7 +549,7 @@ describe("/overview", () => {
     })()
     const result = await readOverview(sqliteExecutor(db), {}, NOW)
     expect(result.failures).toEqual([])
-    expect(result.counts).toEqual([{ status: "sent", approval: null, count: RECENT_EXECUTIONS }])
+    expect(result.counts).toEqual([{ status: "sent", approval: null, judging: false, count: RECENT_EXECUTIONS }])
   })
 })
 
@@ -573,21 +573,6 @@ describe("一覧と概要でも、外から来た値は HTML として働かな�
     })
 })
 
-/** 当たる要素の中の文字。実体参照は戻さないので、値が字のまま出ていれば &lt;b&gt; の形で入る */
-function textsIn(html: string, selector: string): string[] {
-  const found: string[] = []
-  let depth = 0
-  new HTMLRewriter()
-    .on(selector, {
-      element(e) {
-        if (depth++ === 0) found.push("")
-        e.onEndTag(() => void (depth -= 1))
-      },
-      text: (chunk) => void (found[found.length - 1] += chunk.text),
-    })
-    .transform(html as never)
-  return found
-}
 const times = (text: string, part: string) => text.split(part).length - 1
 
 describe("/executions/:id の AI の判定の節", () => {

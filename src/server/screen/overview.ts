@@ -1,6 +1,7 @@
 // /overview が読む値（docs/design/phase-6-dashboard.md の3.2、11章、付録A-6）
 import { RECENT_EXECUTIONS } from "../../core/hooks/store"
 import type { ErrorCode, ExecutionStatus } from "../../core/hooks/types"
+import { awaitingJudgment } from "../../core/judgment"
 import { pollJobName } from "../../core/poll"
 import type { Executor } from "../../core/types"
 import { sourcesIn } from "../../sources/kinds"
@@ -17,7 +18,7 @@ export const tickLate = (tickAt: number | null, now: number): boolean => tickAt 
 
 export type StoppedHook = { id: string; name: string; reason: string; stoppedAt: number | null }
 export type SourceJob = { name: string; state: "stopped" | "failing"; failures: number; lastError: string | null; reason: string | null; at: number }
-export type StatusCount = { status: ExecutionStatus; approval: "pending" | null; count: number }
+export type StatusCount = { status: ExecutionStatus; approval: "pending" | null; judging: boolean; count: number }
 export type RecentFailure = { id: string; hookId: string; name: string | null; status: ExecutionStatus; errorCode: ErrorCode | null; responseStatus: number | null; createdAt: number }
 
 export type Overview = { tickAt: number | null; hooks: StoppedHook[]; sources: SourceJob[]; counts: StatusCount[]; failures: RecentFailure[]; ai: AiView | null }
@@ -41,7 +42,7 @@ const JOBS = "SELECT name, failures, last_error AS lastError, stopped_reason AS 
 
 const RECENT = `rowid > (SELECT max(rowid) FROM executions) - ${RECENT_EXECUTIONS}`
 
-const COUNTS = `SELECT status, status = 'waiting' AND approval IS 'pending' AS asking, count(*) AS n FROM executions WHERE ${RECENT} GROUP BY status, asking`
+const COUNTS = `SELECT status, status = 'waiting' AND approval IS 'pending' AS asking, ${awaitingJudgment()} AS judging, count(*) AS n FROM executions WHERE ${RECENT} GROUP BY status, asking, judging`
 
 const FAILURES = `SELECT e.id, e.hook_id AS hookId, json_extract(v.definition, '$.name') AS name, e.status, e.error_code AS errorCode, e.response_status AS responseStatus, e.created_at AS createdAt
 FROM executions e LEFT JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version
@@ -72,7 +73,7 @@ export async function readOverview(exec: Executor, env: OverviewEnv, now: number
     tickAt: rows.find((job) => job.name === "tick")?.updatedAt ?? null,
     hooks: hooks.rows as StoppedHook[],
     sources: sources.sort((a, b) => (a.state === b.state ? a.name.localeCompare(b.name) : a.state === "stopped" ? -1 : 1)),
-    counts: (counts.rows as { status: ExecutionStatus; asking: number; n: number }[]).map(({ status, asking, n }) => ({ status, approval: asking === 1 ? "pending" : null, count: n })),
+    counts: (counts.rows as { status: ExecutionStatus; asking: number; judging: number; n: number }[]).map(({ status, asking, judging, n }) => ({ status, approval: asking === 1 ? "pending" : null, judging: judging === 1, count: n })),
     failures: failures.rows as RecentFailure[],
     ai,
   }

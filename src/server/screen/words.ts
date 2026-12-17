@@ -48,7 +48,14 @@ const ERROR: Record<ErrorCode, string> = {
   judge_withheld: "AIに渡さない値を、判定が使っている",
 }
 
-export const executionWord = ({ status, approval }: Pick<ExecutionSummary, "status" | "approval">): string => (status === "waiting" && approval === "pending" ? "承認待ち" : EXECUTION[status])
+/** 数だけを読む文と、行の無い選択肢は judging を渡す */
+export type ExecutionState = Pick<ExecutionSummary, "status" | "approval"> & (Pick<ExecutionSummary, "dueAt" | "expiresAt"> | { judging: boolean })
+
+/** src/core/judgment.ts の awaitingJudgment と同じ形 */
+export const isJudging = (state: ExecutionState): boolean => ("judging" in state ? state.judging : state.status === "waiting" && state.approval === null && state.dueAt === state.expiresAt)
+
+export const executionWord = (state: ExecutionState): string =>
+  isJudging(state) ? "AIの判定待ち" : state.status === "waiting" && state.approval === "pending" ? "承認待ち" : EXECUTION[state.status]
 
 export const executionTone = (status: ExecutionStatus): Tone | undefined => (status === "sent" ? "good" : status === "failed" ? "bad" : undefined)
 

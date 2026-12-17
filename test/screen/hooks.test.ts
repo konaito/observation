@@ -379,7 +379,7 @@ describe("実行の数の要約", () => {
     await a.post(`/hooks/${id}`, { do: "enable", version: "1" })
     const event = addEvent(a.db)
     for (let i = 0; i < 2; i += 1) await a.post(`/hooks/${id}`, { do: "run", version: "1", eventId: String(event) })
-    a.db.prepare("UPDATE executions SET approval = NULL WHERE rowid = (SELECT min(rowid) FROM executions)").run()
+    a.db.prepare("UPDATE executions SET approval = NULL, due_at = due_at - 1 WHERE rowid = (SELECT min(rowid) FROM executions)").run()
     const counted = elementsIn(await (await a.get(`/hooks/${id}`)).text()).filter(({ attributes }) => attributes["data-status"] !== undefined && attributes["data-count"] !== undefined)
     expect(counted.map(({ attributes }) => [attributes["data-status"], attributes["data-approval"] ?? "", attributes["data-count"]]).sort()).toEqual([
       ["waiting", "", "1"],
