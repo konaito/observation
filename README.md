@@ -1229,7 +1229,7 @@ An AI client can read what Observation saw and draft hooks at `https://observati
    }
    ```
 
-5. [Deploy again](#update). Without `access.mcp`, `/mcp` answers 404
+5. [Deploy again](#update). Without `access.mcp`, `/mcp` is handled like a path that does not exist. People and the local development server get 404
 
 The Worker accepts the login token of the `/mcp` application only at `/mcp`, and treats it as an AI client even when it carries your email. A token from that application does not open the pages or `/api/`. A test with two throwaway applications showed the same at Access: both the service token and an OAuth token of the `/mcp` application were sent to the login page at `/` and `/api/hooks`.
 
