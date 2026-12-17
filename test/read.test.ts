@@ -807,9 +807,16 @@ describe("GET /api/ai", () => {
       limits,
       last24h: { calls: 2, testCalls: 1, usd: 0.0025 },
       pausedUntil: null,
-      stopped: { reason: "auth", at: now - 5 },
+      stopped: { reason: "auth", at: new Date(now - 5).toISOString() },
     })
     expect(JSON.stringify(reply.body)).not.toContain("ai.example.com")
     expect((await aiStatus(exec, { AI_SETTINGS: settings }, now)).body).toMatchObject({ configured: false, settings: true, key: false })
+  })
+
+  test("混雑で待っている時刻を、ほかの API と同じ ISO の文字列で返す", async () => {
+    const { db, exec } = migratedExecutor()
+    const now = 100 * 86_400_000
+    db.run("INSERT INTO jobs (name, updated_at, next_at) VALUES ('judge', 1, ?)", [now + 1_500])
+    expect((await aiStatus(exec, {}, now)).body).toMatchObject({ pausedUntil: "1970-04-11T00:00:01.500Z", stopped: null })
   })
 })

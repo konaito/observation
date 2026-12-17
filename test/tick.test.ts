@@ -9,7 +9,7 @@ import { CHECKS_PER_TICK } from "../src/core/hooks/track"
 import type { HookDefinition, Track } from "../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../src/core/interventions"
 import { promptBytes } from "../src/core/judge"
-import { JUDGMENTS_PER_TICK } from "../src/core/judgment"
+import { JUDGMENTS_PER_TICK, LEDGER_KEPT_MS } from "../src/core/judgment"
 import { JUDGMENT_INPUT_KEPT_MS } from "../src/core/retention"
 import { AI_LIMITS } from "../src/judges/settings"
 import type { HookEnv } from "../src/server/hook-env"
@@ -441,6 +441,17 @@ describe("AI の判定（Phase 5）", () => {
     db.exec("UPDATE executions SET status = 'skipped', error_code = 'judged_no'")
     await tick(env(), clock.now)
     expect(db.query("SELECT input, reason, outcome FROM judgments").all()).toEqual([{ input: null, reason: null, outcome: "no" }])
+    const from = batches.length
+    await tick(env(), clock.now + MINUTE)
+    expect(batches.slice(from).some(hasSql(SQL_OF.judge))).toBe(false)
+  })
+
+  test("AI の判定を使わなくなった導入先でも、35日を過ぎた台帳の行を消し、その後の tick では判定の段は何も読まない", async () => {
+    const { db, env, clock, batches } = world()
+    await addHook(db, clock.now, definitionOf())
+    db.run("INSERT INTO ai_calls (id, hook_id, at, cost_nusd, state) VALUES ('old', 'h_gone', ?, 1, 'done')", [clock.now - LEDGER_KEPT_MS - 60 * MINUTE - 1])
+    await tick(env(), clock.now)
+    expect(db.query("SELECT id FROM ai_calls").all()).toEqual([])
     const from = batches.length
     await tick(env(), clock.now + MINUTE)
     expect(batches.slice(from).some(hasSql(SQL_OF.judge))).toBe(false)

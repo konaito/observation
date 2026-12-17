@@ -3,6 +3,7 @@ import { isUnknownSource } from "../../core/boundary"
 import type { Op } from "../../core/hooks/types"
 import { RECENT_EVENTS } from "../../core/hooks/try"
 import { readUsage, testCallsLeft } from "../../core/judgment"
+import { usageTimes } from "../read-api"
 import type { ToolCall } from "./tools"
 import { usablePaths } from "./usable"
 
@@ -34,8 +35,7 @@ export async function describe(call: ToolCall): Promise<Record<string, unknown>>
         testCalls: testCallsLeft(limits, { ...usage, hookCalls: null }).left,
         usd: Math.max(0, limits.usdPerDay - usd(usage.costNusd)),
       },
-      pausedUntil: usage.pausedUntil,
-      stopped: usage.stopped,
+      ...usageTimes(usage),
     },
     recentEvents: (pairs.rows as { source: string; type: string; events: number }[]).filter((row) => !isUnknownSource(boundaries, row.source)),
     sources: Object.keys(boundaries)
