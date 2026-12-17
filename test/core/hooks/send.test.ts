@@ -414,6 +414,108 @@ describe("秘密の値（6.2）", () => {
   })
 })
 
+describe("path の秘密の値（6.2）", () => {
+  const TOKEN = "tok_PATH-S3CRET_0123456789"
+  const ID = "998877665544332211"
+  const secrets = { notify: { token: SECRET, room: ID, path_token: TOKEN, broken: "a/../../b", spaced: "a b" }, other: { token: OTHER_SECRET } }
+  const path = "/api/webhooks/{{secret.room}}/{{secret.path_token}}?wait=true"
+  const request = requestOf({ path })
+  const URL_SENT = `${ORIGIN}/api/webhooks/${ID}/${TOKEN}?wait=true`
+  const everywhere = (db: Database, lines: string[]) => {
+    const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(({ name }) => name)
+    return JSON.stringify(tables.map((name) => db.query(`SELECT * FROM "${name}"`).all())) + lines.join("\n")
+  }
+  const expectNoSecret = (text: string) => {
+    for (const value of [TOKEN, TOKEN.slice(0, 10), TOKEN.slice(-10), ID, SECRET]) expect(text).not.toContain(value)
+  }
+
+  test("送る直前に値を入れて1回送り、request の列には目印のまま残す", async () => {
+    const { db, calls, deps } = await sendOnce({ rows: [{ id: "h_1:1", request }], over: { secrets } })
+    expect(calls.map((c) => [c.url, c.headers.authorization])).toEqual([[URL_SENT, `Bearer ${SECRET}`]])
+    expect(rowOf(db, "h_1:1")).toMatchObject({ status: "sent", request, attempts: 1 })
+    expectNoSecret(everywhere(db, deps.lines))
+  })
+
+  test("fetch の例外の文に URL が入っていても、値は目印に戻して残す", async () => {
+    const { db, deps } = await sendOnce({
+      hooks: [{ failures: 2 }],
+      rows: [{ id: "h_1:1", request, max: 1 }],
+      over: { secrets },
+      respond: (call) => Promise.reject(new TypeError(`fetch failed: ${call.url} (${encodeURIComponent(call.url)}) ${call.headers.authorization}`)),
+    })
+    const row = rowOf(db, "h_1:1")
+    expect(row).toMatchObject({ status: "failed", error_code: "transient", request })
+    expect(row.error).toBe(`TypeError: fetch failed: ${ORIGIN}${path} (${encodeURIComponent(`${ORIGIN}/api/webhooks/`)}{{secret.room}}%2F{{secret.path_token}}%3Fwait%3Dtrue) Bearer ***`)
+    expect(stoppedEvents(db).length).toBe(1)
+    expectNoSecret(everywhere(db, deps.lines))
+  })
+
+  test("相手が URL をそのまま返しても、値は目印に戻して残す。header の値は今までどおり *** にする", async () => {
+    const { db, deps } = await sendOnce({
+      rows: [{ id: "h_1:1", request }],
+      over: { secrets },
+      respond: (call) => new Response(JSON.stringify({ url: call.url, path: new URL(call.url).pathname, auth: call.headers.authorization }), { status: 404, statusText: call.url }),
+    })
+    const row = rowOf(db, "h_1:1")
+    expect(JSON.parse(row.response_excerpt as string)).toEqual({ url: `${ORIGIN}${path}`, path: "/api/webhooks/{{secret.room}}/{{secret.path_token}}", auth: "Bearer ***" })
+    expectNoSecret(everywhere(db, deps.lines))
+  })
+
+  test("path と header に同じ値を使うと、どちらも目印に戻す。別の秘密の値の一部になる短い値でも、残りを出さない", async () => {
+    const short = { notify: { a: "S3CRET", b: "xxS3CRETyy" } }
+    const { db } = await sendOnce({
+      rows: [{ id: "h_1:1", request: requestOf({ path: "/{{secret.a}}", headers: { authorization: "{{secret.a}} {{secret.b}}" } }) }],
+      over: { secrets: short },
+      respond: (call) => new Response(`${call.url} ${call.headers.authorization}`, { status: 400 }),
+    })
+    expect(rowOf(db, "h_1:1").response_excerpt).toBe(`${ORIGIN}/{{secret.a}} {{secret.a}} ***`)
+  })
+
+  test("path の形を変える値と、無い値は、送らずに config で failed。文に値を出さない", async () => {
+    const requests = [
+      requestOf({ path: "/hooks/{{secret.broken}}/{{secret.spaced}}" }),
+      requestOf({ path: "/hooks/{{secret.gone}}", headers: { authorization: "Bearer {{secret.missing}} {{secret.gone}}" } }),
+      requestOf({ path: "/hooks/{{secret.constructor}}" }),
+    ]
+    const { db, calls, deps } = await sendOnce({
+      hooks: requests.map((_, i) => ({ id: `h_${i}`, failures: 2 })),
+      rows: requests.map((r, i) => ({ id: `h_${i}:1`, hook: `h_${i}`, request: r })),
+      over: { secrets },
+    })
+    expect(calls.length).toBe(0)
+    const rows = requests.map((_, i) => rowOf(db, `h_${i}:1`))
+    expect(rows.map((r) => [r.status, r.error_code, r.error])).toEqual([
+      ["failed", "config", "HOOK_SECRETS の notify の broken, spaced は path に入れられない。使える文字は、英数字と . _ ~ : - だけで、.. は使えない"],
+      ["failed", "config", "HOOK_SECRETS の notify に gone, missing が無い"],
+      ["failed", "config", "HOOK_SECRETS の notify に constructor が無い"],
+    ])
+    expect(everywhere(db, deps.lines)).not.toContain("a/../../b")
+  })
+
+  test("どの値を入れても、設定の targets の origin のほかへは送らない", async () => {
+    const values = ["//other.example.com", "/other.example.com", "\\\\other.example.com", "@other.example.com", ":80", "x:y", "https:other.example.com", "other.example.com", "..", ".", "a\tb"]
+    const paths = ["/{{secret.x}}", "/{{secret.x}}/{{secret.x}}", "/a{{secret.x}}"]
+    const sent: string[] = []
+    for (const x of values)
+      for (const at of paths) {
+        const { calls } = await sendOnce({ rows: [{ id: "h_1:1", request: requestOf({ path: at, headers: {} }) }], over: { secrets: { notify: { x } } } })
+        for (const call of calls) expect([x, at, new URL(call.url).origin]).toEqual([x, at, ORIGIN])
+        sent.push(...calls.map((call) => new URL(call.url).pathname))
+      }
+    expect(sent).toEqual([
+      ...["/:80", "/:80/:80", "/a:80", "/x:y", "/x:y/x:y", "/ax:y"],
+      ...["/https:other.example.com", "/https:other.example.com/https:other.example.com", "/ahttps:other.example.com"],
+      ...["/other.example.com", "/other.example.com/other.example.com", "/aother.example.com", "/a."],
+    ])
+  })
+
+  test("別の宛先の値は入らない", async () => {
+    const { db, calls } = await sendOnce({ rows: [{ id: "h_1:1", request: requestOf({ path: "/{{secret.only}}", headers: {} }) }], over: { secrets: { notify: {}, other: { only: "abc" } } } })
+    expect(calls.length).toBe(0)
+    expect(rowOf(db, "h_1:1").error).toBe("HOOK_SECRETS の notify に only が無い")
+  })
+})
+
 describe("Hook の自動停止と、止まったことの Event（7.3、7.4）", () => {
   test("3件続けて失敗したら止め、待っている実行を取り消し、Event を1行書く", async () => {
     const { db, deps } = await sendOnce({

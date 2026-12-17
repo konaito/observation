@@ -20,7 +20,7 @@ function answerRuns(raw: string, nth: number): Response {
   return json(202, { run: { id: `r_fake${nth}`, repo, issue, state: "queued", branch: `yonabe/issue-${issue}-fake${nth}` } })
 }
 
-async function answer(mode: string, nth: number, authorization: string | null, raw: string): Promise<Response> {
+async function answer(mode: string, nth: number, authorization: string | null, raw: string, url: string): Promise<Response> {
   switch (mode) {
     case "s201":
       return json(201, { nth })
@@ -28,6 +28,9 @@ async function answer(mode: string, nth: number, authorization: string | null, r
       return nth <= 3 ? json(401, { error: "no" }) : json(202, { nth })
     case "echo":
       return new Response(raw, { headers: { "content-type": "application/json" } })
+    // 応答に入った URL から、path に入れた秘密の値が伏せられるかを見る
+    case "echo-url":
+      return json(200, { nth, url })
     case "limit-once":
       return nth === 1 ? json(429, { error: "busy" }, { "retry-after": "600" }) : json(202, { nth })
     case "s401":
@@ -59,7 +62,7 @@ Bun.serve({
     seen.set(pathname, nth)
     appendFileSync(log, `${JSON.stringify({ at: Date.now(), method: request.method, path: pathname + search, headers: Object.fromEntries(request.headers), raw })}\n`)
     if (pathname.endsWith(".json")) return new Response(Bun.file(`${dir}/${basename(pathname)}`), { headers: { "content-type": "application/json" } })
-    return pathname === "/api/runs" ? answerRuns(raw, nth) : answer(basename(pathname), nth, request.headers.get("authorization"), raw)
+    return pathname === "/api/runs" ? answerRuns(raw, nth) : answer(basename(pathname), nth, request.headers.get("authorization"), raw, request.url)
   },
 })
 console.log(`fake target on ${port}`)

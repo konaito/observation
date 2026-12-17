@@ -103,6 +103,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `cooldown` | `policy.cooldownMinutes` の間に同じ issue で起きた2件目を、送らずに `skipped` にする |
 | `schedule` | 時刻の Hook。過ぎた予定は1回にまとめる |
 | `chain` | `POST /api/events` からの連鎖が深さ5で止まる。断る要求 |
+| `path-secret` | `path` に書いた `{{secret.<名前>}}` が送る直前に入って1回届き、D1、API、画面には目印のまま残る。相手が返した URL の値は目印に戻す。`/` と `..` を含む値は送らずに `config` で失敗にする |
 | `watch` | 初めて、無変化、変化、元に戻る、読めない形 |
 | `yonabe` | 設計11.1の Hook の要求が、いまの経路の要求と同じ |
 | `off` | `HOOK_TARGETS` と `WATCHES` を空にすると、tick が D1 を変えず、何も送らない。戻すと続きから送る |

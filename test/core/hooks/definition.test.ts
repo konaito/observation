@@ -54,6 +54,16 @@ describe("通る定義", () => {
   })
 })
 
+describe("path の秘密の値", () => {
+  test.each(["/api/webhooks/{{secret.discord_id}}/{{secret.discord-token}}", "/{{secret.token}}", "/bot{{secret.token}}/send?chat={{event.resourceId}}", "/send?key={{secret.token}}"])("%s を登録できる", (path) => {
+    expect(parse({}, { path })).toEqual({ ok: true, value: { ...minimal, action: { ...minimal.action, path } } as never })
+  })
+
+  test("body の {{secret.…}} は、path に書けるようになっても断る", () => {
+    expect(parse({}, { path: "/a/{{secret.token}}", body: { a: "{{secret.token}}" } })).toEqual({ ok: false, errors: [{ path: "action.body.a", message: "{{secret.<名前>}} は path と headers にだけ書ける" }] })
+  })
+})
+
 describe("知らないキーは、どの段でも断る", () => {
   test.each([
     [{ condition: [] }, {}, "condition"],
@@ -131,7 +141,12 @@ describe("断る値", () => {
     [{ path: "/a/../b" }, "action.path"],
     [{ path: "/a/%2E%2e/b" }, "action.path"],
     [{ path: "/a b" }, "action.path"],
-    [{ path: "/a/{{secret.token}}" }, "action.path"],
+    [{ path: "/a/{{secret.a.b}}" }, "action.path"],
+    [{ path: "/a/{{secret}}" }, "action.path"],
+    [{ path: "/a/{{secret.}}" }, "action.path"],
+    [{ path: "/a/{{ secret.token }}" }, "action.path"],
+    [{ path: "{{secret.token}}/a" }, "action.path"],
+    [{ path: "/{{secret.token}}/../a" }, "action.path"],
     [{ path: "/a/{{event.typo}}" }, "action.path"],
     [{ body: { a: ["{{secret.token}}"] } }, "action.body.a.0"],
     [{ body: "{{ event.type }}" }, "action.body"],

@@ -7,6 +7,9 @@ export const UNTRUSTED_HEADER = "x-observation-untrusted"
 
 const PLACEHOLDER = /(\{\{[^{}\s]+\}\})/
 const SECRET = /\{\{secret\.([\w-]+)\}\}/g
+// URL の解析が書き換える文字を許すと、値の一部だけが % の形になった URL ができ、masker が見つけられない（https://url.spec.whatwg.org/#path-percent-encode-set）
+const PATH_SECRET = /^(?!.*\.\.)[A-Za-z0-9._~:-]+$/
+export const PATH_SECRET_RULE = "使える文字は、英数字と . _ ~ : - だけで、.. は使えない"
 const CONTROL = /[\u0000-\u001f\u007f]/
 const ARRAY_INDEX = /^(0|[1-9]\d*)$/
 
@@ -30,6 +33,9 @@ export function splitTemplate(text: string): Piece[] | null {
 }
 
 export const isSecret = (path: string) => path.startsWith("secret.")
+
+/** 文字列に書いた {{secret.<名前>}} の名前。同じ名前は1つにする */
+export const secretNames = (texts: string[]): string[] => [...new Set(texts.flatMap((text) => (splitTemplate(text) ?? []).flatMap(({ path }) => (path !== null && isSecret(path) ? [path.slice("secret.".length)] : []))))]
 
 function stringsIn(node: Json): string[] {
   if (typeof node === "string") return [node]
@@ -71,9 +77,14 @@ export function pathProblem(path: string): string | null {
   return segments.includes("..") || segments.includes(".") ? ".. と . の区切りを入れない" : null
 }
 
+const secretsIn = (text: string) => [...text.matchAll(SECRET)].map(([, name]) => name)
+
 function renderPath(template: string, scope: Scope): string {
-  const path = pieces(template).map((p) => (p.path === null ? p.text : encodeURIComponent(filledAt(scope, p.path)))).join("")
-  const problem = pathProblem(path)
+  const split = pieces(template)
+  const path = split.map((p) => (p.path === null || isSecret(p.path) ? p.text : encodeURIComponent(filledAt(scope, p.path)))).join("")
+  // 空の値を挟んで、前後の { がつながることがある
+  const marked = split.filter((p) => p.path !== null && isSecret(p.path)).length
+  const problem = secretsIn(path).length === marked ? pathProblem(path) : "差し込む値の前後で {{ ができる"
   if (problem) throw new Error(`path: ${problem}`)
   return path
 }
@@ -157,9 +168,26 @@ export function fillSecrets(headers: Record<string, string>, secrets: Record<str
   return missing.size > 0 ? { ok: false, missing: [...missing] } : { ok: true, headers: filled }
 }
 
-// 宛先は要求の header をそのまま返すことがある。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える
-export function masker(secrets: HookDeps["secrets"]): (text: string) => string {
+/** refused は、値が path の形を変えるか、変えうる名前 */
+export function fillPath(path: string, secrets: Record<string, string>): { ok: true; path: string } | { ok: false; missing: string[]; refused: string[] } {
+  const names = [...new Set(secretsIn(path))]
+  const missing = names.filter((name) => !Object.hasOwn(secrets, name))
+  if (missing.length > 0) return { ok: false, missing, refused: [] }
+  const refused = names.filter((name) => !PATH_SECRET.test(secrets[name]))
+  const filled = path.replace(SECRET, (_, name: string) => secrets[name])
+  if (names.length > 0 && refused.length === 0 && pathProblem(filled) !== null) return { ok: false, missing, refused: names }
+  return refused.length > 0 ? { ok: false, missing, refused } : { ok: true, path: filled }
+}
+
+// 宛先は要求の header と URL をそのまま返すことがある。短い値が長い値の一部のときに残りが出ないよう、長い順に置き換える
+export function masker(secrets: HookDeps["secrets"], shown: Map<string, string> = new Map()): (text: string) => string {
   const values = Object.values(secrets).flatMap((s) => Object.values(s))
-  const forms = [...new Set(values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1), encodeURIComponent(v)]))].filter((v) => v.length > 0).sort((a, b) => b.length - a.length)
-  return (text) => forms.reduce((masked, form) => masked.replaceAll(form, "***"), text)
+  const forms = [...new Map(values.flatMap((v) => [v, JSON.stringify(v).slice(1, -1), encodeURIComponent(v)].map((form) => [form, shown.get(v) ?? "***"] as const)))].filter(([form]) => form.length > 0).sort(([a], [b]) => b.length - a.length)
+  return (text) => forms.reduce((masked, [form, mark]) => masked.replaceAll(form, mark), text)
+}
+
+/** 要求の path に差し込んだ値は {{secret.<名前>}} に戻し、ほかの秘密の値は *** にする */
+export function requestMasker(request: PreparedRequest, secrets: HookDeps["secrets"]): (text: string) => string {
+  const own = Object.hasOwn(secrets, request.target) ? secrets[request.target] : {}
+  return masker(secrets, new Map(secretsIn(request.path).filter((name) => Object.hasOwn(own, name)).map((name) => [own[name], `{{secret.${name}}}`])))
 }

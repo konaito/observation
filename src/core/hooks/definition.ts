@@ -171,7 +171,7 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     if (!pieces) return fail(at, "差し込みは {{event.after.title}} の形で書く")
     for (const { path } of pieces) {
       if (path === null) continue
-      if (isSecret(path) ? !secrets : !isReadable(path) && !HOOK_VALUES.includes(path)) fail(at, isSecret(path) ? "{{secret.<名前>}} は headers にだけ書ける" : `{{${path}}} は読める値でない`)
+      if (isSecret(path) ? !secrets : !isReadable(path) && !HOOK_VALUES.includes(path)) fail(at, isSecret(path) ? "{{secret.<名前>}} は path と headers にだけ書ける" : `{{${path}}} は読める値でない`)
       else if (isSecret(path) && !SECRET_PATH.test(path)) fail(at, "秘密の値の名前は、英数字、_、- にする")
     }
   }
@@ -260,7 +260,7 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     if (a.type !== "http") fail(under(at, "type"), "http にする")
     if (typeof a.target !== "string" || !Object.hasOwn(targets, a.target)) fail(under(at, "target"), "設定の targets にある名前にする")
     if (!METHODS.includes(a.method as HttpAction["method"])) fail(under(at, "method"), `${METHODS.join("、")} のどれかにする`)
-    if (requestPath(a.path, under(at, "path"))) template(a.path, under(at, "path"), false)
+    if (requestPath(a.path, under(at, "path"))) template(a.path, under(at, "path"), true)
     if (a.headers !== undefined) headers(a.headers, under(at, "headers"))
     if (a.body !== undefined) body(a.body as Json, under(at, "body"))
     // fetch は、body の付いた GET を例外にする（https://fetch.spec.whatwg.org/#dom-request）

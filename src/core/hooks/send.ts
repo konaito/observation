@@ -1,6 +1,6 @@
 import type { Executor, Statement } from "../types"
 import { classify } from "./classify"
-import { fillSecrets, masker, UNTRUSTED_HEADER, untrustedHeader } from "./template"
+import { fillPath, fillSecrets, masker, PATH_SECRET_RULE, requestMasker, UNTRUSTED_HEADER, untrustedHeader } from "./template"
 import { type AcceptedRun, acceptedRun, nextCheckAt } from "./track"
 import { ACTIVE, type ErrorCode, type ExecutionStatus, type HookDeps, type PreparedRequest, type Track } from "./types"
 
@@ -143,9 +143,13 @@ async function readBody(response: Response, aborted: Promise<never>): Promise<st
 export async function deliver(request: PreparedRequest, executionId: string, deps: Pick<HookDeps, "targets" | "secrets" | "fetch">, timeoutMs = SEND_TIMEOUT_MS): Promise<Delivery> {
   const target = Object.hasOwn(deps.targets, request.target) ? deps.targets[request.target] : undefined
   if (!target) return { kind: "config", error: `宛先 ${request.target} が設定に無い` }
-  const filled = fillSecrets(request.headers, Object.hasOwn(deps.secrets, request.target) ? deps.secrets[request.target] : {})
-  if (!filled.ok) return { kind: "config", error: `HOOK_SECRETS の ${request.target} に ${filled.missing.join(", ")} が無い` }
-  const url = URL.parse(request.path, target.origin)
+  const secrets = Object.hasOwn(deps.secrets, request.target) ? deps.secrets[request.target] : {}
+  const path = fillPath(request.path, secrets)
+  const filled = fillSecrets(request.headers, secrets)
+  const missing = new Set([...(path.ok ? [] : path.missing), ...(filled.ok ? [] : filled.missing)])
+  if (!filled.ok || missing.size > 0) return { kind: "config", error: `HOOK_SECRETS の ${request.target} に ${[...missing].join(", ")} が無い` }
+  if (!path.ok) return { kind: "config", error: `HOOK_SECRETS の ${request.target} の ${path.refused.join(", ")} は path に入れられない。${PATH_SECRET_RULE}` }
+  const url = URL.parse(path.path, target.origin)
   if (url?.origin !== target.origin) return { kind: "config", error: `組み立てた URL の origin が宛先 ${request.target} と違う` }
   const headers = new Headers({ "content-type": "application/json", "user-agent": "observation", "idempotency-key": executionId, "x-observation-execution": executionId })
   try {
@@ -198,12 +202,13 @@ const failed = (errorCode: ErrorCode, error: string | null, response: { status: 
 const lacksApproval = (request: PreparedRequest, claimed: Claimed, deps: HookDeps) =>
   Object.hasOwn(deps.targets, request.target) && deps.targets[request.target].approval === true && claimed.approval !== "approved"
 
-async function attempt(claimed: Claimed, deps: HookDeps, mask: (text: string) => string): Promise<Outcome> {
+async function attempt(claimed: Claimed, deps: HookDeps): Promise<Outcome> {
   if (claimed.request === null) return failed("template", claimed.error)
   const request = parseRequest(claimed.request)
   if (request === null) return failed("config", "request を読めない")
   if (lacksApproval(request, claimed, deps)) return failed("approval_required", `宛先 ${request.target} は人の承認が要るが、この実行は承認されていない`)
   const delivery = await deliver(request, claimed.id, deps)
+  const mask = requestMasker(request, deps.secrets)
   if (delivery.kind === "config") return failed("config", mask(delivery.error))
   const now = deps.now()
   const response =
@@ -332,7 +337,7 @@ export async function sendDue(exec: Executor, deps: HookDeps): Promise<void> {
       budget.claims += 1
       const claimed = await claim(exec, budget, deps.now())
       if (!claimed) return
-      const outcome = await attempt(claimed, deps, mask)
+      const outcome = await attempt(claimed, deps)
       const finishedAt = deps.now()
       const { statements, stoppedEventAt } = resultStatements(claimed, outcome, runOf(claimed, outcome, mask), finishedAt)
       const results = await exec.batch(statements)

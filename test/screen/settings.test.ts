@@ -161,6 +161,14 @@ describe("足りないもの", () => {
     expect(missingRow(html, "notify.gone")).toContain("bunx void secret put HOOK_SECRETS")
     expect(rowsWith(html, "data-testid").filter(({ attributes }) => attributes["data-testid"] === "hook-secret" && attributes["data-name"] === "gone").map(({ attributes }) => attributes["data-state"])).toEqual(["absent"])
   })
+  test("path だけで使う名前も出る。path と headers の両方で使う名前は1行にまとめる", async () => {
+    const db = migratedDatabase()
+    const id = await addHook(db, definition({ path: "/hooks/{{secret.room}}/{{secret.gone}}", headers: { a: "{{secret.gone}}" } }))
+    await addHook(db, definition({ path: "/{{secret.token}}", headers: undefined }))
+    const { html } = await open(FULL, db)
+    expect(missingIn(html)).toEqual(["hook-secret notify.room absent", "hook-secret notify.gone absent"])
+    expect(missingRow(html, "notify.room")).toContain(`href="/hooks/${id}"`)
+  })
   test("同じ名前が別の宛先にだけあるときと、継承した名前も、無いと言う", async () => {
     const db = migratedDatabase()
     await addHook(db, definition({ target: "guarded", headers: { a: "{{secret.watchKey}}", b: "{{secret.constructor}}" } }))

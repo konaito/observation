@@ -1,7 +1,7 @@
 // Hook の定義の読み下しと、版の値の差（docs/design/phase-6-dashboard.md の8.3と8.5）。D1 に触らない
 import { DEFAULT_MAX_ATTEMPTS } from "../../core/hooks/dispatch"
 import { HOURLY_DEFAULT } from "../../core/hooks/send"
-import { actionPaths, isSecret } from "../../core/hooks/template"
+import { actionPaths, isSecret, secretNames } from "../../core/hooks/template"
 import type { Condition, HookDefinition, Op, Targets } from "../../core/hooks/types"
 import { needsApproval } from "../../core/interventions"
 import type { Json } from "../../core/types"
@@ -35,6 +35,8 @@ export function conditionParts(condition: Condition): Part[] {
 
 const hostOf = (origin: string | undefined) => (origin === undefined ? null : (URL.parse(origin)?.host ?? null))
 
+const secretParts = (place: string, names: string[]): Part[] => (names.length === 0 ? [] : [`。${place}に入れる秘密の値:`, ...names.flatMap((name, i): Part[] => [i === 0 ? " " : "、", { quoted: name }])])
+
 const joined = (items: Part[][], by: string): Part[] => items.flatMap((item, i) => (i === 0 ? item : [by, ...item]))
 
 /** 読み下しの行。定義だけから決まる */
@@ -44,7 +46,6 @@ export function readDefinition(definition: HookDefinition, targets: Targets): Re
   const paths = [...new Set(actionPaths(action))]
   const outside = paths.filter((path) => !isSecret(path) && !OWN_VALUES.some((own) => path.startsWith(own)))
   const own = paths.filter((path) => OWN_VALUES.some((value) => path.startsWith(value)))
-  const secrets = paths.filter(isSecret).map((path) => path.slice("secret.".length))
 
   const when: Part[] =
     "schedule" in trigger
@@ -78,7 +79,8 @@ export function readDefinition(definition: HookDefinition, targets: Targets): Re
         host === null ? "送り先は設定に無い" : `送り先は${host}`,
         ...(outside.length === 0 ? ["。外から来た値になりうるものは入れない"] : ["。外から来た値になりうるもの:", ...outside.flatMap((path, i): Part[] => [i === 0 ? " " : "、", { code: path }])]),
         ...(own.length === 0 ? [] : ["。Observationの値:", ...own.flatMap((path, i): Part[] => [i === 0 ? " " : "、", { code: path }])]),
-        ...(secrets.length === 0 ? [] : ["。headerに入れる秘密の値:", ...secrets.flatMap((name, i): Part[] => [i === 0 ? " " : "、", { quoted: name }])]),
+        ...secretParts("header", secretNames(Object.values(action.headers ?? {}))),
+        ...secretParts("path", secretNames([action.path])),
       ],
     },
     {

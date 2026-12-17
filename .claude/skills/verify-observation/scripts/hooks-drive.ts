@@ -1,10 +1,11 @@
 // hooks-local.sh が場面ごとに呼ぶ。webhook、API、tick を送り、起きたこと（偽の宛先が受けた要求、D1 の行、API の応答）を facts.json に書く。良し悪しは hooks-check.ts が決める。
 // 使い方: bun hooks-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
 import { readFileSync, writeFileSync } from "node:fs"
+import { open } from "./screen-lib"
 import { ACTIVE, addHook, api, app, base, callsOf, close, DAY, db, executions, finish, hookRow, HOUR, MINUTE, must, one, out, patch, play, refusal, rest, retire, rows, run, save, scene, settle, statuses, tick, ticks, until, webhook, WEBHOOK_SECRET, type Call, type Facts, type Issue, type Row } from "./drive-lib"
 
 const SECRETS = {
-  dest: { token: "fake-dest-token" },
+  dest: { token: "fake-dest-token", room: "998877665544332211", path_token: "tok_PATH-fake_0123456789", wide: "x/path-secret-refused" },
   guarded: { token: "fake-guarded-token" },
   yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
 }
@@ -512,6 +513,29 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     f.tooLarge = [(await api("POST", "/api/events", large)).status, chunked.status]
     f.refusedRows = rows("SELECT 1 FROM observation_events WHERE dedup_key LIKE 'x-%'").length
     retire(hook.id)
+  },
+
+  async "path-secret"(f) {
+    const template = "/path-secret/{{secret.room}}/{{secret.path_token}}/echo-url?wait=true"
+    const hook = await addHook(issueHook("path-secret", template))
+    const refused = await addHook(issueHook("path-secret-wide", "/path-secret/{{secret.wide}}/s201"))
+    await webhook({ repo: "example/path-secret" })
+    await webhook({ repo: "example/path-secret-wide" })
+    await settle(hook.id, refused.id)
+    const [sent] = executions(hook.id)
+    const [wide] = executions(refused.id)
+    const read = (await must("GET", `/api/executions/${encodeURIComponent(sent.id)}`)).execution
+    const pages = [`/hooks/${hook.id}`, `/executions/${encodeURIComponent(sent.id)}`, `/executions/${encodeURIComponent(wide.id)}`, "/hooks", "/settings"]
+    const opened = await Promise.all(pages.map(open))
+    Object.assign(f, {
+      origin: calls("/path-secret").map((c) => `http://${c.headers.host}`)[0] ?? null,
+      received: calls("/path-secret").map((c) => [c.method, c.path, c.headers.authorization]),
+      stored: [JSON.parse(sent.request).path, (await must("GET", `/api/hooks/${hook.id}`)).hook.definition.action.path, read.request.path],
+      result: [sent.status, sent.response_status, JSON.parse(read.responseExcerpt).url],
+      refused: Object.values(one("SELECT status, error_code, error, attempts FROM executions WHERE id = ?", wide.id)),
+      pages: opened.map((page, i) => [pages[i].split("/")[1], page.status, page.html.includes("{{secret.path_token}}")]),
+    })
+    retire(hook.id, refused.id)
   },
 
   async watch(f) {

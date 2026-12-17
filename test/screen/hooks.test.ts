@@ -105,6 +105,11 @@ describe("読み下し", () => {
       limits: "1時間に20回まで始める。1回の実行で3回まで送る",
     })
   })
+  test("path に入れる秘密の値は、header の分と分けて出す", () => {
+    const path = "/{{secret.room}}/{{secret.token}}"
+    expect(lines({ ...definition, action: { ...definition.action, path, body: { text: "固定" } } }).outbound).toBe("送り先はnotify.example.com。外から来た値になりうるものは入れない。headerに入れる秘密の値: 「token」。pathに入れる秘密の値: 「room」、「token」")
+    expect(lines({ ...definition, action: { ...definition.action, path, headers: undefined, body: { text: "固定" } } }).outbound).toBe("送り先はnotify.example.com。外から来た値になりうるものは入れない。pathに入れる秘密の値: 「room」、「token」")
+  })
   test("宛先の設定の承認、policy の承認、時刻、待ち、追う、クールダウン", () => {
     expect(lines({ ...definition, action: { ...definition.action, target: "guarded" } }).approval).toBe("送る前に人の承認を待つ（宛先の設定）")
     expect(lines({ ...definition, policy: { approval: true } }).approval).toBe("送る前に人の承認を待つ（policy.approval）")

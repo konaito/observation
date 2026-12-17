@@ -6,7 +6,7 @@ Event を積んだ後、毎分の Cron（`crons/tick.ts`）が Hook の条件と
 
 - 発火: `observation_events` の行を `jobs` の `dispatch` の位置から順に読み、実行を `executions` に1行作る。id は `<Hook>:<Event>` なので、同じ組の行は2つできない。有効にする前の Event では動かない
 - きっかけ: Event の type、Event の後の待ち（`delayMinutes`）、時刻（`schedule`）。待つ Hook は、時刻が来たときの Resource で `resource.` の条件を見る
-- 送信: 秘密の値は送る直前に header へ差し込む。`executions` の要求には `{{secret.<名前>}}` のまま残り、応答の先頭に出た値は `***` にする。転送は追わない
+- 送信: 秘密の値は送る直前に header と path へ差し込む。`executions` の要求には `{{secret.<名前>}}` のまま残り、応答の先頭に出た値は `***` にする。path に入れた値だけは `{{secret.<名前>}}` に戻す。path に入れる値は英数字と `. _ ~ : -` だけで、ほかの文字があれば送らずに `config` で失敗にする。転送は追わない
 - やり直し: 5xx、つながらない、10秒の時間切れは1分と5分を空けて3回まで。429 は `Retry-After` まで Hook を止め、回数に数えない。そのほかの 4xx は1回で `failed`
 - 停止: 3件続けて失敗するか、1時間の上限（`maxPerHour`）に達すると Hook を止め、残りを `cancelled` にし、`hook.stopped` の Event を1行書く。人が止めたときは Event を書かない
 - 承認: 設定の `targets.<名前>.approval` か Hook の `policy.approval` が `true` なら、組み立てた要求を `waiting`（`approval` は `pending`）で止め、`interventions` に1行作る。人が approve した後の tick で、その要求をそのまま送る。reject なら `cancelled`（`rejected_by_person`）。2回目の答えは 409 と先の答えを返す。答えの無いまま止めた実行を `retry` すると、承認待ちに戻る
