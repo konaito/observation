@@ -397,7 +397,10 @@ describe("実行から生まれた Event は、元のきっかけまでさかの
     // 設定から外した source が causedBy を付けて送った Event を、鎖の途中に置く
     add(false, add(false, add(false, chat, "removed", "removed"), "after-removed"), "after-removed-twice", "ci")
     add(false, add(false, chat, "crossed", "ci", "mail:t1"), "after-crossed")
-    add(false, chat, "no-row", "ci", "removed:r1")
+    // resources に行が無い Resource は、id の最初の : の前の source だけで決める
+    add(false, chat, "no-row-removed", "ci", "removed:r1")
+    add(false, chat, "no-row-mail", "ci", "mail:none")
+    add(true, chat, "no-row-chat", "ci", "chat:C0123456789/none")
     for (const [id, shown] of Object.entries(ids)) if (id.split(":")[1].match(/removed|crossed|no-row|posted/)) addIntervention(w.db, id, shown ? "shown" : SECRET_QUESTION, shown ? "shown" : SECRET_ANSWER)
     const derived = Object.fromEntries(Object.entries(ids).map(([id, shown]) => [id, addEvent(w.db, { source: "execution", type: "execution.failed", cause: id, after: { error: shown ? "shown" : SECRET_SUBJECT } })]))
 
