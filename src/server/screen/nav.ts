@@ -11,7 +11,7 @@ export const SCREENS: ScreenEntry[] = [
   { name: "executions", path: "/executions", label: "実行", ready: true },
   { name: "events", path: "/events", label: "Event", ready: false },
   { name: "resources", path: "/resources", label: "Resource", ready: false },
-  { name: "settings", path: "/settings", label: "設定", ready: false },
+  { name: "settings", path: "/settings", label: "設定", ready: true },
 ]
 
 const at = (path: string) => (id: string | number) => `${path}/${encodeURIComponent(id)}`

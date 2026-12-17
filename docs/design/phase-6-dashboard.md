@@ -473,7 +473,7 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 | --- | --- | --- |
 | 足りないもの | 下の節の「無い」「形が違う」「止まった」を集めた一覧 | それぞれの行の直し方 |
 | Source | `GET /api/sources`（#53）と同じ値。id、種類、状態、取得範囲、保持の日数、最後に受けた時刻、最後の失敗 | 止まったSourceは、設定か認証の値を直してデプロイすると、次の処理で動き直す（Phase 4の11章） |
-| 宛先 | `targets`の名前、origin、承認が要るか、その宛先を使う有効なHook、Hookが使う秘密の値の名前と有無 | 設定の`targets`、`bunx void secret put HOOK_SECRETS` |
+| 宛先 | `targets`の名前、origin、承認が要るか、その宛先を使う有効なHookと`watches`、その2つが使う秘密の値の名前と有無。有効なHookが使うのに`targets`に無い宛先も出す | 設定の`targets`、`bunx void secret put HOOK_SECRETS` |
 | 秘密の値 | secretの名前、使う所、ある／無い／形が違う | `bunx void secret put <名前>` |
 | AI | モデル、きょうの回数と額、上限、止めているか（#75） | 設定の`ai`、`AI_API_KEY` |
 | Access | チームのドメインと`aud`があるか、トークンの種類ごとの数 | 設定の`access` |
@@ -482,6 +482,10 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 - 形が違うかは、いまの`readCredential`と`hook-env.ts`の検査で見る。どちらの誤りの文も値を含まない
 - 使う所が無いsecretは、無くても「足りないもの」に入れない。Sourceを設定していない導入で、`SOURCE_GOOGLE`が無いと言わないためである
 - 有効なHookの定義にある`{{secret.<名前>}}`を集め、`HOOK_SECRETS`に無い名前を「足りないもの」に出す。送るときに初めて分かる失敗を、先に見せる
+- `watches`の`headers`が使う名前も、同じように出す。読むときに初めて失敗するためである。どのHookか、どの`watches`が使うかを行に書く
+- 有効なHookの宛先が設定の`targets`に無いときも「足りないもの」に出す。行にはHookの名前、消えた宛先の名前、Hookの画面へのリンクを置く。直し方は、`targets`に戻すか、Hookを止めることである
+- `HOOK_SECRETS`の形が違うときは、名前ごとに出さず、`HOOK_SECRETS`の1行にまとめる
+- 失敗が続いているだけのSourceは「足りないもの」に入れない。間隔を空けて自分で読み直すためである。Sourceの節と`/overview`に出る
 - サービストークンのclient idは出さない。数だけを出す。設定ファイルで読めば足りる
 
 ## 11. 無料プランの枠
