@@ -11,8 +11,9 @@ issue に `yonabe` ラベルを付けると、受け口（`routes/webhook/github
 - `yonabe` の設定が無ければ、行も残さず何もしない。設定があって秘密の値が無いと `unconfigured` を残して呼ばない
 - 理由に残す文（応答の本文、Access の転送先、つながらないときの文、`/item` で読み直した run の error）に、送った秘密の値（`YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN`）があれば `***` に伏せる。切る前に伏せる。値が無ければ文は変わらない
 - `yonabe.hook`（vars の `YONABE_HOOK`）があると、受け口は `pending` の行を書いて Yonabe を呼ばない。秘密の値の有無は見ない。頼まない理由（`skipped`）の行は今までどおり。`/item` を開いたとき、Hook の実行（id は `<hook>:<Event の id>`）が終わっていれば、`pending` の行に1回だけ写す。終わっていない実行と実行の無い行は、D1 に書かず、行の `data-hook` に状態の名前、理由の欄に文言を出す。対応は `docs/design/phase-3-executions.md` の7.3、コードは `src/server/yonabe-hook.ts`
+- `data-hook` の `held` は、429 で止め置いた実行（`status` が `pending` で、`due_at` が `expires_at` と同じ）で、理由の欄は「429 で止め置いている。429 を受けた1件が送れたら、順に戻して送る」。止め置いた間に組み立てられなかった実行（`error_code` が `template`）は、同じ `held` で「429 で止め置いている。429 を受けた1件が送れたら、戻して失敗にする」。`judging` は AI の判定待ちの `waiting`（`approval` が無く、`due_at` が `expires_at` と同じ）で、「AI の判定待ち。当てはまると答えるまで送らない」。どちらの `due_at` も期限の時刻なので、時刻を出さない。見分けは実行の画面と同じ `isHeld` と `isJudging`（`src/server/screen/words.ts`）。`/item` の行に `data-held` と `data-judging` は付かない
 - PR: `pull_request` の `head.ref` が run の `branch`（`yonabe/issue-N-xxxxxx`）なら、その行に PR を結ぶ。`/item` を開いたとき、終わっていない run と PR の無い done を `GET /api/runs/:id` で1回読み直す（5件まで、4秒）
-- 画面: `/item` の `[data-testid=yonabe]` の行。`data-delivery`、`data-outcome`、`data-run-state`、`data-hook`（`yonabe.hook` があって写していない行だけ）、`[data-testid=yonabe-run]`、`[data-testid=yonabe-pr]`
+- 画面: `/item` の `[data-testid=yonabe]` の行。`data-delivery`、`data-outcome`、`data-run-state`、`data-hook`（`yonabe.hook` があって写していない行だけ。止め置きは `held`、AI の判定待ちは `judging`）、`[data-testid=yonabe-run]`、`[data-testid=yonabe-pr]`
 
 ## How to get to it (user POV)
 

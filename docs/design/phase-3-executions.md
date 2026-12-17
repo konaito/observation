@@ -471,6 +471,8 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 - 写した行の`attempts`は、実行の`attempts`にする
 - 文言を出す行は、結果の欄を「Hookに任せた」にし、`data-hook`の属性に状態の名前を入れる。D1には書かない
 - 429で止め置いた`pending`（`due_at`が`expires_at`と同じ。[Phase 2の7.2](phase-2-hooks.md)）は、`held`にし、「429 で止め置いている。429 を受けた1件が送れたら、順に戻して送る」と出す。止めた時刻の前も後も、`error_code`が`limited`や`transient`でも、この文にする。止め置いた行の`due_at`は期限の時刻で、止めた時刻を過ぎても、戻されるまで送らない。送る時刻や「次の tick で送る」と出すと、その時刻に送ると読めるためである。見分けには、`/executions`と同じ`isHeld`を使う（[Phase 6の3.3](phase-6-dashboard.md)）
+- 止め置いた間に組み立てられなかった行（`error_code`が`template`）も`held`にし、「429 で止め置いている。429 を受けた1件が送れたら、戻して失敗にする」と出す。この行は戻された後の処理で、送らずに`template`の失敗で終わるためである
+- AIの判定待ちの`waiting`（`approval`がNULLで、`due_at`が`expires_at`と同じ。[Phase 5の3.3](phase-5-ai.md)）は、`judging`にし、「AI の判定待ち。当てはまると答えるまで送らない」と出す。判定待ちの`due_at`は期限の時刻なので、「<時刻> に送る」と出すと、期限に送ると読めるためである。見分けには、`/executions`と同じ`isJudging`を使う
 
 実行が無いときの文言。上の行から順に当てる。
 
