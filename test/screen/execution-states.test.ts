@@ -131,12 +131,17 @@ test("承認を待つ実行は「承認待ち」のまま。期限と送る予�
 
 test("3つの待ちを分けて数える。文の数は、分ける前と同じ", async () => {
   const w = world()
-  const [timed, judged, asked] = [await w.hook({ delayMinutes: 60 }), await w.hook({ question: QUESTION }), await w.hook({ target: "guarded" })]
-  for (const hookId of [timed, judged, judged, asked, asked, asked]) await w.fire(hookId)
-  expect(countsIn(await w.html("/overview"))).toEqual([["waiting", "pending", "3"], ["waiting", "true", "2"], ["waiting", null, "1"]])
+  const [both, timed, asked] = [await w.hook({ delayMinutes: 60, question: QUESTION }), await w.hook({ delayMinutes: 60 }), await w.hook({ target: "guarded" })]
+  for (let i = 0; i < 2; i += 1) await w.fire(both)
+  w.later(HOUR)
+  await w.prepare()
+  for (const hookId of [both, timed, timed, asked]) await w.fire(hookId)
+  expect(countsIn(await w.html("/overview"))).toEqual([["waiting", "pending", "1"], ["waiting", "true", "2"], ["waiting", null, "3"]])
   expect(w.counts()).toEqual({ batches: 2, statements: 8 })
-  expect(countsIn(await w.html(`/hooks/${judged}`))).toEqual([["waiting", "true", "2"]])
+  expect(countsIn(await w.html(`/hooks/${both}`))).toEqual([["waiting", null, "1"], ["waiting", "true", "2"]])
   expect(w.counts()).toEqual({ batches: 2, statements: 10 })
+  await w.html("/events/1")
+  expect(w.counts()).toEqual({ batches: 2, statements: 5 })
 })
 
 /** 「送った要求」の節。unsent は送っていない理由の印、link は AI の判定の節へのリンク */
