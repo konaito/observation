@@ -628,6 +628,102 @@ describe("費用と回数の上限（5.1）", () => {
   })
 })
 
+describe("429 と 529 は上限に数えない（3.5、5.1）", () => {
+  type World = Awaited<ReturnType<typeof world>>
+  /** 毎分の tick と同じく、送信の段の EXPIRED を流し、段を動かす tick だけ判定の段を流す。stop が true になった tick で止める */
+  async function tickUntil(w: World, end: number, stop: () => boolean = () => false) {
+    while (w.clock.t < end) {
+      w.clock.t += MINUTE
+      await w.exec.batch([{ sql: EXPIRED, params: Array(5).fill(w.clock.t) }])
+      if (await w.due()) await w.judge()
+      if (stop()) return
+    }
+  }
+  const rateLimited = (w: World, afterMs: number) => w.useJudge(() => ({ kind: "paused", until: w.clock.t + afterMs, detail: "429" }))
+
+  test("retry-after の無い 429 が続いても、250分で judge_limited にならず、24時間で expired になる。台帳に残さず、回数と額に数えない", async () => {
+    const w = await world()
+    const judge = rateLimited(w, 5 * MINUTE)
+    const id = w.event()
+    await w.dispatch()
+    await w.judge()
+    await tickUntil(w, now + 260 * MINUTE)
+    expect(w.execution(id)).toMatchObject({ status: "waiting", error_code: null })
+    expect(w.judgment(id)).toMatchObject({ state: "queued", attempts: 0, outcome: null })
+    expect([await readHookCalls(w.exec, w.hookId, w.clock.t), await readUsage(w.exec, w.clock.t)]).toMatchObject([0, { calls: 0, costNusd: 0 }])
+    expect(w.calls()).toEqual([])
+    await tickUntil(w, now + DAY + 30 * MINUTE)
+    expect(w.execution(id)?.status).toBe("expired")
+    expect(w.judgment(id)).toMatchObject({ state: "done", outcome: "cancelled", model: null, cost_nusd: null })
+    expect(judge.calls).toHaveLength(51)
+    expect(w.stopped().map((e) => e.dedup_key)).toEqual(["stopped:rate_limited:-:2027-01-15"])
+  })
+
+  test("retry-after が0の 429 が続くと、止めを5、10、20、30分と延ばし、続く間は1件ずつ呼ぶ。24時間の最悪は52回", async () => {
+    const w = await world()
+    const judge = rateLimited(w, 0)
+    const ids = [w.event(), w.event("2件目")]
+    await w.dispatch()
+    await w.judge()
+    expect(judge.calls).toHaveLength(2)
+    const pauses: number[] = []
+    for (let i = 0; i < 6; i++) {
+      const before = judge.calls.length
+      await tickUntil(w, now + DAY, () => judge.calls.length > before)
+      pauses.push((w.job()?.next_at ?? 0) - w.clock.t)
+      expect(judge.calls.length - before).toBe(1)
+    }
+    expect(pauses).toEqual([5, 10, 20, 30, 30, 30].map((m) => m * MINUTE))
+    await tickUntil(w, now + DAY)
+    expect(ids.map((id) => w.execution(id)?.status)).toEqual(["expired", "expired"])
+    expect(judge.calls).toHaveLength(52)
+    expect(w.calls()).toEqual([])
+  })
+
+  test("相手が直れば、いまの止めが明けた tick で1件、その次の tick から2件ずつ判定する", async () => {
+    const w = await world()
+    rateLimited(w, 0)
+    const ids = [w.event(), w.event("2件目"), w.event("3件目")]
+    await w.dispatch()
+    await w.judge()
+    await tickUntil(w, now + 120 * MINUTE)
+    const resumeAt = w.job()?.next_at ?? 0
+    expect(resumeAt - w.clock.t).toBeLessThanOrEqual(30 * MINUTE)
+    const fixed = w.useJudge(() => yes())
+    await tickUntil(w, now + DAY, () => fixed.calls.length > 0)
+    expect(w.clock.t).toBe(resumeAt)
+    expect(ids.map((id) => w.execution(id)?.status).sort()).toEqual(["pending", "waiting", "waiting"])
+    await tickUntil(w, w.clock.t + MINUTE)
+    expect(ids.map((id) => w.execution(id)?.status)).toEqual(["pending", "pending", "pending"])
+    expect(w.job()).toMatchObject({ next_at: resumeAt })
+    expect([await readHookCalls(w.exec, w.hookId, w.clock.t), w.calls().map((c) => c.cost_nusd)]).toEqual([3, Array(3).fill(costOf(USAGE, PRICE))])
+  })
+
+  test("時間切れは今のとおり予約した額で数え、429 だけを数えない", async () => {
+    const w = await world()
+    const answers: JudgeAnswer[] = [{ kind: "retry", detail: "時間切れ" }, { kind: "paused", until: now + 2 * MINUTE, detail: "429" }]
+    w.useJudge((_, n) => answers[n - 1])
+    const id = w.event()
+    await w.dispatch()
+    await w.judge()
+    w.clock.t = now + MINUTE
+    await w.judge()
+    expect(w.judgment(id)).toMatchObject({ state: "queued", attempts: 1, error: "429" })
+    expect(w.calls().map((c) => [c.state, c.cost_nusd, c.error])).toEqual([["done", costCeiling(PRICE), "時間切れ"]])
+    expect([await readHookCalls(w.exec, w.hookId, w.clock.t), await readUsage(w.exec, w.clock.t)]).toMatchObject([1, { calls: 1, costNusd: costCeiling(PRICE) }])
+  })
+
+  test("/test の judge が 429 を受けても、台帳に残さず、額を0で返し、段を止める", async () => {
+    const w = await world()
+    rateLimited(w, 10 * MINUTE)
+    const id = w.event()
+    const [tried] = await tryHook(w.exec, w.deps, { id: w.hookId, definition: definitionOf() }, id, { judge: true })
+    expect(tried.judgment).toMatchObject({ state: "judged", outcome: "failed", error: "429", costUsd: 0 })
+    expect(w.calls()).toEqual([])
+    expect(w.job()).toMatchObject({ next_at: now + 10 * MINUTE })
+  })
+})
+
 describe("判定を通らずに送られる道（3.6の表）", () => {
   test("/test は既定では AI を呼ばずに未判定を返し、要求は true のときに送る形を返す", async () => {
     const w = await world()
