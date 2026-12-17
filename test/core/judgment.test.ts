@@ -908,8 +908,7 @@ async function until(condition: () => boolean): Promise<void> {
 }
 
 describe("重なった tick（5.3）", () => {
-  // 2本の tick の予約と結果の batch の順を、答えを返す順で入れ替える。どの順でも、回数と額の上限を超えない
-  test("予約の batch を2本の tick で入れ替えて流しても、全体と Hook ごとの回数と額の上限を超えない", async () => {
+  test("1本目の tick の答えが届く前に2本目が予約し、結果をどちらが先に書いても、全体と Hook ごとの回数と額の上限を超えない", async () => {
     const ceiling = costCeiling(PRICE)
     const limitsList: Partial<JudgeLimits>[] = [{ callsPerDay: 3 }, { callsPerHookPerDay: 2 }, { usdPerDay: (ceiling * 3) / 1e9 }]
     for (const limits of limitsList)
