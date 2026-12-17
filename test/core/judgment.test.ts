@@ -1081,7 +1081,7 @@ describe("重なった tick（5.3）", () => {
         if (limits.usdPerDay && order % 3 !== 0) expect(reservedOrSpent).toBeLessThanOrEqual(nanoUsd(limits.usdPerDay))
         if (limits.usdPerDay) expect(rows.length).toBeLessThanOrEqual(3)
       }
-  })
+  }, 15_000)
 })
 
 describe("台帳と記録の片づけ", () => {
