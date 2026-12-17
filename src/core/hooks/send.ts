@@ -11,6 +11,7 @@ const HOUR = 60 * MINUTE
 // 判定の段に問い合わせ2回と外への要求2回を回すため、8から減らした。1時間に300件の上限は変わらない（docs/design/phase-5-ai.md の12章）
 export const SENDS_PER_TICK = 6
 export const PARALLEL_SENDS = 3
+export const RELEASE_PER_TICK = SENDS_PER_TICK
 export const START_WITHIN_MS = 40 * SECOND
 export const LEASE_MS = 30 * SECOND
 export const SEND_TIMEOUT_MS = 10 * SECOND
@@ -49,7 +50,7 @@ WHERE ${ACTIVE} AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR 
 
 const STARTED = `SELECT hook_id FROM executions WHERE started_at > ? LIMIT ${HOURLY_TOTAL + 1}`
 
-const LIMITS = `SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour
+const LIMITS = `SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour, h.paused_until
 FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.enabled = 1`
 
 export const claimSql = (overHourlyLimit: number) => `UPDATE executions SET status = 'sending', attempts = attempts + 1, lease_until = ?, started_at = coalesce(started_at, ?), updated_at = ?
@@ -101,10 +102,24 @@ ON CONFLICT(source, dedup_key) DO NOTHING`
 export const CANCEL = `UPDATE executions SET status = 'cancelled', error_code = ?1, finished_at = ?2, updated_at = ?2
 WHERE ${ACTIVE} AND hook_id = ?3 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?3) = 0`
 
-// 送れない pending を、送る時刻の来た行の索引の範囲から外す（docs/design/phase-2-hooks.md の7.2、8.3）
-const SHIFT_PAUSED = `UPDATE executions SET due_at = ?1, updated_at = ?2
-WHERE ${ACTIVE} AND hook_id = ?3 AND status = 'pending' AND due_at < ?1
+// 送れない pending を、送る時刻の来た行の索引の範囲から外す（docs/design/phase-2-hooks.md の7.2、8.3）。
+// paused_until へ送ると、429 が続く間、止めた時刻が来るたびに溜まった全部を書き換える（#55）
+const HOLD_PAUSED = `UPDATE executions SET due_at = expires_at, updated_at = ?2
+WHERE ${ACTIVE} AND hook_id = ?3 AND status = 'pending' AND due_at < ?1 AND due_at < expires_at
   AND EXISTS (SELECT 1 FROM executions WHERE id = ?4 AND status = 'pending' AND error_code = 'limited' AND attempts = ?5 AND updated_at = ?2 AND lease_until IS NULL)`
+
+// 止め置いた行を戻すのは、429 を受けた行を宛先が受け付けた後にする。戻した行が送られずに残っている数も、Hook ごとに区切る（7.2）。
+// 区切りを全部の Hook で1つにすると、先に並んだ Hook が毎回取り、ほかの Hook の送信が遅れる
+const RELEASE_HELD = `UPDATE executions SET due_at = ?2, updated_at = ?1
+WHERE id IN (
+  SELECT id FROM executions
+  WHERE ${ACTIVE} AND hook_id = ?3 AND status = 'pending' AND due_at > ?1 AND due_at = expires_at
+    AND EXISTS (SELECT 1 FROM hooks WHERE id = ?3 AND enabled = 1 AND paused_until = ?2)
+    AND NOT EXISTS (SELECT 1 FROM executions b
+      WHERE b.${ACTIVE} AND b.hook_id = ?3 AND b.status IN ('pending', 'sending') AND b.due_at <= ?2 AND b.error_code = 'limited')
+    AND (SELECT count(*) FROM executions b
+      WHERE b.${ACTIVE} AND b.hook_id = ?3 AND b.status IN ('pending', 'sending') AND b.due_at <= ?2) < ${RELEASE_PER_TICK}
+  ORDER BY due_at LIMIT ${RELEASE_PER_TICK})`
 
 const HOURLY_STOP = `UPDATE hooks SET enabled = 0, stopped_reason = 'hourly_limit', stopped_at = ?1
 WHERE id = ?2 AND enabled = 1
@@ -267,9 +282,11 @@ function resultStatements(claimed: Claimed, outcome: Outcome, run: AcceptedRun |
   // 取り消しの文は Hook が有効でもその Hook の動いている行を全部たどるので、失敗のときだけ入れる（15.6）
   const stoppedEventAt = countsAsFailure ? statements.length : null
   if (countsAsFailure) statements.push(...stopStatements(claimed.hook_id, now, { executionId: claimed.id, errorCode: outcome.errorCode ?? "rejected" }, "hook_stopped"))
-  if (outcome.pausedUntil !== null) statements.push({ sql: SHIFT_PAUSED, params: [outcome.pausedUntil, now, claimed.hook_id, claimed.id, attempts] })
+  if (outcome.pausedUntil !== null) statements.push({ sql: HOLD_PAUSED, params: [outcome.pausedUntil, now, claimed.hook_id, claimed.id, attempts] })
   return { statements, stoppedEventAt }
 }
+
+type HookLimit = { id: string; max_per_hour: number | null; paused_until: number | null }
 
 type Budget = { claims: number; claiming: number; total: number; perHook: Map<string, number>; limits: Map<string, number>; overLimit: Set<string> }
 
@@ -287,7 +304,7 @@ async function sweep(exec: Executor, deps: HookDeps, now: number): Promise<Budge
     claiming: 0,
     total: started.rows.length,
     perHook,
-    limits: new Map((limits.rows as { id: string; max_per_hour: number | null }[]).map((r) => [r.id, r.max_per_hour ?? HOURLY_DEFAULT])),
+    limits: new Map((limits.rows as HookLimit[]).map((r) => [r.id, r.max_per_hour ?? HOURLY_DEFAULT])),
     overLimit: new Set(),
   }
   for (const [hookId, limit] of budget.limits) if ((perHook.get(hookId) ?? 0) >= limit) budget.overLimit.add(hookId)
@@ -299,6 +316,9 @@ async function sweep(exec: Executor, deps: HookDeps, now: number): Promise<Budge
     stops.push({ at: statements.length, hookId: row.hook_id, reason: "consecutive_failures" })
     statements.push(...stopStatements(row.hook_id, now, { executionId: row.id, errorCode: "lost" }, "hook_stopped"))
   }
+  // 1時間の上限で止める文より前に置く。戻した行が送る時刻の来た新しい実行になり、上限に達した Hook を今までどおり止める
+  for (const { id, paused_until } of limits.rows as HookLimit[])
+    if (paused_until !== null && paused_until <= now) statements.push({ sql: RELEASE_HELD, params: [now, paused_until, id] })
   for (const hookId of budget.overLimit) {
     statements.push({ sql: HOURLY_STOP, params: [now, hookId] })
     stops.push({ at: statements.length, hookId, reason: "hourly_limit" })

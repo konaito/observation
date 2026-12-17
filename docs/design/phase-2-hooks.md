@@ -436,11 +436,30 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 ### 7.2 429と利用上限
 
 - `Retry-After`は、秒の数と日付の両方を読む。無ければ1時間、短くても5分、長くても7日にする
-- `hooks.paused_until`に時刻を書き、それまではそのHookを1件も送らない。止めるきっかけになった実行は`pending`に戻し、回数を減らす
-- 同じ`batch`で、そのHookの`pending`の`due_at`を`paused_until`へ送る。止めている間に判定で作る行も、`due_at`を`paused_until`にする。送る時刻が来たのに送れない行が溜まると、片づけと取る文が、tickのたびにそれを全部読むためである（8.3）
-- 時刻が過ぎたら、待っている分を1件ずつ送る。また429なら、その1件で再び止まる
+- `hooks.paused_until`に時刻を書き、それまではそのHookを1件も送らない。止めるきっかけになった実行は`pending`に戻し、回数を減らし、`due_at`を`paused_until`にする
+- 同じ`batch`で、そのHookのほかの`pending`の`due_at`を`expires_at`にする。この文書では、これを止め置くと呼ぶ。止めている間に判定で作る`pending`も、`due_at`を`expires_at`にして作る。送る時刻が来たのに送れない行が溜まると、片づけと取る文が、tickのたびにそれを全部読むためである（8.3）
+- 止め置いた行の印は、`status`が`pending`で、`due_at`が`expires_at`と同じことである。判定待ちの行（Phase 5）も`due_at`が`expires_at`と同じだが、`status`が`waiting`なので分かれる
+- 時刻が過ぎたら、429を受けた1件だけを先に送る。また429なら、その1件で再び止まる。止め置いた行は書き換えない
+- その1件が送れたら、送信の前の片づけで、止め置いた行を`expires_at`の順に6件ずつ`paused_until`の時刻へ戻す。戻すのは、そのHookの`due_at`が`paused_until`までの`pending`と`sending`が6件より少ないときだけである。戻した行のうち送っていない行は、Hookごとに11件までになる
+- 6は、1回のtickで送る数の上限（`SENDS_PER_TICK`）と同じである。戻す速さが送る速さの上限と同じなので、戻す側が送るのを遅らせない。数はHookごとに数えるので、溜まったHookが2つあっても、どちらも同じtickに戻して送る
+- 戻した行は`due_at`が`paused_until`なので、時刻が明けた後に判定で作った行より先に送る。戻した行がまた429を受けたら、まだ送っていない戻した行をまた止め置く。戻した行のうち止め置き直すのは11件までである。時刻が明けた後に判定で作った行も、このときに1回だけ止め置く
+- 溜まった数が`maxPerHour`より多いと、戻した行を送る間に1時間の上限に達し、今までどおりHookを止めて残りを取り消す（8.1）
 - 待っている間に24時間を過ぎた実行は送らない。長い停止の後に古い要求がまとめて送られないようにするためである。取る文が`expires_at`を見るので、送る時刻の前でも送られない。`expired`に書き換えるのは、送る時刻が来た後である（付録A）。期限の判定を、送る時刻の来た行だけの索引の範囲で行うためである（8.3）
+- 止め置いた行は、`due_at`が`expires_at`なので、期限の時刻に送る時刻を迎えて`expired`になる。溜まった数が多く、期限までに送り切れない分も、今までと同じく`expired`になる
 - 同じ宛先のほかのHookは止めない。それぞれが1回ずつ429を受けて止まる
+- APIの`run`と`retry`（4.6）、人の承認（Phase 3）、AIの判定（Phase 5）が`pending`にする行は、今までどおり`due_at`を`paused_until`にする。時刻が来ると、429を受けた1件と一緒に先に送る。そこでまた429なら、そのときに止め置く
+
+止めたHookの行を止め置く形は、#55で決めた。前の形は、止めたHookの`pending`の`due_at`を`paused_until`へ送っていた。止めた時刻が来ると、そのHookの行が全部送る時刻を迎える。1件目がまた429なら、全部の`due_at`を次の`paused_until`へ書き換える。止まっている間に1万件のEventが来ると、手元のD1で、1回のtickに30,010行を書いた（15.8）。止める時間が1時間なら、これが1日に24回起きうる。D1の無料プランで書ける行は、1日10万行である。
+
+選べる形は3つあった。宛先が直ったら溜まった分を今までどおり送ることと、宛先が直らない間も書く行が上限で止まることの2つで比べた。
+
+| 形 | 宛先が直った後 | 宛先が直らない間の書く行 |
+| --- | --- | --- |
+| Hookごとの`pending`の数に上限を置き、超えたらHookを止める | Hookを止めると待っている行を取り消すので、溜まった分を送らない | 上限の数までになる |
+| 1回に書き換える数を区切り、残りは次のtickで書き換える | 今までどおり送る | 1回のtickの量は区切れる。429のたびに全部を書き換えるので、1日の量は減らない。書き換えを待つ行は、送る時刻が来たのに送れない行になり、取る文がtickのたびに読む（8.3） |
+| 戻ったときに1件だけを先に送る | 今までどおり送る | 429が続く間は、1件の実行とHookの1行だけを書く |
+
+3つ目を採り、2つ目の区切りを、止め置いた行を戻すほうに使う。1つ目は溜まったEventを失う。2つ目だけでは1日の量が減らない。3つ目だけでは、宛先が直ったときに、溜まった全部を1回のtickで戻すことになる。
 
 宛先ごとに止める案もある。状態の表がもう1つ要り、減る呼び出しはHookの数だけなので、採らない。
 
@@ -560,7 +579,7 @@ REQ-22のクールダウンと、金額の予算は作らない。前者は1時�
 | Polling | 2つまで。取り合いの1、結果の書き込みが1つに1。書けなかったときは、理由を書く1を足す | 5 |
 | 判定 | Event50件まで。読む1、payloadを10件ずつ5、Resourceの1、detailの1、書く1 | 9 |
 | `waiting`の判定 | 10件まで。読む1、payloadの1、Resourceの1、detailの1、書く1 | 5 |
-| 送る前の片づけと、件数の読み取り | 片づけと件数の1、`lost`で終えた実行のHookと上限に達したHookを止める1（Hookが複数でも1つの`batch`にする） | 2 |
+| 送る前の片づけと、件数の読み取り | 片づけと件数の1、`lost`で終えた実行のHookを止め、429が明けたHookの止め置いた行を戻し、上限に達したHookを止める1（Hookが複数でも1つの`batch`にする） | 2 |
 | 送信 | 10件まで。取る1、結果の1 | 20 |
 | 失敗の理由を書く | 前のtickと変わったときだけ | 1 |
 | 合計 | | 47 |
@@ -585,7 +604,8 @@ Resourceとdetailを別に数えるのは、detailを`SourceReader.details`が�
 | `WHERE <ACTIVE> AND status = 'sending' AND lease_until < ?`のように、`due_at`の範囲が無い文 | 動いている行の索引の全部か、表の全部を読む。`waiting`の数だけ毎回読む | `due_at <= ?`を足す。送信中の行は、取った時点で`due_at`を過ぎている |
 | 取り消しの文を、結果を書くたびに流す | Hookが有効でも、そのHookの動いている行を全部たどる | 結果が`failed`のときだけ`batch`に入れる |
 | `hook_id IN (SELECT id FROM hooks WHERE id = ? AND enabled = 0)` | ANALYZEの統計があると、表を全部読む計画に変わった | 使わない |
-| 429で止めたHookの`pending`を、`due_at`のまま残す | 送る時刻が来たのに送れない行を、片づけと取る文がtickのたびに読む。`(hook_id, due_at)`の索引では、取る文の読む量が行の数の2乗になった | 止めるときに`due_at`を`paused_until`へ送る（7.2）。索引は`(hook_id, status, due_at)`にする |
+| 429で止めたHookの`pending`を、`due_at`のまま残す | 送る時刻が来たのに送れない行を、片づけと取る文がtickのたびに読む。`(hook_id, due_at)`の索引では、取る文の読む量が行の数の2乗になった | 止めるときに`due_at`を`expires_at`にして止め置く（7.2）。索引は`(hook_id, status, due_at)`にする |
+| 429で止めたHookの`pending`の`due_at`を、`paused_until`へ送る | 止めた時刻が来ると全部が送る時刻を迎え、次の429で全部を書き換える。1万行で、1回のtickに30,010行を書いた（15.8） | 止め置き、時刻が来たら429を受けた1件だけを先に送る。止め置いた行は、Hookごとに6件ずつ戻す（7.2） |
 
 数は15.6にある。どれも、`waiting`の無いデータでは差が出ない。テストは`waiting`を10万行入れたデータで見る（14.1）。
 
@@ -1070,6 +1090,10 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 - 10.2のpathの食い違いは、Honoだけで確かめた。Voidの開発サーバーでは確かめていない
 - `lost`と`expired`の文は、送る時刻の来た動いている行を全部たどる。429の行は7.2で外したが、全体の上限（8.1）で送れない間の`pending`は残る。その数は、その間に合ったEventの数までである。多いときの読む行の量は測っていない
 - Hookを止めたときの取り消しは、1つの文でそのHookの動いている行を全部書き換える。D1は、数十万行を書き換える1つの文を実行の上限で断る（D1のLimits）。`waiting`が数十万行あるHookを止めたときの動きは確かめていない
+- 止め置いた行も、Hookを止めたときの取り消しで全部を書き換える。止め置いた行が`maxPerHour`より多いと、宛先が直った後に1時間の上限で止まるので、この取り消しが1回起きる。1万行なら、手元のD1で約3万行を書く見込みである。測ってはいない
+- AIの判定（Phase 5）、人の承認、APIの`run`と`retry`が止めている間に`pending`にした行は、止め置かずに`paused_until`へ並ぶ（7.2）。判定のあるHookで止めている間に1万件が来ると、時刻が来た後の429で1回だけ約1万行を止め置く。その後の429では書き換えない。15.8の測定は判定の無いHookだけで、この場面は測っていない
+- 止め置いた行は、どれも`expires_at`に送る時刻を迎える。同じ頃に作った行が多いと、期限が来た1回のtickでまとめて`expired`に書き換える。1万行なら、索引の行を含めて約3万行を書く見込みである。直す前の版でも、期限の来た行は同じように書き換えていた
+- 一度429で止まったHookは、`paused_until`が過去の時刻のまま残る。そのHookがある間は、送信の前の片づけが、止め置いた行を戻す文のために、tickごとに2つ目の`batch`を流す。D1の問い合わせはtickごとに1回増える。8.2の最も多いときの数は変わらない
 
 ### 15.6 見直しで確かめたこと
 
@@ -1136,6 +1160,25 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 - 宛先には22件が届いた。2回届いた鍵は、応答の前と後で落とした2件だけだった。取りこぼし（合うEventで実行が無いもの）は0件だった
 - 埋めたEventは、後から届いたEventより後に送られた（5.4）
 - 確かめていないこと。本物のCronとD1、`batch`の途中で落とすこと、持ち時間を過ぎてから戻ったtickの結果、1時間の上限で止める文、3回落ちて`lost`になること、停止のEvent（7.4）、15.6で直した文
+
+### 15.8 429が続くときの書く行（#55）
+
+止まっている間に1万件のEventが来たHookで、宛先が429（`Retry-After: 600`）を返し続ける場面を測った。どちらも1回だけ測った。証拠は本体のcheckoutの`artifacts/55/`にある。
+
+- 1件目で429を受けて止め、止まっている間に1万件を判定の段に通した。その後、止めた時刻が来たtickと、その次のtickを3回くり返した
+- bun:sqliteでは、本物の`tick`を流し、tickごとに`total_changes()`の差を数えた。索引の行は数えない。試験は`test/hooks-backlog.test.ts`にある
+- 手元のD1（miniflare 5.20261207.1）では、同じ流れを本物の`tick`で流し、`batch`の結果の`meta.rows_written`を足した。D1は索引の行も数える
+
+| 版 | bun:sqliteの変えた行（tickごと） | 手元のD1の`rows_written`（tickごと） |
+| --- | --- | --- |
+| 直す前（main、e799108） | 10,005、1、10,005、1、10,005、1 | 30,010、1、30,010、1、30,010、1 |
+| 止め置く形 | 5、1、5、1、5、1 | 10、1、10、1、10、1 |
+
+同じ手元のD1で、`meta.rows_read`も足した。直す前は、止めた時刻のtickで140,053行を読んだ。止め置く形では64行だった。その次のtickは、どちらも40行だった。止め置く形の読む行は、止め置いた行の数によらない。戻す文が、429を受けた行の有無と送られずに残る数を、そのHookの送る時刻が`paused_until`までの索引の範囲で数えるためである。
+
+- どちらの版も、止めた時刻のtickで1回だけ送り、`pending`は10,001行のまま残った
+- 止まっている間に判定の段を通したtickは、どちらの版も1回に最大353行を書いた。50件の実行を作る分で、429とは関係しない
+- 宛先が直った後は、41行を溜めたHookで、全部をEventの順に1回ずつ送った。31行を溜めた`maxPerHour`が20のHookでは、21件を送ってHookを止め、10行を取り消した。429を受けた1件目は、始めたのが1時間より前なので上限に数えない。どちらも直す前の版と同じ結果だった
 
 ## 16. 実装の分け方
 
@@ -1264,7 +1307,7 @@ WHERE id > max(
 ORDER BY id LIMIT 50;
 ```
 
-判定で書く文（1つの`batch`）。1つ目を、合ったHookとEventの組ごとに並べる。`paused_until`が今より先のHookの行は、`due_at`を`paused_until`にする（7.2）。
+判定で書く文（1つの`batch`）。1つ目を、合ったHookとEventの組ごとに並べる。`paused_until`が今より先のHookの`pending`は、`due_at`を`expires_at`にして止め置く（7.2）。
 
 ```sql
 INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, request, error_code, error, created_at, updated_at)
@@ -1286,8 +1329,23 @@ WHERE <ACTIVE> AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR l
 
 SELECT hook_id FROM executions WHERE started_at > ? LIMIT 301;
 
-SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour
+SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour, h.paused_until
 FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.enabled = 1;
+```
+
+`paused_until`が今以前のHookがあれば、Hookごとに止め置いた行を戻す文を1つ作る（7.2）。`lost`で終えた行の文と、1時間の上限に達したHookを止める文と同じ2つ目の`batch`に、上限で止める文より前に並べる。`?1`が今、`?2`がそのHookの`paused_until`、`?3`がHookのidである。上限を止める文より前に置くのは、戻した行が送る時刻の来た新しい実行になり、上限に達したHookを今までどおり止めるためである。`paused_until`が同じかを見るのは、読んだ後に別のtickがまた止めたときに戻さないためである。
+
+```sql
+UPDATE executions SET due_at = ?2, updated_at = ?1
+WHERE id IN (
+  SELECT id FROM executions
+  WHERE <ACTIVE> AND hook_id = ?3 AND status = 'pending' AND due_at > ?1 AND due_at = expires_at
+    AND EXISTS (SELECT 1 FROM hooks WHERE id = ?3 AND enabled = 1 AND paused_until = ?2)
+    AND NOT EXISTS (SELECT 1 FROM executions b
+      WHERE b.<ACTIVE> AND b.hook_id = ?3 AND b.status IN ('pending', 'sending') AND b.due_at <= ?2 AND b.error_code = 'limited')
+    AND (SELECT count(*) FROM executions b
+      WHERE b.<ACTIVE> AND b.hook_id = ?3 AND b.status IN ('pending', 'sending') AND b.due_at <= ?2) < 6
+  ORDER BY due_at LIMIT 6);
 ```
 
 1件を取る文。取れなければ0行になる。`NOT IN`は、1時間の上限に達したHookがあるときだけ付ける。始めた実行のやり直しは、上限に達したHookでも取る。`request`がnullの行は、送らずに`failed`（`template`）として結果を書く。
@@ -1336,14 +1394,14 @@ UPDATE executions SET status = 'cancelled', error_code = 'hook_stopped', finishe
 WHERE <ACTIVE> AND hook_id = ?5 AND status <> 'sending' AND (SELECT enabled FROM hooks WHERE id = ?5) = 0;
 
 -- 429で止めたとき（?3がnullでない）だけ入れる
-UPDATE executions SET due_at = ?3, updated_at = ?4
-WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at < ?3
+UPDATE executions SET due_at = expires_at, updated_at = ?4
+WHERE <ACTIVE> AND hook_id = ?5 AND status = 'pending' AND due_at < ?3 AND due_at < expires_at
   AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'pending' AND error_code = 'limited' AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL);
 ```
 
 - 2つ目の`enabled = 1`は、もう止まっているHookを止め直さないためにある。人が止めた後に送信中の実行が失敗で終わっても、`stopped_reason`と`stopped_at`を書き換えず、Eventも書かない
 - 2つ目と5つ目の最後の条件は、1つ目の文がこの実行を書いたときだけ数え、pendingを送るためにある。取り直された実行には、別のtickの持ち時間が入っている。取り直したtickが同じ時刻に結果を書いていても、`status`、`error_code`、`attempts`のどれかが違う
-- 5つ目の文は、429で止めたときだけ入れる。止めている間に送れない行を、送る時刻の来た行の索引の範囲から外す（7.2）
+- 5つ目の文は、429で止めたときだけ入れる。止めている間に送れない行を止め置き、送る時刻の来た行の索引の範囲から外す（7.2）。もう止め置いた行は書き換えない
 - 3つ目と4つ目の文は、結果が`failed`のときだけ`batch`に入れる。4つ目は、Hookが有効なときも、そのHookの動いている行を全部たどるためである（15.6）
 - `lost`で終えた行には、行ごとに2つ目から4つ目の文を並べ、1時間の上限に達したHookを止める文と1つの`batch`で流す。2つ目の最後の条件は`EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'failed' AND error_code = 'lost' AND finished_at = ?4)`に替え、`?4`は`lost`の文の時刻にする
 

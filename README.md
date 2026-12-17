@@ -941,7 +941,7 @@ Then create a hook with this content.
 | Answer | What happens |
 | --- | --- |
 | 2xx | Success |
-| 429, or 403 with `Retry-After` | The hook sends nothing until the time in `Retry-After`, or for an hour without one. It does not count as failed |
+| 429, or 403 with `Retry-After` | The hook sends nothing until the time in `Retry-After`, or for an hour without one. Then it sends only the refused request first. Once that goes through, it sends the waiting ones, up to 6 each minute. It does not count as failed |
 | No connection, no full answer in 10 seconds, 408, 5xx | It is sent again after 1 minute, and again 5 minutes after that |
 | 3xx, any other 4xx | It fails and is not sent again |
 

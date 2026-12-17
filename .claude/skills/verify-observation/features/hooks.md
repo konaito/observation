@@ -7,7 +7,7 @@ Event を積んだ後、毎分の Cron（`crons/tick.ts`）が Hook の条件と
 - 発火: `observation_events` の行を `jobs` の `dispatch` の位置から順に読み、実行を `executions` に1行作る。id は `<Hook>:<Event>` なので、同じ組の行は2つできない。有効にする前の Event では動かない
 - きっかけ: Event の type、Event の後の待ち（`delayMinutes`）、時刻（`schedule`）。待つ Hook は、時刻が来たときの Resource で `resource.` の条件を見る
 - 送信: 秘密の値は送る直前に header と path へ差し込む。`executions` の要求には `{{secret.<名前>}}` のまま残り、応答の先頭に出た値は `***` にする。path に入れた値だけは `{{secret.<名前>}}` に戻す。path に入れる値は英数字と `. _ ~ : -` だけで、ほかの文字があれば送らずに `config` で失敗にする。転送は追わない
-- やり直し: 5xx、つながらない、10秒の時間切れは1分と5分を空けて3回まで。429 は `Retry-After` まで Hook を止め、回数に数えない。そのほかの 4xx は1回で `failed`
+- やり直し: 5xx、つながらない、10秒の時間切れは1分と5分を空けて3回まで。429 は `Retry-After` まで Hook を止め、回数に数えない。時刻が来たら断られた1件を先に送り、通ったら止め置いた行を戻す。そのほかの 4xx は1回で `failed`
 - 停止: 3件続けて失敗するか、1時間の上限（`maxPerHour`）に達すると Hook を止め、残りを `cancelled` にし、`hook.stopped` の Event を1行書く。人が止めたときは Event を書かない
 - 承認: 設定の `targets.<名前>.approval` か Hook の `policy.approval` が `true` なら、組み立てた要求を `waiting`（`approval` は `pending`）で止め、`interventions` に1行作る。人が approve した後の tick で、その要求をそのまま送る。reject なら `cancelled`（`rejected_by_person`）。2回目の答えは 409 と先の答えを返す。答えの無いまま止めた実行を `retry` すると、承認待ちに戻る
 - クールダウン: `policy.cooldownMinutes` の間に、同じ Hook と同じ Resource の実行（`waiting`、`pending`、`sending`、`sent`）が先にあれば、後の実行を `skipped`（`cooldown`）にする
@@ -51,7 +51,7 @@ curl -s -X POST "http://127.0.0.1:<port>/__void/scheduled" \
 
 - tick の1つの段が失敗しても、`/__void/scheduled` は 200 を返す。失敗は開発サーバーのログの `tick <段>: <理由>` の行で見る
 - 人の書き込みは、本文が無くても `content-type: application/json` が要る。無ければ middleware が 403 を返す
-- 429 で止まった Hook を進めるときは、`hooks.paused_until` と、待っている実行の `due_at` の両方を過去にする
+- 429 で止まった Hook を進めるときは、`hooks.paused_until` と、429 を受けた実行（`due_at` が `paused_until` と同じ行）の `due_at` を過去にする。ほかの `pending` は `due_at` が `expires_at` と同じ止め置いた行で、その1件が送れた後の tick で、Hook ごとに6件ずつ戻る。`settle` は送る時刻の来た行が無いと tick を足さないので、1件目の tick を流してから呼ぶ
 - Polling の初めての tick は、いまの値を覚えるだけで Event を作らない。次の tick の前に `jobs` の `poll:watch:<id>` の `next_at` を過去にしないと、読みにも行かない
 - 介入の id は `<実行の id>:approval` で、`:` を含む。path に入れるときは URL エンコードする
 - `DEV_NO_AUTH=1` で通すと、答えた人（`respondedBy`）がいつも null になる。メールを残すには、executions-local.sh のように JWT を付けて呼ぶ

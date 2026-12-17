@@ -7,6 +7,7 @@ import {
   HOURLY_TOTAL,
   LEASE_MS,
   RESPONSE_READ_BYTES,
+  RELEASE_PER_TICK,
   RETRY_DELAYS_MS,
   SENDS_PER_TICK,
   sendDue,
@@ -714,7 +715,7 @@ describe("2本の tick の重なり", () => {
 })
 
 describe("429 と利用上限（7.2）", () => {
-  test("止めた Hook の pending の due_at を paused_until へ送る。waiting とほかの Hook の行は動かさない", async () => {
+  test("429 を受けた行は止めた時刻に送り、同じ Hook のほかの pending は期限の時刻に止め置く。waiting とほかの Hook の行は動かさない", async () => {
     const until = NOW + 10 * MINUTE
     const { db, exec, calls } = await sendOnce({
       hooks: [{ id: "h_1" }, { id: "h_2" }],
@@ -728,7 +729,7 @@ describe("429 と利用上限（7.2）", () => {
       ],
     })
     const dues = Object.fromEntries((db.query("SELECT id, status, due_at FROM executions ORDER BY id").all() as Row[]).map((r) => [r.id, [r.status, (r.due_at as number) - NOW]]))
-    expect(dues).toEqual({ "h_1:1": ["pending", until - NOW], "h_1:2": ["pending", until - NOW], "h_1:3": ["pending", until - NOW], "h_1:4": ["waiting", HOUR], "h_2:1": ["pending", MINUTE] })
+    expect(dues).toEqual({ "h_1:1": ["pending", until - NOW], "h_1:2": ["pending", DAY], "h_1:3": ["pending", DAY], "h_1:4": ["waiting", HOUR], "h_2:1": ["pending", MINUTE] })
     expect(calls.length).toBe(1)
     const later = fakeFetch()
     await sendDue(exec, depsOf({ t: until - 1 }, later.fetch))
@@ -736,7 +737,7 @@ describe("429 と利用上限（7.2）", () => {
     expect(statusesOf(db)["h_1:1"]).toBe("pending")
   })
 
-  test("時刻が過ぎたら1件ずつ送り、また 429 ならその1件で再び止まる", async () => {
+  test("時刻が過ぎたら 429 を受けた1件だけを先に送る。通れば次の tick で止め置いた行を戻し、また 429 ならその1件で再び止まり、残りをまた止め置く", async () => {
     const { db, exec } = migratedExecutor()
     addHook(db)
     for (let i = 1; i <= 3; i++) addExecution(db, { id: `h_1:${i}`, event: i })
@@ -747,10 +748,107 @@ describe("429 と利用上限（7.2）", () => {
     expect(calls.length).toBe(1)
     clock.t = NOW + 5 * MINUTE
     await sendDue(exec, deps)
+    expect(calls.map((c) => c.headers["idempotency-key"])).toEqual(["h_1:1", "h_1:1"])
+    expect([rowOf(db, "h_1:2").due_at, rowOf(db, "h_1:3").due_at]).toEqual([NOW + DAY, NOW + DAY])
+    clock.t = NOW + 6 * MINUTE
+    await sendDue(exec, deps)
     expect(calls.map((c) => c.headers["idempotency-key"])).toEqual(["h_1:1", "h_1:1", "h_1:2"])
     expect(statusesOf(db)).toEqual({ "h_1:1": "sent", "h_1:2": "pending", "h_1:3": "pending" })
-    expect(hookOf(db)).toMatchObject({ paused: NOW + 10 * MINUTE })
-    expect(rowOf(db, "h_1:3")).toMatchObject({ due_at: NOW + 10 * MINUTE })
+    expect(hookOf(db)).toMatchObject({ paused: NOW + 11 * MINUTE })
+    expect([rowOf(db, "h_1:2").due_at, rowOf(db, "h_1:3").due_at]).toEqual([NOW + 11 * MINUTE, NOW + DAY])
+  })
+
+  // 次に止める時刻が止め置いた行の期限より先でも、書き換えない。書き換えると、429 のたびに全部を書く形に戻る
+  for (const after of [10 * MINUTE, 2 * DAY])
+    test(`止めた時刻に送った1件がまた 429 なら、止め置いた行は書き換えない（Retry-After ${after / MINUTE} 分）`, async () => {
+      const { db, exec } = migratedExecutor()
+      addHook(db, { paused: NOW })
+      addExecution(db, { id: "h_1:1", due: NOW, errorCode: "limited", started: NOW - HOUR, event: 1 })
+      for (let i = 2; i <= 4; i++) addExecution(db, { id: `h_1:${i}`, due: NOW + DAY, event: i })
+      const held = () => db.query("SELECT id, due_at, updated_at FROM executions WHERE id <> 'h_1:1' ORDER BY id").all()
+      const before = JSON.stringify(held())
+      const { exec: counted, batches } = counting(exec)
+      const { fetch, calls } = fakeFetch(reply(429, { "retry-after": String(after / 1000) }))
+      await sendDue(counted, depsOf({ t: NOW }, fetch))
+      expect(calls.map((c) => c.headers["idempotency-key"])).toEqual(["h_1:1"])
+      expect([hookOf(db).paused, rowOf(db, "h_1:1").due_at]).toEqual([NOW + after, NOW + after])
+      expect(JSON.stringify(held())).toBe(before)
+      expect(batches.flat().filter((s) => s.sql.startsWith("UPDATE executions SET due_at = expires_at")).length).toBe(1)
+    })
+
+  test(`止め置いた行は、429 を受けた行が送れた後に、送られずに残る数が ${RELEASE_PER_TICK} 件未満のときだけ ${RELEASE_PER_TICK} 件ずつ止めた時刻へ戻し、Event の順に送る`, async () => {
+    const { db, exec } = migratedExecutor()
+    const resumed = NOW - MINUTE
+    addHook(db, { id: "h_1", paused: resumed, maxPerHour: 300 })
+    addHook(db, { id: "h_2", paused: NOW + HOUR })
+    addHook(db, { id: "h_3", enabled: 0, paused: resumed })
+    addExecution(db, { id: "h_1:00", due: resumed, errorCode: "limited", event: 1 })
+    const count = 6 * RELEASE_PER_TICK
+    const id = (i: number) => `h_1:${String(i).padStart(2, "0")}`
+    for (let i = 1; i <= count; i++) addExecution(db, { id: id(i), due: NOW + DAY, event: 10 + i })
+    addExecution(db, { id: "h_2:1", hook: "h_2", due: NOW + DAY, event: 100 })
+    addExecution(db, { id: "h_3:1", hook: "h_3", due: NOW + DAY, event: 101 })
+    const clock = { t: NOW }
+    const { fetch, calls } = fakeFetch()
+    const deps = depsOf(clock, fetch)
+    const held = () => (db.query("SELECT count(*) AS n FROM executions WHERE hook_id = 'h_1' AND status = 'pending' AND due_at = expires_at").get() as { n: number }).n
+    const left = () => (db.query(`SELECT count(*) AS n FROM executions WHERE hook_id = 'h_1' AND status = 'pending' AND due_at <= ${resumed}`).get() as { n: number }).n
+    await sendDue(exec, deps)
+    expect([calls.length, held()]).toEqual([1, count])
+    const seen: number[] = []
+    for (let i = 0; i < 2 * count && held() + left() > 0; i++) {
+      clock.t += MINUTE
+      const [heldBefore, leftBefore] = [held(), left()]
+      await sendDue(exec, deps)
+      expect(heldBefore - held()).toBe(leftBefore < RELEASE_PER_TICK ? Math.min(RELEASE_PER_TICK, heldBefore) : 0)
+      expect(calls.length - 1 + left() + held()).toBe(count)
+      seen.push(leftBefore)
+    }
+    expect([held(), left(), seen.some((n) => n >= RELEASE_PER_TICK), Math.max(...seen) < 2 * RELEASE_PER_TICK]).toEqual([0, 0, true, true])
+    expect(calls.map((c) => c.headers["idempotency-key"])).toEqual(["h_1:00", ...Array.from({ length: count }, (_, i) => id(i + 1))])
+    expect([rowOf(db, "h_2:1").due_at, rowOf(db, "h_3:1").due_at]).toEqual([NOW + DAY, NOW + DAY])
+  })
+
+  test("止めた時刻を読んだ後に別の tick がまた止めていたら、止め置いた行を戻さない", async () => {
+    const { db, exec } = migratedExecutor()
+    const resumed = NOW - MINUTE
+    addHook(db, { paused: resumed, maxPerHour: 300 })
+    for (let i = 1; i <= RELEASE_PER_TICK; i++) addExecution(db, { id: `h_1:${i}`, due: NOW + DAY, event: i })
+    const raced: Executor = {
+      batch: (statements) => {
+        if (statements.some((st) => st.sql.startsWith("UPDATE executions SET due_at = ?2")))
+          db.query("UPDATE hooks SET paused_until = ? WHERE id = 'h_1'").run(NOW + 10 * MINUTE)
+        return exec.batch(statements)
+      },
+    }
+    const { fetch, calls } = fakeFetch()
+    await sendDue(raced, depsOf({ t: NOW }, fetch))
+    expect(calls).toEqual([])
+    expect(db.query("SELECT DISTINCT due_at FROM executions").all()).toEqual([{ due_at: NOW + DAY }])
+  })
+
+  test("429 が明けた Hook が2つあれば、どちらの止め置いた行も同じ tick に戻して送る", async () => {
+    const { db, exec } = migratedExecutor()
+    for (const hook of ["h_1", "h_2"]) {
+      addHook(db, { id: hook, paused: NOW - MINUTE, maxPerHour: 300 })
+      for (let i = 1; i <= RELEASE_PER_TICK; i++) addExecution(db, { id: `${hook}:${i}`, hook, due: NOW + DAY, event: (hook === "h_1" ? 0 : 100) + i })
+    }
+    const { fetch, calls } = fakeFetch()
+    await sendDue(exec, depsOf({ t: NOW }, fetch))
+    const held = db.query("SELECT hook_id, count(*) AS n FROM executions WHERE status = 'pending' AND due_at = expires_at GROUP BY hook_id").all()
+    expect(held).toEqual([])
+    expect(new Set(calls.map((c) => c.headers["idempotency-key"].split(":")[0]))).toEqual(new Set(["h_1", "h_2"]))
+  })
+
+  test("止めた時刻に送る行が期限で無くなっていても、止め置いた行を戻す", async () => {
+    const { db, exec } = migratedExecutor()
+    addHook(db, { paused: NOW - MINUTE })
+    addExecution(db, { id: "h_1:0", due: NOW - MINUTE, expires: NOW - MINUTE, errorCode: "limited", event: 1 })
+    addExecution(db, { id: "h_1:1", due: NOW + DAY, event: 2 })
+    const { fetch, calls } = fakeFetch()
+    await sendDue(exec, depsOf({ t: NOW }, fetch))
+    expect(statusesOf(db)).toEqual({ "h_1:0": "expired", "h_1:1": "sent" })
+    expect(calls.map((c) => c.headers["idempotency-key"])).toEqual(["h_1:1"])
   })
 
   test("止めている間に24時間を過ぎた実行は送らず、時刻が来た後に expired にする", async () => {
@@ -1019,7 +1117,17 @@ describe.each([
 ])("waiting が10万行あるときに sendDue が流す文（%s）", (_, analyze) => {
   const db = filledDatabase(analyze)
 
-  const flowing = async () => [...(await statementsOf(db, reply(401))), ...(await statementsOf(db, reply(429, { "retry-after": "600" })))]
+  // 429 が明けた Hook がある tick。止め置いた行を戻す文は、その Hook があるときだけ流れる
+  const releasing = async () => {
+    db.exec("SAVEPOINT resumed")
+    try {
+      addHook(db, { id: "h_resumed", paused: NOW - MINUTE })
+      return await statementsOf(db, reply(200))
+    } finally {
+      db.exec("ROLLBACK TO resumed; RELEASE resumed")
+    }
+  }
+  const flowing = async () => [...(await statementsOf(db, reply(401))), ...(await statementsOf(db, reply(429, { "retry-after": "600" }))), ...(await releasing())]
   const first = (seen: Statement[], start: string) => {
     const hit = seen.find((s) => s.sql.startsWith(start))
     if (!hit) throw new Error(`流れていない: ${start}`)
@@ -1036,7 +1144,8 @@ describe.each([
     "UPDATE hooks SET enabled = 0, stopped_reason = 'hourly_limit'",
     "UPDATE executions SET status = 'sending'",
     "UPDATE executions SET status = ?1",
-    "UPDATE executions SET due_at = ?1",
+    "UPDATE executions SET due_at = expires_at",
+    "UPDATE executions SET due_at = ?2",
   ]
 
   test("どの文も executions と observation_events を SCAN しない", async () => {
@@ -1055,11 +1164,22 @@ describe.each([
     const due = plan.filter((d) => d.startsWith("SEARCH e "))
     expect(due.length).toBe(1)
     expect(due[0]).toMatch(/USING INDEX executions_(active_idx|hook_active_idx) \(.*due_at<\?\)$/)
-    for (const start of ["UPDATE executions SET status = 'cancelled'", "UPDATE executions SET due_at = ?1"]) {
+    for (const start of ["UPDATE executions SET status = 'cancelled'", "UPDATE executions SET due_at = expires_at"]) {
       const steps = planOf(db, first(seen, start)).filter((d) => d.startsWith("SEARCH executions ") && d.includes("hook"))
       expect(steps.length).toBe(1)
       expect(steps[0]).toContain("INDEX executions_hook_active_idx (hook_id=?")
     }
+  })
+
+  test("止め置いた行を戻す文は、その Hook の行を送る時刻の範囲で引き、並べ替えない", async () => {
+    const plan = planOf(db, first(await releasing(), "UPDATE executions SET due_at = ?2"))
+    expect(plan.filter((d) => d.startsWith("SEARCH") || d.includes("TEMP B-TREE"))).toEqual([
+      "SEARCH executions USING COVERING INDEX sqlite_autoindex_executions_1 (id=?)",
+      "SEARCH hooks EXISTS USING INDEX sqlite_autoindex_hooks_1 (id=?)",
+      "SEARCH b USING INDEX executions_hook_active_idx (hook_id=? AND status=? AND due_at<?)",
+      "SEARCH b USING COVERING INDEX executions_hook_active_idx (hook_id=? AND status=? AND due_at<?)",
+      "SEARCH executions USING INDEX executions_hook_active_idx (hook_id=? AND status=? AND due_at>?)",
+    ])
   })
 })
 

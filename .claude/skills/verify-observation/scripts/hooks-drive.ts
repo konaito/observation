@@ -12,6 +12,8 @@ const SECRETS = {
 
 const calls = (path: string) => callsOf("dest", path)
 const bodies = (path: string) => calls(path).map((c) => JSON.parse(c.raw))
+/** 429 で止めた Hook の実行が、止めた時刻まで待つか、期限の時刻に止め置かれたか */
+const waitOf = (e: Row, pausedUntil: number) => (e.due_at === pausedUntil ? "paused_until" : e.due_at === e.expires_at ? "held" : "other")
 
 const repoIs = (repo: string) => ({ path: "event.payload.repository.full_name", op: "eq", value: repo })
 const issueHook = (name: string, path: string, over: Row = {}, action: Row = {}) => ({
@@ -268,14 +270,17 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
       calls: calls("/limited").length,
       pausedFor: held.paused_until - at,
       failures: held.consecutive_failures,
-      executions: executions(hook.id).map((e) => ({ status: e.status, attempts: e.attempts, waits: e.due_at === held.paused_until })),
+      executions: executions(hook.id).map((e) => ({ status: e.status, attempts: e.attempts, waits: waitOf(e, held.paused_until) })),
       shown: Date.parse((await must("GET", `/api/hooks/${hook.id}`)).hook.pausedUntil) === held.paused_until,
     }
     await webhook({ repo: "example/limited" })
     await ticks(2)
-    f.still = { calls: calls("/limited").length, executions: executions(hook.id).map((e) => [e.status, e.due_at === held.paused_until]) }
-    run("UPDATE hooks SET paused_until = ? WHERE id = ?", Date.now() - 1, hook.id)
-    run("UPDATE executions SET due_at = ? WHERE hook_id = ? AND status = 'pending'", Date.now() - 1, hook.id)
+    f.still = { calls: calls("/limited").length, executions: executions(hook.id).map((e) => [e.status, waitOf(e, held.paused_until)]) }
+    // 時刻を過ぎたことにするのは、Hook と、429 を受けた実行だけ。止め置いた行は、その1件が送れた次の tick で戻る
+    const past = Date.now() - 1
+    run("UPDATE hooks SET paused_until = ? WHERE id = ?", past, hook.id)
+    run("UPDATE executions SET due_at = ? WHERE hook_id = ? AND status = 'pending' AND due_at = ?", past, hook.id, held.paused_until)
+    await tick()
     await settle(hook.id)
     const keys = calls("/limited").map((c) => c.headers["idempotency-key"])
     f.released = { calls: keys.length, keys: new Set(keys).size, sameKey: keys.filter((k) => k === keys[0]).length, executions: executions(hook.id).map((e) => [e.status, e.attempts]), enabled: hookRow(hook.id).enabled }

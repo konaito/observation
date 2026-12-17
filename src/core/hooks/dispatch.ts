@@ -234,7 +234,7 @@ function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Fate {
       : { ...NOTHING, status: "skipped", dueAt: now, errorCode: "judge_withheld", error: judging.error, judging }
   }
   if (assembled.request !== null && needsApproval(f.firing.definition, deps.targets)) return { ...assembled, status: "waiting", dueAt: now + ANSWER_WITHIN_MS, approval: { until: now + ANSWER_WITHIN_MS } }
-  return { ...assembled, status: "pending", dueAt: Math.max(now, f.firing.pausedUntil ?? 0) }
+  return { ...assembled, status: "pending", dueAt: (f.firing.pausedUntil ?? 0) > now ? f.expiresAt : now }
 }
 
 // 同じ batch で先に作った実行も rowid で比べるので、同じ tick の2つの Event も数える（同じ8章）。
@@ -358,7 +358,9 @@ type WaitingRow = EventRow & { execution_id: string; hook_id: string; hook_versi
 // 承認待ちの行は due_at と expires_at が同じなので prepareWaiting は拾わない。重なった tick が拾っても書き換えないよう approval でも絞る
 function settle(row: WaitingRow, outcome: Assembled & { status: ExecutionStatus }, now: number): Statement {
   return {
-    sql: "UPDATE executions SET status = ?, due_at = max(due_at, ?), request = ?, error_code = ?, error = ?, finished_at = ?, updated_at = ? WHERE id = ? AND status = 'waiting' AND approval IS NULL",
+    sql:
+      "UPDATE executions SET status = ?1, due_at = CASE WHEN ?2 > ?7 THEN expires_at ELSE max(due_at, ?2) END, request = ?3, error_code = ?4, error = ?5, finished_at = ?6, updated_at = ?7 " +
+      "WHERE id = ?8 AND status = 'waiting' AND approval IS NULL",
     params: [
       outcome.status,
       outcome.status === "pending" ? (row.paused_until ?? 0) : 0,
