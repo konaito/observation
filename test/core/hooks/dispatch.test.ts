@@ -321,7 +321,7 @@ describe("dispatch", () => {
     expect(good.request).not.toBe(null)
   })
 
-  test("429で止めている Hook の行は、due_at を止めた時刻にする。過ぎていれば今", async () => {
+  test("429で止めている Hook の行は、期限の時刻に止め置く。止めた時刻を過ぎていれば今", async () => {
     const { db, exec } = migratedExecutor()
     addHook(db, { id: "h_past", paused: NOW - 1 })
     addHook(db, { id: "h_paused", paused: NOW + MINUTE })
@@ -329,7 +329,7 @@ describe("dispatch", () => {
     await dispatch(exec, depsOf())
     expect(executionsOf(db).map((e) => [e.hook_id, e.due_at, e.expires_at])).toEqual([
       ["h_past", NOW, NOW + DAY],
-      ["h_paused", NOW + MINUTE, NOW + DAY],
+      ["h_paused", NOW + DAY, NOW + DAY],
     ])
   })
 
@@ -554,10 +554,16 @@ describe("delayMinutes", () => {
     expect(executionsOf(db).map((e) => [e.status, e.request, e.error_code, e.error, e.finished_at])).toEqual([["pending", null, "template", "resource.data.missing の値が無い", null]])
   })
 
-  test("429で止めている間に来たら、due_at を止めた時刻にする", async () => {
-    const { db, exec } = await waitingRow({ paused: due + MINUTE })
-    await prepareWaiting(exec, depsOf({}, {}, due))
-    expect(executionsOf(db).map((e) => [e.status, e.due_at])).toEqual([["pending", due + MINUTE]])
+  test("429で止めている間に来たら、期限の時刻に止め置く。止めた時刻を過ぎていれば今", async () => {
+    for (const [paused, held] of [
+      [due + MINUTE, true],
+      [due - MINUTE, false],
+    ] as const) {
+      const { db, exec } = await waitingRow({ paused })
+      const { expires_at } = executionsOf(db)[0]
+      await prepareWaiting(exec, depsOf({}, {}, due))
+      expect(executionsOf(db).map((e) => [e.status, e.due_at])).toEqual([["pending", held ? expires_at : due]])
+    }
   })
 
   test.each([

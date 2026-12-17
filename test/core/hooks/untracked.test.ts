@@ -60,9 +60,23 @@ async function sendEach() {
 // 記録は SENDS_PER_TICK が8の版で取った。6にした後は、5件を送った後に空振りする取る文が、3つの送り手で3回から1回に減る（docs/design/phase-5-ai.md の12章）
 const RECORDED_SENDS_PER_TICK = 8
 
+// 記録の後に #55 で2つの文を変えた。Hook の上限を読む文に paused_until の列を足した。429 の結果の batch の、同じ Hook の pending を paused_until へ送る文を、期限の時刻に止め置く文に替えた。どちらも値は変えていない
+const READ_LIMITS = "SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour"
+const SHIFTED = "UPDATE executions SET due_at = ?1"
+const HELD = "UPDATE executions SET due_at = expires_at"
+
 test("track の無い Hook では、送信の段の batch の数、書く文と値、送る要求、残る行が、track を読む前の版（main の 876f080）と同じ", async () => {
   const fewer = RECORDED_SENDS_PER_TICK - SENDS_PER_TICK
   const dropped = before.batches.slice(before.batches.length - fewer)
   expect(dropped.map((statements) => statements.map(({ sql }) => sql.startsWith("UPDATE executions SET status = 'sending'")))).toEqual(Array(fewer).fill([true]))
-  expect(await sendEach()).toEqual({ ...before, batches: before.batches.slice(0, before.batches.length - fewer) })
+  const after = await sendEach()
+  const now = (start: string) => after.batches.flat().filter(({ sql }) => sql.startsWith(start))
+  const then = (start: string) => before.batches.flat().filter(({ sql }) => sql.startsWith(start))
+  expect([now(READ_LIMITS).length, then(READ_LIMITS).length, now(HELD).length, then(SHIFTED).length]).toEqual([1, 1, 1, 1])
+  expect(now(READ_LIMITS)[0].sql).toBe(then(READ_LIMITS)[0].sql.replace(" AS max_per_hour\n", " AS max_per_hour, h.paused_until\n"))
+  const replaced = { [then(READ_LIMITS)[0].sql]: now(READ_LIMITS)[0].sql }
+  const recorded = before.batches
+    .slice(0, before.batches.length - fewer)
+    .map((statements) => statements.map((s) => (s.sql.startsWith(SHIFTED) ? { sql: now(HELD)[0].sql, params: s.params } : { sql: replaced[s.sql] ?? s.sql, params: s.params })))
+  expect(after).toEqual({ ...before, batches: recorded })
 })

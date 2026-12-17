@@ -64,9 +64,9 @@ check("overlap", "32件とも別の鍵で、1回目で送れている", (f) => [
 
 check("limited", "429 で止まり、2件目を送らない", (f) => f.held.calls, 1)
 check("limited", "止める時刻は Retry-After の10分後で、API でも同じ値を返す", (f) => [between(f.held.pausedFor, 10 * MINUTE, 10 * MINUTE + 15_000), f.held.shown], [true, true])
-check("limited", "2件とも pending のまま、その時刻まで待つ。429 は回数にも失敗にも数えない", (f) => [f.held.executions, f.held.failures], [times(2, { status: "pending", attempts: 0, waits: true }), 0])
-check("limited", "止まっている間は、新しい Event が来ても1回も送らず、同じ時刻まで待たせる", (f) => [f.still.calls, f.still.executions], [1, times(3, ["pending", true])])
-check("limited", "時刻を過ぎたら、待っていた分を1回ずつ送る。429 だった分は同じ鍵で送る", (f) => f.released, { calls: 4, keys: 3, sameKey: 2, executions: times(3, ["sent", 1]), enabled: 1 })
+check("limited", "429 を受けた1件はその時刻まで待ち、もう1件は期限の時刻に止め置く。どちらも pending のままで、429 は回数にも失敗にも数えない", (f) => [f.held.executions, f.held.failures], [[{ status: "pending", attempts: 0, waits: "paused_until" }, { status: "pending", attempts: 0, waits: "held" }], 0])
+check("limited", "止まっている間は、新しい Event が来ても1回も送らず、止め置く", (f) => [f.still.calls, f.still.executions], [1, [["pending", "paused_until"], ["pending", "held"], ["pending", "held"]]])
+check("limited", "時刻を過ぎたら 429 を受けた1件を先に送り、通ったら止め置いた分を戻して1回ずつ送る。429 だった分は同じ鍵で送る", (f) => f.released, { calls: 4, keys: 3, sameKey: 2, executions: times(3, ["sent", 1]), enabled: 1 })
 check("limited", "人が止めて有効に戻すと、429 の待ちが消える", (f) => [f.resumed.wasPaused, f.resumed.paused], ["number", null])
 check("limited", "戻した後の Event はすぐ送り、止めたときに待っていた実行は送らない", (f) => [f.resumed.texts, f.resumed.statuses], [["止まる前", "戻した後"], ["cancelled", "sent"]])
 
