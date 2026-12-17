@@ -427,6 +427,24 @@ describe("MCP で、実行から派生した Event（7.4と8.2）", () => {
     expect(await Promise.all([fromSecret, fromStray, next].map((id) => readEvent(exec, mcpDerived(), id)))).toEqual([null, null, null])
   })
 
+  test("決まりのある source と名前の一部だけが同じ source は、決まりがあるものとして扱わない", async () => {
+    const { db, exec } = migratedExecutor()
+    const deps: ReadDeps = { boundaries: boundariesForAi({ github: OPS, ops: OPS, execution: OPS }, []), hidesUnknown: true, readers: {}, now: () => 0 }
+    const derivedFrom = (seed: EventSeed) => {
+      const [at] = addEvents(db, [seed])
+      addExecutionRow(db, `x-part-${at}`, at)
+      return addEvents(db, [{ source: "execution", cause: `x-part-${at}` }])[0]
+    }
+    const exact = derivedFrom({ source: "github", resource: "github:r1" })
+    const parts = ["git", "hub", "ithu", "github2", "Github", "op", ",", "],[", '"],["']
+    const bySource = parts.map((source) => derivedFrom({ source }))
+    const byResource = parts.map((source) => derivedFrom({ source: "github", resource: `${source}:r1` }))
+    const read = async (id: number) => (await readEvent(exec, deps, id))?.id ?? null
+    expect(await read(exact)).toBe(exact)
+    expect(await Promise.all(bySource.map(read))).toEqual(parts.map(() => null))
+    expect(await Promise.all(byResource.map(read))).toEqual(parts.map(() => null))
+  })
+
   test("実行の id から始めても同じ条件になり、送らない記録だけが残る、深さの上限の Event の実行も元に届く", async () => {
     const { db, exec } = migratedExecutor()
     const events = (source: string, cause?: string) => addEvents(db, [{ source, resource: `${source}:r1`, cause }])[0]

@@ -131,7 +131,7 @@ export async function createHook(exec: Executor, input: { definition: HookDefini
 export async function updateHook(
   exec: Executor,
   id: string,
-  input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null; lockedApproval?: boolean },
+  input: { version: number; definition?: HookDefinition; enabled?: boolean; createdBy: string | null; lockedApproval?: boolean; onlyStopped?: boolean },
   now: number,
 ): Promise<{ ok: true; hook: Hook; cancelled: number } | Refusal> {
   const [found] = await exec.batch([hookStatement(id)])
@@ -139,6 +139,8 @@ export async function updateHook(
   if (!before) return NO_HOOK
   const conflict = (current: number) => refuse(409, `版が違う。いまの版は ${current}。読み直してから変える`)
   if (before.version !== input.version) return conflict(before.version)
+  // MCP でつないだ外の AI は、動いている Hook を変えられない。先に止め、人が中身を見て有効にする（docs/design/phase-5-ai.md の9.4）
+  if (input.onlyStopped && before.enabled) return refuse(409, "動いている Hook は変えられない。先に止める")
   // 間違って外すのを防ぐ印で、守りの本体は設定の targets にある（docs/design/phase-3-executions.md の6.2）
   if (input.lockedApproval && input.definition && before.definition.policy?.approval === true && input.definition.policy?.approval !== true)
     return refuse(403, "policy.approval を外せるのは人だけ")
@@ -147,7 +149,7 @@ export async function updateHook(
   const version = before.version + (input.definition ? 1 : 0)
   const starts = enabled && !before.enabled
   const keepsSchedule = before.enabled && JSON.stringify(definition.trigger) === JSON.stringify(before.definition.trigger)
-  // 読んだ後に別の PATCH が版を進めたか、tick が自動で止めたら、どの文も0行になる
+  // 読んだ後に別の PATCH が版を進めたか、tick が自動で止めたか、人が有効にしたら、どの文も0行になる
   const unchanged = {
     sql: `EXISTS (SELECT 1 FROM hooks WHERE id = ? AND version = ? AND enabled = ?)${starts ? ` AND ${HAS_ROOM}` : ""}`,
     params: [id, before.version, before.enabled ? 1 : 0],

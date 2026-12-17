@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
     "croner": "^11.1.0",
     "hono": "^4",
     "jose": "^6.2.17"
