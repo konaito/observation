@@ -662,7 +662,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.judged.waiting = await judgmentShown(busy, held.eventId!)
     f.judging = { waiting: await judgingShown(busy, held.eventId!), done: await judgingShown(yes, fired.eventId!) }
     clear(busy)
-    run("UPDATE jobs SET next_at = NULL WHERE name = 'judge'")
+    run("UPDATE jobs SET next_at = NULL, failures = 0 WHERE name = 'judge'")
 
     const broken = await judging("ai-broken", "[fake:status=401]")
     await webhook({ repo: "example/ai-broken" })
@@ -671,7 +671,10 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     clear(broken)
     run("UPDATE jobs SET stopped_reason = NULL, stopped_at = NULL, stopped_fingerprint = NULL WHERE name = 'judge'")
 
-    f.on.limited = await aiShown()
+    // 429 の1回は上限に数えない（#118）ので、上限に届く最後の1回は、数える答えの yes で作る
+    await webhook({ repo: "example/ai-yes", title: "上限に届く分" })
+    await ticks(3)
+    f.on.limited = { ...(await aiShown()), asked: asked(), sent: received("/ai-yes").length }
     const late = await webhook({ repo: "example/ai-yes", title: "上限の後" })
     await ticks(3)
     f.on.after = { asked: asked(), sent: received("/ai-yes").length }
