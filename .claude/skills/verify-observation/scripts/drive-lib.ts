@@ -97,9 +97,9 @@ export async function must(method: string, path: string, body?: unknown): Promis
 }
 export const addHook = async (definition: unknown, enabled = true): Promise<Row> => (await must("POST", "/api/hooks", { definition, enabled })).hook
 export const patch = async (id: string, change: Row): Promise<Row> => (await must("PATCH", `/api/hooks/${id}`, { version: hookRow(id).version, ...change })).hook
-/** 偽の Access（fake-access.ts、住所は ACCESS_AT）が署名した JWT の header。claims が null なら付けない */
-export async function accessHeaders(claims: Row | null): Promise<Record<string, string>> {
-  return claims ? { "cf-access-jwt-assertion": await (await fetch(`${process.env.ACCESS_AT}/sign`, { method: "POST", body: JSON.stringify(claims) })).text() } : {}
+/** 偽の Access（fake-access.ts、住所は ACCESS_AT）が署名した JWT の header。claims が null なら付けない。aud は、別のアプリの JWT にするとき */
+export async function accessHeaders(claims: Row | null, aud?: string): Promise<Record<string, string>> {
+  return claims ? { "cf-access-jwt-assertion": await (await fetch(`${process.env.ACCESS_AT}/sign${aud ? `?aud=${aud}` : ""}`, { method: "POST", body: JSON.stringify(claims) })).text() } : {}
 }
 export const person = (email: string) => ({ email })
 export const token = (clientId: string) => ({ common_name: clientId })

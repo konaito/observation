@@ -185,7 +185,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `forge` | ほかのサイト、同じサイトの別の origin、送り主の分からない POST を、4つの画面で断る。断る要求と通る要求は、送り主の header だけが違う |
 | `hostile` | 題、URL、本文、相手の応答、Hook の定義に敵対的な値を入れ、同じ形のふつうの値の画面と要素と属性の並びを比べる。読み取りの失敗の文は、`jobs.last_error` に SQL で書いて作る。`/settings` に、秘密の値の続いた6文字が出ない |
 | `phone` | 390 の幅の本物のブラウザで、`/` の入口から承認まで進む。どの画面も横にはみ出さない。画像は証拠の `phone/` に残す |
-| `token` | `.env` から `DEV_NO_AUTH` を外して立て直し、人の JWT とサービストークンの JWT で、画面と API を呼ぶ |
+| `token` | `.env` から `DEV_NO_AUTH` を外して立て直し、人の JWT とサービストークンの JWT で、画面と API を呼ぶ。`/mcp` のアプリの JWT は `/mcp` だけに通り、画面と API のアプリの JWT は `/mcp` に通らない。提案の権限の無い呼び手は、Hook を作る道具と止める道具を使えない |
 
 - `relate`（関連を画面で足して外す）はまだ無い。その画面 `/resources/:id` が無いためである。`--only relate` は終了コード2で止まる
 - 画面を足したら、`screens-drive.ts` の `PAGES` に足す。`hostile`、`phone`、`token` は `PAGES` の全部を開く。ナビにあるのに `PAGES` に無い画面があれば、「全体」の判定が落ちる

@@ -15,7 +15,7 @@
 
 - POST の答えは、通れば 303 で画面へ移る。先に答えた人がいる、Hook が止まっているなどで断ったときは、409 で同じ画面を開き直す。入力の誤りは 400 で、打った値を残す
 - POST は、`Sec-Fetch-Site: same-origin` か、その header が無ければ `Origin` が自分の origin と同じときだけ通る。ほかは 403
-- サービストークンは、画面の GET も POST も 403
+- サービストークンと、`/mcp` のアプリの JWT は、画面の GET も POST も 403
 
 ## How to get to it (user POV)
 

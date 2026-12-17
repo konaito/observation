@@ -7,6 +7,8 @@ import { actAs, dangersIn, elementsIn, has, land, open, press, pressed, SAME_ORI
 
 const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "", DEV_PID = "", BROWSER = "" } = process.env
 const AUD = "a".repeat(64)
+const MCP_AUD = "b".repeat(64)
+const ME = "one@example.com"
 const CLIENTS = { read: "read-client.access", hook: "hook-client.access", event: "event-client.access", other: "other-client.access" }
 const SECRETS = {
   yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
@@ -145,6 +147,16 @@ function browse(...args: string[]): string {
 const evaluate = (js: string) => JSON.parse(browse("eval", js))
 const shot = (name: string) => void browse("screenshot", "--full", `${out}/phone/${name}.png`)
 
+/** /mcp のアプリを通った呼び手。mail は、提案の権限のある、画面の人と同じメール */
+const AGENTS = { reader: token("mcp-reader.access"), otherMail: person("two@example.com"), proposer: token("mcp-proposer.access"), mail: person(ME) }
+const PROPOSERS = ["mcp-proposer.access", ME]
+type McpAnswer = { status: number; ok: boolean; result: Row | null }
+async function mcp(headers: Record<string, string>, method: string, params: Row = {}): Promise<McpAnswer> {
+  const { status, body } = await api("POST", "/mcp", { jsonrpc: "2.0", id: 1, method, params }, { ...headers, accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" })
+  const answer: Row | null = typeof body === "string" ? JSON.parse(/^data: (.+)$/m.exec(body)?.[1] ?? "null") : body
+  return { status, ok: status === 200 && answer?.result !== undefined && answer.result.isError !== true, result: answer?.result ?? null }
+}
+const tool = (headers: Record<string, string>, name: string, args: Row) => mcp(headers, "tools/call", { name, arguments: args })
 const tokenOf = (name: keyof typeof CLIENTS) => accessHeaders(token(CLIENTS[name]))
 
 const scenes: Record<string, (f: Facts) => Promise<void>> = {
@@ -477,7 +489,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
   // DEV_NO_AUTH の無い設定で立て直した後。毎分の処理の口も JWT を求めるので、tick は呼ばない
   async "token:after"(f) {
     const world = f.world as World
-    const me = await accessHeaders(person("one@example.com"))
+    const me = await accessHeaders(person(ME))
     const codes = async () => {
       const found: Record<string, number> = {}
       for (const { name, path } of PAGES) found[name] = (await open(path(world))).status
@@ -527,6 +539,37 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       if (name !== "event") f.pushes[name] = (await api("POST", "/api/events", pushed, headers)).status
     }
     f.readCreates = (await api("POST", "/api/hooks", { definition }, await tokenOf("read"))).status
+
+    const listing = async (headers: Record<string, string>) => {
+      const { status, result } = await mcp(headers, "tools/list")
+      return [status, result?.tools.length ?? null]
+    }
+    const current = JSON.parse(one("SELECT v.definition FROM hooks h JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version WHERE h.id = ?", world.hook).definition)
+    const proposal = { ...definition, name: "AI が作る Hook" }
+    f.mcp = { root: { nobody: await listing({}), person: await listing(me), proposer: await listing(await accessHeaders(AGENTS.proposer)) }, own: {}, outside: {}, proposes: {} }
+    for (const name of Object.keys(CLIENTS) as (keyof typeof CLIENTS)[]) f.mcp.root[name] = await listing(await tokenOf(name))
+    for (const [name, claims] of Object.entries(AGENTS)) {
+      const headers = await accessHeaders(claims, MCP_AUD)
+      f.mcp.own[name] = await listing(headers)
+      actAs(headers)
+      const outside = await codes()
+      for (const path of ["/", "/stats", "/item?repo=example/token&number=101"]) outside[path] = (await open(path)).status
+      for (const [what, path] of Object.entries(READS)) outside[what] = (await api("GET", path, undefined, headers)).status
+      outside.answer = (await submit(answer)).status
+      outside.create = (await submit(create)).status
+      outside.respond = (await api("POST", `/api/interventions/${enc(f.approve)}/respond`, { decision: "approve" }, headers)).status
+      outside.addHook = (await api("POST", "/api/hooks", { definition }, headers)).status
+      outside.push = (await api("POST", "/api/events", pushed, headers)).status
+      f.mcp.outside[name] = outside
+      if (name === "reader" || name === "otherMail")
+        f.mcp.proposes[name] = {
+          create: (await tool(headers, "create_hook", { definition: proposal })).ok,
+          update: (await tool(headers, "update_hook", { id: world.hook, version: 1, definition: { ...current, name: "AI が直す Hook" } })).ok,
+          test: (await tool(headers, "test_hook", { id: world.hook, eventId: world.event })).ok,
+          pause: (await tool(headers, "pause_hook", { id: world.hook })).ok,
+          read: (await tool(headers, "get_hook", { id: world.hook })).ok,
+        }
+    }
     f.wrote = tables() !== before
     f.pushes.event = (await api("POST", "/api/events", pushed, await tokenOf("event"))).status
     f.hookCreates = (await api("POST", "/api/hooks", { definition }, await tokenOf("hook"))).status
@@ -535,6 +578,21 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const approved = await submit(answer)
     const closed = await open(inbox(f.approve))
     f.person = { status: approved.status, row: interventionOf(f.approve), closed: the(closed, "closed"), named: elementsIn(closed.html, testid("closed")).some((e) => e.text.includes("one@example.com")), answerable: has(closed, "answer") }
+
+    const proposer = await accessHeaders(AGENTS.proposer, MCP_AUD)
+    const created = await tool(proposer, "create_hook", { definition: proposal })
+    const made = one("SELECT h.id, h.enabled, v.created_by FROM hooks h JOIN hook_versions v ON v.hook_id = h.id WHERE json_extract(v.definition, '$.name') = ?", proposal.name)
+    f.mcp.proposed = {
+      create: created.ok,
+      enabled: made.enabled,
+      by: made.created_by,
+      update: (await tool(proposer, "update_hook", { id: made.id, version: 1, definition: { ...proposal, name: "AI が直した Hook" } })).ok,
+      test: (await tool(proposer, "test_hook", { id: made.id, eventId: world.event })).ok,
+      shown: elementsIn((await open("/hooks")).html, `${testid("proposals")} [data-id="${made.id}"]`).length,
+      pause: (await tool(proposer, "pause_hook", { id: world.hook })).ok,
+      paused: hookRow(world.hook).enabled,
+      stillStopped: hookRow(made.id).enabled,
+    }
     f.createdBy = one("SELECT created_by AS createdBy FROM hook_versions ORDER BY created_at DESC LIMIT 1").createdBy
     actAs({})
   },
@@ -549,6 +607,8 @@ function environment(mode: string): string {
     `GITHUB_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
     `CF_ACCESS_TEAM_DOMAIN=${ACCESS_AT}`,
     `CF_ACCESS_AUD=${AUD}`,
+    `CF_ACCESS_MCP_AUD=${MCP_AUD}`,
+    `ACCESS_MCP_PROPOSERS=${PROPOSERS.join(",")}`,
     `ACCESS_API_CLIENT_IDS=${CLIENTS.read}`,
     `ACCESS_HOOK_CLIENT_IDS=${CLIENTS.hook}`,
     `ACCESS_EVENT_CLIENTS=${CLIENTS.event}=ci`,
