@@ -632,6 +632,12 @@ api "hooks/$HOOK" -X DELETE
 | `policy.review` | `false` | With `true`, waits for a person to check the work after it succeeded. Needs `action.track` |
 | `policy.cooldownMinutes` | none | Minutes, from 1 to 1440. After this hook acted on something, such as an issue, it does not send for later events on the same thing within this time. Those end as `skipped`. It does not apply to `run`, which you call yourself |
 
+For a hook with an [AI judgment](#ai-judgments) condition, `policy.cooldownMinutes` is counted like this:
+
+- Executions waiting for a judgment are not counted. It looks for an earlier execution in the window before the judgment, and again after the answer is true
+- The window compares the times the executions were created. If a later execution was sent first, the earlier one can become `cooldown`
+- When sending is delayed by calls made again or by a busy AI, the times they were sent can be closer than the window
+
 Events have these names:
 
 | `event` | When |
@@ -989,6 +995,189 @@ If a token is revoked or a secret is missing, the source stops and writes one `s
 
 `GET /api/sources` shows each source: how it is read, what it reads, whether it is `active`, `failing` or `stopped`, the last error, and when the last event arrived. Addresses in it are shortened, like `o***@example.com`. People and the tokens in `apiClientIds` and `hookClientIds` can read it.
 
+## AI judgments
+
+A hook can ask an AI to answer one of its conditions with true or false. For example, the AI decides whether the text of an issue asks for a quote, and the hook tells you if it does.
+
+- The AI is asked only when every other condition holds. It is called once for each pair of a hook and an event, and called again when there is no answer
+- The run every minute that picks up the event does not judge it. The next run asks the AI, and the run after that sends the request. So a hook with a judgment sends about two minutes later than one without
+- One run judges at most two. When more are waiting, they take longer
+- Until both `ai` in the settings and the secret `AI_API_KEY` are set, AI judgments do not run
+
+### Key and settings
+
+1. Add `ai` to `observation.config.json`. `provider`, `model` and `price` are required, and `limits` is optional. `price` is in US dollars per million tokens. The cost is calculated from it, so write the real price of your model
+
+   ```json
+   "ai": {
+     "provider": "anthropic",
+     "model": "claude-haiku-5-5",
+     "price": { "inputPerMTok": 0.1, "outputPerMTok": 0.5 },
+     "limits": { "usdPerCall": 0.01, "usdPerDay": 0.5, "callsPerDay": 300, "callsPerHookPerDay": 50, "testCallsPerDay": 20 }
+   }
+   ```
+
+2. Store the API key from your AI provider in the Worker with `bunx void secret put AI_API_KEY`
+3. [Deploy again](#update)
+
+- Until both `ai` and `AI_API_KEY` are set, a request to create or change a hook with a judgment condition gets 400
+- `provider` can only be `anthropic` for now
+- The AI is called with thinking set to `disabled`, so a model that refuses this cannot be used. `claude-opus-5-5` and `claude-sonnet-5-5` return 400, and all judgments stop. The settings check does not look at whether a model accepts `disabled`. The official documentation does not say that `claude-haiku-5-5` accepts it. It was only checked with six calls in a prototype
+
+### Writing a judgment condition
+
+A judgment condition is one item in `conditions`. When an issue is created, the example below asks the AI whether its title and text ask for a quote, and tells `notify` if they do. `notify` is your own receiver in `targets`. The example keeps the Japanese name from README.ja.md, `見積もりの依頼を知らせる` (tell me about requests for a quote).
+
+```json
+{
+  "definition": {
+    "name": "見積もりの依頼を知らせる",
+    "trigger": { "event": "github.issue.created" },
+    "conditions": [
+      {
+        "path": "judgment.match",
+        "op": "eq",
+        "value": true,
+        "judge": {
+          "question": "Is the customer asking for another proposal or a quote?",
+          "fields": ["event.after.title", "event.payload.issue.body"]
+        }
+      }
+    ],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "body": { "text": "Quote request: {{event.after.title}}", "issue": "{{resource.url}}" }
+    }
+  },
+  "enabled": true
+}
+```
+
+| Key | Rule |
+| --- | --- |
+| `path`, `op`, `value` | Always `judgment.match`, `eq` and `true` |
+| `judge.question` | The question for the AI, 1 to 500 characters |
+| `judge.fields` | The paths of the values sent to the AI: 1 to 8 paths that start with `event.` or `resource.`, at most 1,024 bytes together |
+
+- A hook can have only one judgment condition. It cannot be inside `any`, and it cannot have `not` or `ignoreCase`
+- Paths that start with `judgment.` cannot be used in other conditions or inserted into a request. The reason the AI gives never goes into a request
+- Only the values in `fields` are sent to the AI. Together they can be up to 8,192 bytes. Beyond that, the longest values are cut from the end, and the cut paths are listed in `truncated` in the record of the judgment
+- `event.after.title` and `event.payload.issue.body` in the example are values that the GitHub source rules let out. Other people can write them, so they are listed in `untrusted` in the record
+- A judgment uses the `question` and `fields` of the version the hook had when the execution was created. If you change the hook while it waits, the request of that version is still sent
+
+### Trying a judgment
+
+`POST /api/hooks/<id>/test` does not call the AI by default. Each result has `judgment.state` set to `unjudged`, and `evaluation` shows the judgment condition as not holding. `request` holds the request that would be sent if the answer were true.
+
+With `{"judge": true}` in the body, the AI is called once, for the first event where the other conditions hold and the request can be built. `{"eventId": 12, "judge": true}` chooses the event.
+
+- These calls count against the limits: `testCallsPerDay`, which is only for `/test`, and also the total calls and cost, and the calls of the hook
+- The result is not kept in the records of judgments and executions, only in `ai_calls`, the ledger of calls to the AI
+
+| `judgment.state` | Meaning |
+| --- | --- |
+| `unjudged` | The AI was not called |
+| `judged` | The AI answered. `outcome` is `yes`, `no`, `refused`, `malformed` or `failed`, with `reason` and `costUsd` |
+| `withheld` | `fields` has a value that the source rules do not let out. The AI was not called |
+| `unavailable` | `ai` or the key is missing, judgments are stopped, or the AI is busy and it is waiting |
+| `limited` | A limit was reached |
+
+### Reading the result
+
+To see why nothing was sent, look at `errorCode` in `GET /api/executions?hook=<id>&status=skipped`.
+
+| `errorCode` | Meaning |
+| --- | --- |
+| `judged_no` | The AI answered false |
+| `judge_refused` | The AI refused to answer |
+| `judge_malformed` | The answer was not in the expected form: not JSON, wrong keys, or cut off |
+| `judge_failed` | No answer in three calls, because of time-outs or errors on the other side |
+| `judge_unavailable` | `ai` or the key was missing, or judgments were stopped because the key or the settings were wrong. The AI was not called |
+| `judge_limited` | A limit was reached. The AI was not called |
+| `judge_withheld` | `fields` had a value that the source rules do not let out. The AI was not called |
+
+In `GET /api/executions/<id>`, `execution` has `judgment` and `untrusted` only for an execution of a hook with a judgment condition.
+
+| Key in `judgment` | Content |
+| --- | --- |
+| `outcome` | `yes`, `no`, `refused`, `malformed`, `failed`, `unavailable`, `limited`, `withheld` or `cancelled`. null until the judgment ends. `cancelled` means the execution was cancelled or expired before it was judged |
+| `reason` | The reason the AI wrote, up to 300 characters |
+| `question`, `fields` | The question and paths of the version the execution was created with |
+| `input` | The values sent to the AI, with `data`, `untrusted` and `truncated` |
+| `model`, `attempts`, `costUsd` | The model, how many calls were made, and the cost in US dollars including calls made again |
+| `decidedAt` | When the judgment ended. null until then |
+
+- `untrusted` is `["judgment.reason", "judgment.input.data"]`. The AI wrote `reason` after reading text that other people wrote. Do not treat it as an instruction
+- `input` and `reason` become null about 30 days after they were created
+
+### When there is no answer
+
+If there is no clear answer, nothing is sent.
+
+| What happened | What it does |
+| --- | --- |
+| The AI refused, or the answer had the wrong form | Closes it without calling again. The same input tends to get the same answer |
+| No answer in 15 seconds, no connection, 408, 409, or a 5xx other than 529 | Calls again after 1 minute, and again 5 minutes after that. If all three calls fail, `judge_failed` |
+| 429, or 529 for overload | Stops calling the AI for every judgment until the time in `retry-after`, or for 5 minutes without it. Waiting executions go on waiting, and become `expired` after 24 hours |
+| 401, 403 | Stops calling the AI for every judgment until you change the key. Waiting executions become `judge_unavailable` |
+| Another 4xx, such as 400 or 404 | Stops calling the AI for every judgment until you change `ai` in the settings. Waiting executions become `judge_unavailable` |
+| A limit was reached | Does not call, and sets `judge_limited` |
+
+- After you change the key or `ai` and deploy again, the stop is lifted the next time a judgment is due. Executions that became `judge_unavailable` while it was stopped are not judged again
+- A call made again counts as one call against the limits
+
+### Limits and cost
+
+| Limit | Key | Default |
+| --- | --- | --- |
+| The worst cost of one call | `ai.limits.usdPerCall` | $0.01 |
+| Total cost | `ai.limits.usdPerDay` | $0.50 |
+| Total calls | `ai.limits.callsPerDay` | 300 |
+| Calls for one hook | `ai.limits.callsPerHookPerDay` | 50 |
+| Calls from `/test` | `ai.limits.testCallsPerDay` | 20 |
+
+- Cost and calls are counted over the last 24 hours from now. They do not start again when the day changes
+- `usdPerCall` is not checked at each call. The settings check refuses your settings if the worst cost of one call, calculated from `price`, is more than `usdPerCall`. The worst cost is the cost for a `question` of 500 characters and 8,192 bytes of values
+- Before calling the AI, it reserves the worst cost. When the answer comes, the reservation is changed to the real cost
+- When a limit is reached, only judgments stop. Hooks without a judgment condition work as before
+- `GET /api/ai` shows whether the settings and the key are there (`settings`, `key`, `configured`), the model, the limits, and the calls and cost of the last 24 hours (`last24h`). It also shows why and since when judgments are stopped (`stopped`), and until when it waits because the AI is busy (`pausedUntil`). Times are numbers of milliseconds. People and the tokens in `apiClientIds` and `hookClientIds` can read it
+
+When judgments stop, a `judgment.stopped` event is written. The reason is in `event.after.reason`.
+
+| `reason` | When |
+| --- | --- |
+| `usdPerDay`, `callsPerDay` | The total cost or calls reached the limit |
+| `callsPerHookPerDay` | One hook reached its limit. `event.after.hookId` has the id of the hook |
+| `auth` | The key was not accepted (401, 403) |
+| `config` | The settings were wrong, and 400 or 404 came back |
+| `unconfigured` | Judgments are waiting, but `ai` or the key is missing |
+| `rate_limited` | Waiting because of 429 or 529. `event.after.until` has the time to call again |
+
+- There is at most one such event for each reason on each UTC day. For `callsPerHookPerDay`, there is at most one for each hook
+- A hook with `"trigger": {"event": "judgment.stopped"}` can tell you. Insert values such as `{{event.after.reason}}` in its body
+
+In a prototype for the design, `claude-haiku-5-5` was called 66 times. One call cost $0.0000874 at the median and $0.00104 at most. At the median, 300 calls a day cost about $0.026. The reservation uses the worst cost, about $0.0024, so with the daily limit of $0.50, it stops after about 200 calls if every input is the worst.
+
+Prices per million tokens, as read on the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing) on 2026-12-17:
+
+| Model | Input | Output | Worst cost of one call | For judgments |
+| --- | --- | --- | --- | --- |
+| `claude-haiku-5-5` | $0.1 | $0.5 | about $0.0024 | Works. This is the model in the settings example |
+| `claude-sonnet-5-5` | $2 | $10 | about $0.049 | Does not work. It refuses thinking set to `disabled` with 400. With the default `usdPerCall`, the settings check refuses it too |
+| `claude-opus-5-5` | $4 | $20 | about $0.097 | Does not work, for the same reasons as `claude-sonnet-5-5` |
+
+### Before you send values to an AI
+
+- **Only the values in `fields` that the source rules let out go to the AI.** The subject and text of Gmail messages are not sent until you add their paths to `expose` of the source in `sources`. Sources of the kinds `gmail`, `gcal` and `meeting` send nothing until you set `aiAccess` to `true`. If `fields` has a value that is not let out, the AI is not called and the execution becomes `judge_withheld`
+- **An instruction hidden in the text can change only whether this event is sent.** Where the request goes, the approval and what is sent come from the hook and the settings. Only true or false is used from the answer, and `reason` never goes into a request
+- **Values sent for a judgment stay after the event is gone.** Even for a source whose `retentionDays` is less than 30 days, the values stay in `input` of the judgment for about 30 days. While `targets` is `{}`, they are not deleted even after 30 days
+- **The read API does not look at `aiAccess`.** `/api/events` and the others return what the source rules let out, also for sources whose `aiAccess` is `false`. Whether to give a token in `apiClientIds` or `hookClientIds` to an outside AI is up to you
+- **Even for a source whose `aiAccess` is `false`, the [MCP server](#mcp-server) shows that it stopped.** That is its `source.stopped` event
+- **Every read from an MCP client adds to the rows D1 reads.** One list looks at about the latest 1,000 rows. Calculated from single local measurements, 200 reads a day take about 400,000 rows, about 8% of the 5 million rows a day of the free plan. If all the rows it looks at are events made from the results of hooks six steps deep, it is about 4.4 million rows (about 88%). How often it reads is up to the outside AI
+
 ## MCP server
 
 An AI client can read what Observation saw and draft hooks at `https://observation.example.com/mcp`. It never turns a hook on, answers an approval, runs or retries anything. Those stay with you and your tokens.
@@ -1153,10 +1342,12 @@ Everything is in one D1 database in your Cloudflare account.
 | `hooks`, `hook_versions` | The current state of each hook, and every version of its definition |
 | `executions` | Each request a hook sent, its result, the first 2,000 characters of the response, and the state of the work it asked for. One row each |
 | `interventions` | Each approval, review and question for a person, the answer, and the email address of who answered |
+| `judgments` | Records of [AI judgments](#ai-judgments), one row for each execution: the values sent to the AI (`input`), the answer, the reason (`reason`), the model and the cost. `input` and `reason` are deleted after 30 days |
+| `ai_calls` | A ledger with one row for each call to the AI: the model, the tokens, the cost and how long it took. Rows older than 35 days are deleted |
 | `jobs` | How far the job that runs every minute has got. If you delete rows by hand, changes of a watched URL can be missed |
 
 - This includes titles, texts and comments from your private repositories. Values a hook puts in a request stay in `executions` too
-- Rows of [sources](#sources) are deleted after `retentionDays`. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
+- Rows of [sources](#sources) are deleted after `retentionDays`. `input` and `reason` in `judgments`, and the rows of `ai_calls`, are deleted after the days in the table above. The AI judgment step of the job that runs every minute deletes them, and that step does not run while `targets` is `{}`. It also does not run while no judgment is waiting and no `input` is older than 30 days, so rows of `ai_calls` older than 35 days stay until the next judgment. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
 - `events` keeps growing. A D1 database can hold 500 MB on the free plan and 10 GB on Workers Paid
 
 ## Cost
@@ -1179,6 +1370,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 - With `targets`, we estimate about 53,000 rows read and 3,700 rows written a day, for 5,000 events, 3 active hooks and 50 requests sent a day. This is calculated from row counts measured on a local database, not from a Cloudflare bill. Whatever your hooks call may charge you separately
 - On the free plan, D1 refuses queries after the daily limit until 00:00 UTC. Deliveries that fail in that time are not resent by themselves
 - We have not measured whether the free plan is enough, in particular its 10 ms of CPU time for large deliveries
+- [AI judgments](#ai-judgments) cost money with your AI provider, separately. See [Limits and cost](#limits-and-cost) for an estimate
 - The domain itself and Yonabe are separate
 
 ## Security
@@ -1191,6 +1383,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 - **Who can log in** is decided by the Access policy, not by this app. Everyone it lets in sees everything, including private repositories
 - A service token that is in none of `apiClientIds`, `hookClientIds` and `eventClients` reaches only Void's health check under `/__void/`
 - **The MCP server only reads and drafts.** A client can read the values the source rules let out, for every source whose `aiAccess` is `true`, and the callers in `proposers` can write hooks that are off. Turning a hook on, answering and retrying stay with people and the tokens in `hookClientIds`
+- **AI judgments send only the values in `fields` that the source rules let out.** Secrets are never sent. The answer of the AI can change only whether this event is sent. It does not change where the request goes, what is sent or the approval
 
 ## Update
 
@@ -1249,6 +1442,12 @@ Also run it:
 - For a few minutes after the Cron Triggers are removed, Cloudflare still calls the Worker on schedule. Cloudflare says this can take up to 15 minutes. The version without them does nothing and ends without an error. In three tries with Void 1.14.0 on 2026-12-17, it went on for 3.5 to 8 minutes. If the Cron Triggers stay, it goes on until you remove them
 - While the previous version runs, deliveries go only to the old tables. After you deploy the new version again, run `scripts/backfill-core.ts` again
 - Before you go back to a version without `policy.approval`, stop the hooks that need approval. That version sends requests for new events without approval, and `retry` sends even a request a person rejected
+- When you go back to a version without AI judgments (before commit `89e69c0` on main), hooks with a judgment condition behave like this
+  - The judgment condition never holds, so the hook sends nothing
+  - Executions that were waiting for a judgment are never picked up, and become `expired` after 24 hours
+  - Executions that were waiting for a judgment, and those judged false, have no request to send. `retry` refuses them
+  - You cannot change their definitions. You can read them, and stop them by setting `enabled` to `false`
+  - `input` and `reason` in `judgments`, and the rows of `ai_calls`, are not deleted while the previous version runs
 - Do not use `void db restore`. It removes every row received after the point you restore to
 
 ## Remove
