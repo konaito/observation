@@ -9,7 +9,7 @@ import { isWebhookSource } from "../../sources/registry"
 import { WATCH_SOURCE, type WatchSpec } from "../../sources/watch/adapter"
 import { readAi, type AiEnv, type AiView } from "./ai"
 import { together } from "./hooks"
-import { heldPending } from "./words"
+import { heldPending, unbuiltPending } from "./words"
 
 /** これより前に動いたきりなら、Cron が動いていない */
 export const TICK_LATE_MS = 5 * 60_000
@@ -19,7 +19,7 @@ export const tickLate = (tickAt: number | null, now: number): boolean => tickAt 
 
 export type StoppedHook = { id: string; name: string; reason: string; stoppedAt: number | null }
 export type SourceJob = { name: string; state: "stopped" | "failing"; failures: number; lastError: string | null; reason: string | null; at: number }
-export type StatusCount = { status: ExecutionStatus; approval: "pending" | null; judging: boolean; held: boolean; count: number }
+export type StatusCount = { status: ExecutionStatus; approval: "pending" | null; judging: boolean; held: boolean; unbuilt: boolean; count: number }
 export type RecentFailure = { id: string; hookId: string; name: string | null; status: ExecutionStatus; errorCode: ErrorCode | null; responseStatus: number | null; createdAt: number }
 
 export type Overview = { tickAt: number | null; hooks: StoppedHook[]; sources: SourceJob[]; counts: StatusCount[]; failures: RecentFailure[]; ai: AiView | null }
@@ -43,7 +43,7 @@ const JOBS = "SELECT name, failures, last_error AS lastError, stopped_reason AS 
 
 const RECENT = `rowid > (SELECT max(rowid) FROM executions) - ${RECENT_EXECUTIONS}`
 
-const COUNTS = `SELECT status, status = 'waiting' AND approval IS 'pending' AS asking, ${awaitingJudgment()} AS judging, ${heldPending()} AS held, count(*) AS n FROM executions WHERE ${RECENT} GROUP BY status, asking, judging, held`
+const COUNTS = `SELECT status, status = 'waiting' AND approval IS 'pending' AS asking, ${awaitingJudgment()} AS judging, ${heldPending()} AS held, ${unbuiltPending()} AS unbuilt, count(*) AS n FROM executions WHERE ${RECENT} GROUP BY status, asking, judging, held, unbuilt`
 
 const FAILURES = `SELECT e.id, e.hook_id AS hookId, json_extract(v.definition, '$.name') AS name, e.status, e.error_code AS errorCode, e.response_status AS responseStatus, e.created_at AS createdAt
 FROM executions e LEFT JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version
@@ -74,7 +74,7 @@ export async function readOverview(exec: Executor, env: OverviewEnv, now: number
     tickAt: rows.find((job) => job.name === "tick")?.updatedAt ?? null,
     hooks: hooks.rows as StoppedHook[],
     sources: sources.sort((a, b) => (a.state === b.state ? a.name.localeCompare(b.name) : a.state === "stopped" ? -1 : 1)),
-    counts: (counts.rows as { status: ExecutionStatus; asking: number; judging: number; held: number; n: number }[]).map(({ status, asking, judging, held, n }) => ({ status, approval: asking === 1 ? "pending" : null, judging: judging === 1, held: held === 1, count: n })),
+    counts: (counts.rows as { status: ExecutionStatus; asking: number; judging: number; held: number; unbuilt: number; n: number }[]).map(({ status, asking, judging, held, unbuilt, n }) => ({ status, approval: asking === 1 ? "pending" : null, judging: judging === 1, held: held === 1, unbuilt: unbuilt === 1, count: n })),
     failures: failures.rows as RecentFailure[],
     ai,
   }

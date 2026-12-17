@@ -100,6 +100,7 @@ Phase 6で作るもの。
 | `waiting`で判定待ち | AIの判定待ち |
 | `waiting` | 時刻を待っている |
 | `pending`で429の止め置き | 429で止め置いている |
+| `pending`で、要求を組み立てられなかった | 次の処理で失敗にする |
 | `pending` | 次の処理で送る |
 | `sending` | 送っている |
 | `sent` | 送った |
@@ -122,6 +123,16 @@ Phase 6で作るもの。
 - `/hooks/:id`と`/overview`の件数は、止め置きを別の行に数え、同じ言葉で出す。行の言葉だけを変えると、同じ画面で行と件数の言葉が食い違うためである。`/overview`では、止め置きの件数を止め置いていない`pending`の後に置く
 - `/executions`の絞り込みで`pending`を選ぶと、止め置いた実行も出る。選択肢の文は「次の処理で送る」のままにする。選択肢はどの`/executions`にも出るので、変えると止め置いた実行の無い画面まで変わるためである
 
+要求を組み立てられなかった実行は、`status`が`pending`で、`error_code`が`template`である。送信の段はこの実行を取り出すと、送らずに`template`の失敗で終える（[Phase 3の6.3](phase-3-executions.md)）。「次の処理で送る」と出すと、届くと読めるので、止め置いていない行では「次の処理で失敗にする」と言い分ける。前は、件数の言葉とそろえるために見出しを「次の処理で送る」のままにしていた。止め置きと同じように件数も別の行に数えれば、行と件数の言葉はそろうので、この形に変えた（#144）。
+
+- この形を書くのは、判定の段（`dispatch`）と、待った後に組み立てる段（`prepareWaiting`）だけである。どちらも`request`をNULLにして`error_code`に`template`を書く。送信の段が`pending`に書き戻す`error_code`は`limited`と`transient`だけで、やり直しは`error_code`をNULLに戻し、`request`のある実行だけを受ける。そこで、`request`を読まない一覧と件数でも、`status`と`error_code`で見分けられる
+- 行は`src/server/screen/words.ts`の`isUnbuilt`で見分け、件数のSQLは同じファイルの`unbuiltPending`で数える。2つが同じ行を選ぶことは、coreが作った行で試験する。当たる行と件数には`data-unbuilt`を付ける。付く所は`data-held`と同じである
+- 言葉を決める順は、判定待ち、承認待ち、429の止め置き、組み立てられなかった実行、ほかの`status`である。止め置いた間に組み立てられなかった実行は、戻されるまで失敗にもならない。そのため止め置きを先に見て、件数も止め置きだけに入れ、`data-unbuilt`を付けない。`unbuiltPending`は止め置きを除いて数える。除かないと、止め置きの件数が同じ言葉の2つの行に分かれる
+- `unbuiltPending`は`error_code`を`IS`で比べる。`=`では、`error_code`がNULLの実行の値がNULLになる。件数は`GROUP BY`で数えるので、`limited`や`transient`の`pending`と別の組になり、「次の処理で送る」の件数が2つに分かれる
+- `/executions/:id`の「送る予定」も、時刻を出さずに「次の処理で失敗にする」と書く。送らない実行に時刻を出すと、その時刻に送ると読めるためである。失敗になった後は、ほかの失敗した実行と同じく時刻を出す
+- `/overview`の件数は、止め置いていない`pending`、組み立てられなかった実行、止め置きの順に置く
+- `/executions`の絞り込みで`pending`を選ぶと、組み立てられなかった実行も出る。選択肢の文は、止め置きと同じ理由で「次の処理で送る」のままにする
+
 `/executions`の絞り込みは`status`の値で引くので、`waiting`を選ぶと、時刻を待つ実行に加えて承認待ちと判定待ちの実行も出る。そこで`waiting`の選択肢だけは`executionWord`を使わず、「待っている（時刻、承認、AIの判定）」と書く。行の言葉は、それぞれの待ちの言葉のままにする。待ちの種類ごとに引くには、Coreの`readExecutions`と`GET /api/executions`の`status`の検査を変える必要があるので、選択肢の文だけを直す。
 
 `/executions/:id`の要求の節は、要求を送っていない実行では、送っていない理由を書く。節の`data-unsent`に、下の表の印を書く。
@@ -141,7 +152,7 @@ Phase 6で作るもの。
 - 組み立てた要求が残っていれば、文の後に「送るはずだった要求は次のとおり」と書き、要求の表を出す。表だけを出すと、人が断った実行も送ったように読めるためである
 - 判定待ちと、判定が理由で送らなかった実行では、文の後にAIの判定の節へのリンクを出す
 - 1度でも送り始めた実行では、後で取り消しても期限が切れても、要求の表だけを出す。相手に届いたかもしれないためである
-- 組み立てられなかった要求は、`request`がNULLで`error_code`が`template`の`pending`になる。送信の段はこの実行を取り出すと、送らずに`template`の失敗で終える（[Phase 3の6.3](phase-3-executions.md)）。そのため、失敗になる前から「送らない」と書く。待ってから組み立てた実行も同じ形になる。見出しの横の状態は`pending`の「次の処理で送る」のままにする。`/overview`と`/hooks/:id`の件数は状態の値で数えるので、行の言葉だけを変えると件数の言葉と食い違うためである
+- 組み立てられなかった要求は、`request`がNULLで`error_code`が`template`の`pending`になる。送信の段はこの実行を取り出すと、送らずに`template`の失敗で終える（[Phase 3の6.3](phase-3-executions.md)）。そのため、失敗になる前から「送らない」と書く。待ってから組み立てた実行も同じ形になる。見出しの横の状態と「送る予定」は、どちらも「次の処理で失敗にする」である
 - 429で止め置いた間に組み立てられなかった実行も、`template`の`pending`になり、止め置かれる。この実行は、止めた時刻を過ぎても、429を受けた1件が送れた処理の後も、止め置いたままで失敗にならない。その後の処理で、送信の段が止め置きを順に戻し、取り出して`template`の失敗で終える。戻す前に期限が来れば、期限切れで終わる。そのため、見出しの横は「429で止め置いている」のままにし、要求の節と「送る予定」には「429を受けた1件が送れたら、戻して失敗にする」と書く。「次の処理で失敗にする」は、止め置いている間は当たらない。「順に戻して送る」は、送らない実行に送ると書くことになる。見出しを変えないのは、`/hooks/:id`と`/overview`の件数が止め置きを同じ言葉で数えるためである。`/item`のyonabeの行も同じ文にする（[Phase 3の7.3](phase-3-executions.md)）
 - 要求のある`failed`（`config`と`approval_required`）には文を出さず、要求の表だけを出す。最後の回は送る前に止まっているが、前の回に送ったかは実行の行から分からない。429で断られた回は`attempts`を戻し、`config`と`approval_required`の回は`response_status`をNULLで書き直すためである。見分けるには、送った回を残す列をCoreに足す必要がある。画面だけでは直せないので、今の形のままにする。「送った回数」も、送る前に止まった最後の回を含む
 - やり直した実行では、やり直した後に送り始めたかで決める。前の回の記録は、やり直すときに消える。そのため、1度送って失敗した実行をやり直し、承認待ちに戻った後で断ると「送らなかった」と出る。`retryExecution`は`started_at`、`attempts`、`response_status`、`error_code`を消すので、前の回に送ったかは行に残らない。見分けるには、やり直しても消えない列をCoreに足し、`retryExecution`で書く必要がある。画面だけでは直せないので、今の形のままにする
@@ -971,8 +982,9 @@ FROM executions NOT INDEXED WHERE rowid > (SELECT max(rowid) FROM executions) - 
 SELECT source, type, count(*) AS n FROM observation_events NOT INDEXED
 WHERE id > (SELECT max(id) FROM observation_events) - 1000 GROUP BY source, type ORDER BY n DESC LIMIT 100;
 -- 概要
-SELECT status, status = 'waiting' AND approval IS 'pending' AS asking, status = 'waiting' AND due_at = expires_at AND approval IS NULL AS judging, count(*) AS n
-FROM executions WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY status, asking, judging;
+SELECT status, status = 'waiting' AND approval IS 'pending' AS asking, status = 'waiting' AND due_at = expires_at AND approval IS NULL AS judging,
+  status = 'pending' AND due_at = expires_at AS held, status = 'pending' AND error_code IS 'template' AND due_at <> expires_at AS unbuilt, count(*) AS n
+FROM executions WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 GROUP BY status, asking, judging, held, unbuilt;
 SELECT id, hook_id, error_code, response_status, created_at FROM executions
 WHERE rowid > (SELECT max(rowid) FROM executions) - 1000 AND status IN ('failed', 'expired') ORDER BY created_at DESC, rowid DESC LIMIT 10;
 ```

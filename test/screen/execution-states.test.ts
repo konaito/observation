@@ -8,11 +8,12 @@ import * as overview from "../../routes/(screen)/overview"
 import { startFakeAi } from "../../scripts/fake-ai"
 import { dispatch, prepareWaiting } from "../../src/core/hooks/dispatch"
 import { sendDue } from "../../src/core/hooks/send"
-import { createHook, readExecution, retryExecution, updateHook } from "../../src/core/hooks/store"
+import { createHook, readExecution, readExecutions, retryExecution, updateHook } from "../../src/core/hooks/store"
 import type { ExecutionStatus, HookDefinition } from "../../src/core/hooks/types"
 import { respond } from "../../src/core/interventions"
 import { runJudgments } from "../../src/core/judgment"
 import { hookDeps } from "../../src/server/hook-env"
+import * as words from "../../src/server/screen/words"
 import { readers } from "../../src/sources/registry"
 import { sqliteExecutor } from "../helpers/sqlite"
 import { elementsIn, screenApp, textsIn } from "./helpers"
@@ -65,10 +66,10 @@ function world(aiUrl = "http://127.0.0.1:9") {
       return made.hook.id
     },
     /** Hook の Event を1つ足して判定の段を流し、作られた実行の id を返す */
-    async fire(hookId: string, depth = 0): Promise<string> {
+    async fire(hookId: string, depth = 0, after: Record<string, unknown> = { title: "題" }): Promise<string> {
       const { lastInsertRowid } = app.db
         .prepare("INSERT INTO observation_events (source, type, dedup_key, occurred_at, received_at, after, payload, depth) VALUES ('github', ?1, ?2, ?3, ?3, ?4, '{}', ?5)")
-        .run(types.get(hookId)!, crypto.randomUUID(), at, JSON.stringify({ title: "題" }), depth)
+        .run(types.get(hookId)!, crypto.randomUUID(), at, JSON.stringify(after), depth)
       await dispatch(exec, deps)
       return `${hookId}:${lastInsertRowid}`
     },
@@ -291,6 +292,72 @@ test("組み立てられなかった要求は、失敗になる前から送ら�
     expect(await sentOf(w, id)).toEqual(unsent("failed", "template", "送らなかった。要求を組み立てられなかった（template）", { started: true }))
     expect([(await readExecution(w.exec, id))!.attempts, await attemptsIn(w, id)]).toEqual([1, "0回（多くて3回）"])
   }
+})
+
+const NEXT_SENDS = "次の処理で送る"
+const NEXT_FAILS = "次の処理で失敗にする"
+const pendingCounts = (html: string): (string | null)[][] => elementsIn(html).flatMap(({ attributes: a }) => (a["data-status"] === "pending" && a["data-count"] !== undefined ? [[a["data-unbuilt"] ?? null, a["data-held"] ?? null, a["data-count"]]] : []))
+const dueIn = async (w: World, id: string) => textsIn(await w.html(pathOf(id)), '[data-testid="times"] tr').find((row) => row.startsWith("送る予定"))
+
+async function unbuiltIn(w: World, id: string): Promise<(string | null)[]> {
+  const [hookId, eventId] = id.split(":")
+  const pages = [await w.html("/executions"), await w.html(`/hooks/${hookId}`), await w.html(`/events/${eventId}`)]
+  const head = elementsIn(await w.html(pathOf(id))).find(({ attributes }) => attributes["data-testid"] === "execution")!.attributes
+  return [head, ...pages.map((html) => rowOf(html, id)!)].map((a) => a["data-unbuilt"] ?? null)
+}
+
+test("組み立てられなかった pending は、見出し、行、件数、送る予定のどれでも、送るとは書かず、次の処理で失敗にすると書く。core はそのとおりに動く", async () => {
+  const w = world()
+  const hookId = await w.hook()
+  const delayedHook = await w.hook({ delayMinutes: 60 })
+  const [sends, broken, delayed] = [await w.fire(hookId), await w.fire(hookId, 0, {}), await w.fire(delayedHook, 0, {})]
+  w.later(HOUR)
+  await w.prepare()
+  for (const id of [broken, delayed]) {
+    expect([id, (await shownIn(w, id)).words, await unbuiltIn(w, id)]).toEqual([id, [NEXT_FAILS, NEXT_FAILS, NEXT_FAILS, NEXT_FAILS], ["true", "true", "true", "true"]])
+    expect(await dueIn(w, id)).toBe(`送る予定${NEXT_FAILS}`)
+  }
+  expect([(await shownIn(w, sends)).words, await unbuiltIn(w, sends)]).toEqual([[NEXT_SENDS, NEXT_SENDS, NEXT_SENDS, NEXT_SENDS], [null, null, null, null]])
+  expect(await dueIn(w, sends)).toMatch(/^送る予定\d/)
+  const [hookHtml, overviewHtml] = [await w.html(`/hooks/${hookId}`), await w.html("/overview")]
+  expect(pendingCounts(hookHtml)).toEqual([[null, null, "1"], ["true", null, "1"]])
+  expect(textsIn(hookHtml, '[data-testid="statuses"] span[data-count]')).toEqual([`${NEXT_SENDS} 1`, `、${NEXT_FAILS} 1`])
+  expect(pendingCounts(overviewHtml)).toEqual([[null, null, "1"], ["true", null, "2"]])
+  expect(textsIn(overviewHtml, '[data-testid="counts"] tr .status')).toEqual([NEXT_SENDS, NEXT_FAILS])
+
+  await w.send()
+  expect((await shownIn(w, sends)).words[0]).toBe("送った")
+  for (const id of [broken, delayed]) {
+    expect([id, (await shownIn(w, id)).words, await unbuiltIn(w, id)]).toEqual([id, ["失敗", "失敗", "失敗", "失敗"], [null, null, null, null]])
+    expect((await readExecution(w.exec, id))!.responseStatus).toBeNull()
+  }
+})
+
+test("止め置いた間に組み立てられなかった実行は、止め置きだけに数える。429 や一時的な失敗の pending は、次の処理で送る実行と同じ件数のまま。行の見分けは件数の SQL と同じ", async () => {
+  const w = world()
+  const [limited, flaky, plain] = [await w.hook(), await w.hook(), await w.hook()]
+  const transient = await w.fire(flaky)
+  w.answers(503)
+  await w.send()
+  await w.fire(limited)
+  const heldIds = [await w.fire(limited), await w.fire(limited, 0, {})]
+  w.answers(429)
+  await w.send()
+  await w.fire(plain)
+  const broken = await w.fire(plain, 0, {})
+  expect((await readExecution(w.exec, transient))!).toMatchObject({ status: "pending", errorCode: "transient" })
+  expect(pendingCounts(await w.html(`/hooks/${limited}`))).toEqual([[null, null, "1"], [null, "true", "2"]])
+  const overviewHtml = await w.html("/overview")
+  expect(pendingCounts(overviewHtml)).toEqual([[null, null, "3"], ["true", null, "1"], [null, "true", "2"]])
+  expect(textsIn(overviewHtml, '[data-testid="counts"] tr .status')).toEqual([NEXT_SENDS, NEXT_FAILS, "429で止め置いている"])
+  for (const id of heldIds) expect([id, (await shownIn(w, id)).words[0], await unbuiltIn(w, id)]).toEqual([id, "429で止め置いている", [null, null, null, null]])
+
+  const summaries = await readExecutions(w.exec, { limit: 100 })
+  const bySql = w.db.query(`SELECT id, ${words.unbuiltPending()} AS unbuilt FROM executions`).all() as { id: string; unbuilt: number | null }[]
+  expect(bySql.length).toBe(6)
+  expect(summaries.map((s) => [s.id, Number(words.isUnbuilt(s))]).sort()).toEqual(bySql.map((r) => [r.id, r.unbuilt]).sort() as [string, number][])
+  expect(summaries.filter((s) => words.isUnbuilt(s)).map((s) => s.id)).toEqual([broken])
+  expect(summaries.filter((s) => words.isHeld(s)).map((s) => s.id).sort()).toEqual(heldIds.sort())
 })
 
 const headingOf = async (w: World, id: string) => textsIn(await w.html(pathOf(id)), '[data-testid="sent"] > h3')[0]

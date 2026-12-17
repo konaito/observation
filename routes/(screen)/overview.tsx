@@ -135,7 +135,7 @@ const Failures: FC<{ failures: RecentFailure[] }> = ({ failures }) => (
               </td>
               <td>
                 <span class="status" data-tone={executionTone(failure.status)}>
-                  {executionWord({ status: failure.status, approval: null, judging: false, held: false })}
+                  {executionWord({ status: failure.status, approval: null, judging: false, held: false, unbuilt: false })}
                 </span>
               </td>
               <td class="num">{failure.responseStatus}</td>
@@ -148,7 +148,7 @@ const Failures: FC<{ failures: RecentFailure[] }> = ({ failures }) => (
   </section>
 )
 
-const waitOrder = ({ approval, judging, held }: StatusCount) => (approval === "pending" ? 0 : judging ? 1 : held ? 3 : 2)
+const waitOrder = ({ approval, judging, held, unbuilt }: StatusCount) => (approval === "pending" ? 0 : judging ? 1 : held ? 4 : unbuilt ? 3 : 2)
 const ordered = (counts: StatusCount[]) => STATUSES.flatMap((status) => counts.filter((count) => count.status === status).sort((a, b) => waitOrder(a) - waitOrder(b)))
 
 const Counts: FC<{ counts: StatusCount[] }> = ({ counts }) => (
@@ -159,12 +159,12 @@ const Counts: FC<{ counts: StatusCount[] }> = ({ counts }) => (
     ) : (
       <table>
         <tbody>
-          {ordered(counts).map(({ status, approval, judging, held, count }) => (
-            <tr data-status={status} data-approval={approval ?? undefined} data-judging={judging ? "true" : undefined} data-held={held ? "true" : undefined} data-count={count}>
+          {ordered(counts).map(({ status, approval, judging, held, unbuilt, count }) => (
+            <tr data-status={status} data-approval={approval ?? undefined} data-judging={judging ? "true" : undefined} data-held={held ? "true" : undefined} data-unbuilt={unbuilt ? "true" : undefined} data-count={count}>
               <th scope="row">
                 <a href={listPath({ status })}>
                   <span class="status" data-tone={executionTone(status)}>
-                    {executionWord({ status, approval, judging, held })}
+                    {executionWord({ status, approval, judging, held, unbuilt })}
                   </span>
                 </a>
               </th>
