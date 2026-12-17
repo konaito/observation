@@ -1,6 +1,6 @@
 # observation
 
-observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). It is being extended to observe any external system, not only GitHub, and to start work when its state changes. This README describes only what works today. The pages show GitHub issues and pull requests only. The requirements for what comes next are in [docs/requirements.md](docs/requirements.md), and they include features you cannot use yet.
+observation started as a copy of [issue-observatory](https://github.com/konaito/issue-observatory). It is being extended to observe any external system, not only GitHub, and to start work when its state changes. This README describes only what works today. The requirements for what comes next are in [docs/requirements.md](docs/requirements.md), and they include features you cannot use yet.
 
 See the issues and pull requests of all your repositories, across your GitHub accounts, in one place. A GitHub App you create sends their webhooks to a Worker in your own Cloudflare account, and the Worker keeps them in a D1 database.
 
@@ -231,8 +231,24 @@ bun scripts/backfill-core.ts --remote --apply
 | `/` | Open issues and pull requests, up to 300. `/?state=all` includes the rest |
 | `/item?repo=example/app&number=12` | One issue or pull request, with its last 500 events |
 | `/stats` | The last 30 days. Counts of events cover the last 7 days. `/stats?repo=example/app` limits it to one repository |
+| `/inbox` | Your turn: what is [waiting for a person](#waiting-for-a-person). Open one to see the request it is about to send and what your answer will do, then answer |
+| `/overview` | Hooks and sources that have stopped, recent failures, and how many requests are in each state. If you set up the AI judgment and it is not running, it shows why |
+| `/hooks` | Your [hooks](#hooks). Create one from a sample, check it against past events, and turn it on. You can also stop, change and delete hooks |
+| `/executions` | The requests your hooks sent. Open one to see the request and the answer. You can retry one that failed |
+| `/events` | The events that arrived. You can filter them by `source` and `type`. Open one to see its contents and the hooks it set off. You can also start a new hook from it |
+| `/resources` | The things you observe (issues, mail, calendar events and so on) in their current state. You can search them by title. Open one to see what it is linked to and its recent events. You can add and remove links yourself |
+| `/settings` | Which settings and secrets are missing, and how to fix that. It also shows your sources, targets, AI judgment and Access settings. For the AI judgment, it shows whether it is running, and the calls and cost of the last 24 hours. It only reads, and for a secret it shows only whether it is there |
 
 Times on the pages are in Japan time (UTC+9).
+
+These rules apply to the pages from `/inbox` down:
+
+- **Whatever holds your login cookie can do what you can do.** If you give a logged-in browser to an AI or a script, it can read everything on the pages and press approve. Give an AI [`/mcp`](#mcp-server) instead, or a token in `apiClientIds`, which can only read
+- They accept writes only from themselves. A form on another site gets 403, and so does a request that does not say where it came from, even from a browser where you are logged in. They do not open inside a frame on another site
+- They use no JavaScript, and block all scripts and outside images. If your Cloudflare zone uses Web Analytics, the script that Cloudflare adds is blocked too, and the browser console shows one error. The pages work the same
+- A notice that it is your turn can open the page for your answer. A hook made from the sample "人の番を知らせる" (tell me when it is my turn) in `/hooks/new` sends the URL of that page in its body
+- On the page of one resource, you can link it to another. This is for links that the data itself does not hold, such as a meeting and the project it was about. Only a person on this page can add or remove a link. Service tokens and `/mcp` cannot. You can remove only the links that a person added. Each change is kept as a `manual.relation.added` or `manual.relation.removed` event with the email of the person who made it, and a hook can act on those events
+- They have been tested in Chrome only. For phones, that was Chrome at a width of 390. They have not been tested in Safari on an iPhone
 
 ## API
 
@@ -510,7 +526,7 @@ A hook sends an HTTP request to a place you choose when an event you chose arriv
 - A job that runs every minute does the sending, so a request leaves about a minute after its event arrives
 - Hooks can send only to the hosts in `targets` in `observation.config.json`
 - A new hook is stopped. You test it on past events, then turn it on
-- There is no page for hooks yet. You use the API
+- You can use hooks from the [page](#pages) `/hooks` or from the API. The steps below use the API
 
 ### Your first hook
 
@@ -739,7 +755,7 @@ The answer to a `review` or a `question` only becomes the event `intervention.re
 
 #### Answering from a terminal
 
-Only a person who is logged in can answer. A service token gets 403. There is no page for this yet, so log in as yourself with [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/) and answer from a terminal. `login` opens your browser.
+Only a person who is logged in can answer. A service token gets 403. Usually you answer on the [page](#pages) `/inbox`. To answer from a terminal, log in as yourself with [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/). `login` opens your browser.
 
 ```sh
 export OBSERVATION=https://observation.example.com
@@ -998,7 +1014,7 @@ An AI client can read what Observation saw and draft hooks at `https://observati
 | `list_events`, `get_event`, `search_resources`, `get_resource`, `list_relations`, `list_executions`, `get_execution`, `list_interventions`, `list_hooks`, `get_hook`, `describe` | Every client that passes the `/mcp` application |
 | `create_hook`, `update_hook`, `test_hook`, `pause_hook` | Only the email addresses and client IDs in `access.mcp.proposers` |
 
-- A hook the client creates is off. `update_hook` changes only a hook that is off, so stop it first with `pause_hook`. Turn it on yourself after reading it, with [`PATCH /api/hooks/<id>`](#the-hooks-api) and `"enabled": true`. The author is recorded as `mcp:<email or client ID>`
+- A hook the client creates is off. `update_hook` changes only a hook that is off, so stop it first with `pause_hook`. After reading it, turn it on yourself with "有効にする" (turn on) on the [page](#pages) `/hooks/<id>`. You can also use [`PATCH /api/hooks/<id>`](#the-hooks-api) with `"enabled": true`. The author is recorded as `mcp:<email or client ID>`
 - The contents of a source with `aiAccess` set to `false` are never shown. Its events and resources are left out, and an execution or a question that started from it comes back with only its id, state and times. The names of the values left out are in `withheld`. When such a source stops, its `source.stopped` event is still shown, with the ID of the source, why it stopped and the error Observation wrote
 - `untrusted` lists the values that came from outside, such as the text of a message. The tool descriptions tell the client not to follow instructions found in them
 - `test_hook` refuses a hook that reads or inserts a value the client may not see. A match or a miss would tell it that value
@@ -1149,7 +1165,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `foreign_installations` | Name and installation ID of other accounts that installed the App |
 | `resources` | The current state of each observed item, in the [shared form](#copy-old-rows-into-the-shared-tables). These are your issues and pull requests, the URLs in `watches`, and the resources sent to `/api/events` |
 | `observation_events` | Every observed change, one row each, in the shared form. For GitHub the body stays only in `events` |
-| `resource_relations` | Links between observed items, in the shared form. Today, which pull request mentions which issue |
+| `resource_relations` | Links between observed items, in the shared form. It holds the issues that GitHub pull requests mention, the links that other sources find, and the links that a person adds on the pages |
 | `hooks`, `hook_versions` | The current state of each hook, and every version of its definition |
 | `executions` | Each request a hook sent, its result, the first 2,000 characters of the response, and the state of the work it asked for. One row each |
 | `interventions` | Each approval, review and question for a person, the answer, and the email address of who answered |
@@ -1267,7 +1283,6 @@ If you used Yonabe, delete its API token and service token there too.
 - Deliveries larger than 5 MB are refused. For those over 900 KB, the state is updated but the body is not kept
 - Deliveries that fail are lost unless you press **Redeliver** within 3 days
 - The pages are in Japanese and in Japan time. There is no setting for either
-- There is no page yet to answer approvals, reviews and questions. You [answer from a terminal](#answering-from-a-terminal), so you cannot answer from a phone
 - Not tested: answering an approval on a deployed Worker from a terminal logged in with `cloudflared`, a new Cloudflare account, Workers Free, workers.dev instead of your own domain, and the Cloudflare dashboard for step 2 and for [Remove](#remove). On 2026-12-16 and 17, on an account that already used Workers and Zero Trust, we followed [Install](#install) from start to end, deployed again as in [Update](#update), and followed [Remove](#remove). We did the Cloudflare parts of step 2 and of Remove with `cf` instead of the dashboard
 
 ## Development

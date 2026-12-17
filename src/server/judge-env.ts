@@ -6,7 +6,7 @@ import { fingerprint } from "../sources/credentials"
 
 export type JudgeEnv = { AI_SETTINGS?: string; AI_API_KEY?: string; DEV_NO_AUTH?: string }
 
-const VISIBLE_ASCII = /^[\x21-\x7e]+$/
+export const VISIBLE_ASCII = /^[\x21-\x7e]+$/
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 

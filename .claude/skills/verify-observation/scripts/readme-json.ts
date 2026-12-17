@@ -1,4 +1,4 @@
-// README の JSON の例を取り出す。executions-drive.ts は Hook の定義としてそのまま API に渡し、readme-check.ts は検査に通す。
+// README の JSON の例を取り出す。executions-drive.ts と screens-drive.ts は Hook の定義としてそのまま使い、readme-check.ts は検査に通す。
 import { readFileSync } from "node:fs"
 
 export type Example = { line: number; text: string; value: Record<string, any> }
@@ -15,4 +15,14 @@ export function jsonExamples(file: string): Example[] {
       throw new Error(`${file}:${line} の JSON を読めない: ${error instanceof Error ? error.message : String(error)}`)
     }
   })
+}
+
+let japanese: Example[] | undefined
+/** README.ja.md の定義の例。置き換えるのは、例のための Hook の id だけ */
+export function readmeHook(name: string, hookId?: string): Record<string, any> {
+  japanese ??= jsonExamples(`${import.meta.dir}/../../../../README.ja.md`)
+  const found = japanese.filter((e) => e.value.definition?.name === name)
+  if (found.length !== 1) throw new Error(`README.ja.md に「${name}」の定義が ${found.length} 個ある`)
+  const { definition } = found[0].value
+  return hookId ? JSON.parse(JSON.stringify(definition).replaceAll("h_0123456789ab", hookId)) : definition
 }

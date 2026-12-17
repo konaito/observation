@@ -6,6 +6,8 @@ import type { Executor } from "../../core/types"
 import { sourcesIn } from "../../sources/kinds"
 import { isWebhookSource } from "../../sources/registry"
 import { WATCH_SOURCE, type WatchSpec } from "../../sources/watch/adapter"
+import { readAi, type AiEnv, type AiView } from "./ai"
+import { together } from "./hooks"
 
 /** これより前に動いたきりなら、Cron が動いていない */
 export const TICK_LATE_MS = 5 * 60_000
@@ -18,7 +20,8 @@ export type SourceJob = { name: string; state: "stopped" | "failing"; failures: 
 export type StatusCount = { status: ExecutionStatus; approval: "pending" | null; count: number }
 export type RecentFailure = { id: string; hookId: string; name: string | null; status: ExecutionStatus; errorCode: ErrorCode | null; responseStatus: number | null; createdAt: number }
 
-export type Overview = { tickAt: number | null; hooks: StoppedHook[]; sources: SourceJob[]; counts: StatusCount[]; failures: RecentFailure[] }
+export type Overview = { tickAt: number | null; hooks: StoppedHook[]; sources: SourceJob[]; counts: StatusCount[]; failures: RecentFailure[]; ai: AiView | null }
+export type OverviewEnv = AiEnv & { SOURCES?: string; WATCHES?: string }
 
 /** 名前の作り方は GET /api/sources と同じ。設定から外した Source の行は数えない */
 export function sourceJobs(env: { SOURCES?: string; WATCHES?: string }): Map<string, string> {
@@ -46,13 +49,17 @@ WHERE e.${RECENT} AND e.status IN ('failed', 'expired') ORDER BY e.created_at DE
 
 type JobRow = { name: string; failures: number; lastError: string | null; reason: string | null; stoppedAt: number | null; updatedAt: number }
 
-export async function readOverview(exec: Executor, env: { SOURCES?: string; WATCHES?: string }): Promise<Overview> {
+export async function readOverview(exec: Executor, env: OverviewEnv, now: number): Promise<Overview> {
+  const x = together(exec)
   const names = sourceJobs(env)
-  const [hooks, jobs, counts, failures] = await exec.batch([
-    { sql: STOPPED_HOOKS, params: [] },
-    { sql: JOBS, params: [JSON.stringify(["tick", ...names.keys()])] },
-    { sql: COUNTS, params: [] },
-    { sql: FAILURES, params: [] },
+  const [[hooks, jobs, counts, failures], ai] = await Promise.all([
+    x.batch([
+      { sql: STOPPED_HOOKS, params: [] },
+      { sql: JOBS, params: [JSON.stringify(["tick", ...names.keys()])] },
+      { sql: COUNTS, params: [] },
+      { sql: FAILURES, params: [] },
+    ]),
+    readAi(x, env, now),
   ])
   const rows = jobs.rows as JobRow[]
   const sources = rows.flatMap((job): SourceJob[] => {
@@ -67,5 +74,6 @@ export async function readOverview(exec: Executor, env: { SOURCES?: string; WATC
     sources: sources.sort((a, b) => (a.state === b.state ? a.name.localeCompare(b.name) : a.state === "stopped" ? -1 : 1)),
     counts: (counts.rows as { status: ExecutionStatus; asking: number; n: number }[]).map(({ status, asking, n }) => ({ status, approval: asking === 1 ? "pending" : null, count: n })),
     failures: failures.rows as RecentFailure[],
+    ai,
   }
 }

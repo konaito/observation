@@ -14,7 +14,7 @@ Hook が要求を送った後、相手の仕事が終わるまで状態を読み
 
 ## How to get to it (user POV)
 
-README.ja.md の「頼んだ仕事の結果を読む」「人の承認、確認、答えを待つ」「ラベルをHookに任せる」の手順で使う。状態は `GET /api/executions/:id` の `runState`、人の番は `GET /api/interventions` で読む。画面は無く、yonabe ラベルの結果だけが `/item` に出る。
+README.ja.md の「頼んだ仕事の結果を読む」「人の承認、確認、答えを待つ」「ラベルをHookに任せる」の手順で使う。状態は `GET /api/executions/:id` の `runState`、人の番は `GET /api/interventions` で読む。画面では `/executions/:id` と `/inbox` に出る（[screens.md](screens.md)）。yonabe ラベルの結果は `/item` にも出る。
 
 ## Driving it
 

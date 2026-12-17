@@ -19,6 +19,27 @@ export const MASKED_HTML: HtmlMask[] = [
   { selector: '[data-testid="collection-start"]', shows: "/stats の「集計の開始」（events.received_at の最小）", attribute: "data-ms" },
 ]
 
+/** 新しい版にだけ足した要素。比べる前に外す。書いてある全文と1文字でも違えば外さない */
+export type AddedHtml = { path: string; testid: string; html: string }
+
+export const ADDED_HTML: AddedHtml[] = [{ path: "/", testid: "inbox-entry", html: '<a href="/inbox" data-testid="inbox-entry">自分の番</a>' }]
+
+/** path は GET した住所。同じ data-testid の要素がほかにもあるとき、別の住所にあるときも外さない */
+export function removeAdded(html: string, path: string): { html: string; removed: string[]; refused: string[] } {
+  const removed: string[] = []
+  const refused: string[] = []
+  let left = html
+  for (const added of ADDED_HTML) {
+    const marks = left.split(`"${added.testid}"`).length - 1
+    if (marks === 0) continue
+    if (path.split("?")[0] === added.path && marks === 1 && left.includes(added.html)) {
+      left = left.replace(added.html, () => "")
+      removed.push(added.testid)
+    } else refused.push(`${added.testid}: ${marks} 個`)
+  }
+  return { html: left, removed, refused }
+}
+
 export const MASKED_FAKE_YONABE_FIELDS = ["at"]
 
 const JST_TIME = /\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}/g

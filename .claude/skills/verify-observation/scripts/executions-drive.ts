@@ -1,8 +1,8 @@
 // executions-local.sh が場面ごとに呼ぶ。webhook、API、tick、人とトークンの答えを送り、起きたことを facts.json に書く。良し悪しは executions-check.ts が決める。
 // 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> bun executions-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
-import { readdirSync, readFileSync } from "node:fs"
-import { addHook, api, app, base, callsOf, close, executions, facts, finish, hookRow, HOUR, must, one, out, patch, play, refusal, rest, retire, rows, run, scene, settle, statuses, tick, ticks, until, webhook, WEBHOOK_SECRET, type Answer, type Facts, type Issue, type Row } from "./drive-lib"
-import { jsonExamples } from "./readme-json"
+import { readFileSync } from "node:fs"
+import { accessHeaders, addHook, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, HOUR, must, one, out, patch, person, play, refusal, rest, retire, rows, run, scene, settle, statuses, tick, ticks, token, unread, until, webhook, WEBHOOK_SECRET, type Answer, type Facts, type Issue, type Row } from "./drive-lib"
+import { readmeHook as readme } from "./readme-json"
 
 const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "" } = process.env
 const AUD = "a".repeat(64)
@@ -20,14 +20,6 @@ const SECRETS = {
 const { SENDS_PER_TICK, STOP_AFTER_FAILURES } = await import(`${app}/src/core/hooks/send.ts`)
 const { CHECKS_PER_TICK } = await import(`${app}/src/core/hooks/track.ts`)
 
-const examples = jsonExamples(`${import.meta.dir}/../../../../README.ja.md`)
-/** README.ja.md の定義の例。置き換えるのは、例のための Hook の id だけ */
-function readme(name: string, hookId?: string): Row {
-  const found = examples.filter((e) => e.value.definition?.name === name)
-  if (found.length !== 1) throw new Error(`README.ja.md に「${name}」の定義が ${found.length} 個ある`)
-  const { definition } = found[0].value
-  return hookId ? JSON.parse(JSON.stringify(definition).replaceAll("h_0123456789ab", hookId)) : definition
-}
 const ASK_YONABE = "yonabeラベルでPRを頼む"
 const TELL_PERSON = "人の番を知らせる"
 const TELL_STOP = "Hookが止まったら知らせる"
@@ -49,11 +41,8 @@ const told = () => callsOf("dest", "/messages").map((c) => JSON.parse(c.raw))
 
 /** 人かサービストークンとして、middleware の JWT の検査を通して呼ぶ。localhost と 127.0.0.1 のほかの Host では DEV_NO_AUTH が効かない */
 async function as(claims: Row | null, method: string, path: string, body?: unknown): Promise<Answer> {
-  const jwt = claims && (await (await fetch(`${ACCESS_AT}/sign`, { method: "POST", body: JSON.stringify(claims) })).text())
-  return api(method, path, body, { host: "observation.localhost", ...(jwt && { "cf-access-jwt-assertion": jwt }) })
+  return api(method, path, body, { host: "observation.localhost", ...(await accessHeaders(claims)) })
 }
-const person = (email: string) => ({ email })
-const token = (clientId: string) => ({ common_name: clientId })
 const respondPath = (id: string) => `/api/interventions/${encodeURIComponent(id)}/respond`
 const shownAnswer = ({ status, body }: Answer) => ({ http: status, status: body?.intervention?.status ?? null, decision: body?.intervention?.decision ?? null, by: body?.intervention?.respondedBy ?? null })
 
@@ -62,9 +51,6 @@ const stateOf = (id: string) => one("SELECT status, approval, error_code FROM ex
 const eventsFrom = (executionId: string, source = "execution"): Row[] =>
   rows("SELECT type, after, depth, resource_id FROM observation_events WHERE source = ? AND cause_execution_id = ? ORDER BY id", source, executionId).map((e) => ({ ...e, after: JSON.parse(e.after) }))
 
-/** 状態を読む時刻を、いまにする。1分から60分の間隔を待たない */
-const checkNow = (hookId: string) => run("UPDATE executions SET check_at = ? WHERE hook_id = ? AND status = 'sent' AND check_at IS NOT NULL", Date.now(), hookId)
-const unread = (hookId: string) => rows("SELECT 1 FROM executions WHERE hook_id = ? AND status = 'sent' AND check_at IS NOT NULL", hookId).length
 /** 仕事が終わるまで状態を読み、読むたびの runState を返す */
 async function follow(hookId: string, id: string): Promise<string[]> {
   const states = [(await shown(id)).runState]
@@ -75,12 +61,6 @@ async function follow(hookId: string, id: string): Promise<string[]> {
   }
   return states
 }
-/** 後の場面で状態を読む枠を使わないよう、場面で作った Hook の読む時刻も消す */
-function clear(...hookIds: string[]): void {
-  retire(...hookIds)
-  for (const id of hookIds) run("UPDATE executions SET check_at = NULL WHERE hook_id = ?", id)
-}
-
 const issueHook = (name: string, over: Row = {}) => ({
   name,
   trigger: { event: "github.issue.created" },
@@ -539,12 +519,7 @@ function environment(hook: string): string {
   ].join("\n")
 }
 
-/** 証拠のファイルに、署名つきの JWT が残っていないか */
-const jwtsIn = () => readdirSync(out, { withFileTypes: true }).filter((file) => file.isFile() && /eyJ[\w-]+\.eyJ[\w-]+\.[\w-]{20,}/.test(readFileSync(`${out}/${file.name}`, "latin1"))).map((file) => file.name)
-
 if (scene === "env") console.log(environment({ none: NOBODY, now: "", hook: facts.move?.hook ?? NOBODY }[rest[0]] ?? NOBODY))
-else if (scene === "finish") {
-  finish(Object.values(SECRETS).flatMap((s) => Object.values(s)))
-  facts.end.jwts = jwtsIn()
-} else await play(scenes)
+else if (scene === "finish") finish(Object.values(SECRETS).flatMap((s) => Object.values(s)))
+else await play(scenes)
 close()

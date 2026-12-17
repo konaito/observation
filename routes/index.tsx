@@ -32,6 +32,9 @@ export const GET = defineHandler(async (c) => {
           すべて
         </a>
         <a href="/stats">統計</a>
+        <a href="/inbox" data-testid="inbox-entry">
+          自分の番
+        </a>
       </nav>
       {rows.length === 0 ? (
         <p class="empty">まだ何も届いていない</p>

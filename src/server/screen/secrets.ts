@@ -3,6 +3,7 @@ import type { HookDeps } from "../../core/hooks/types"
 import { readCredential } from "../../sources/credentials"
 import { KINDS, sourcesIn } from "../../sources/kinds"
 import { hookDeps } from "../hook-env"
+import { VISIBLE_ASCII } from "../judge-env"
 
 export type SecretState = "present" | "absent" | "malformed"
 /** needed は無いと動かない。optional は無くても動くか、足りない名前を hookSecretStates が言う。unused は、いまの設定で使う所が無い */
@@ -45,6 +46,12 @@ function hookSecretsPresence(env: Env): SecretPresence {
   }
 }
 
+export function aiKeyPresence(env: Env): SecretPresence {
+  const key = env.AI_API_KEY
+  const given = plain(env, "AI_API_KEY", isSet(env, "AI_SETTINGS"), "AIの判定")
+  return given.state === "present" && !VISIBLE_ASCII.test(String(key)) ? { ...given, state: "malformed", error: "空白と改行の無いASCIIの文字で入れる" } : given
+}
+
 function sourceSecrets(env: Env): SecretPresence[] {
   const sources = sourcesIn(env)
   return [...new Set(Object.values(KINDS).map(({ secret }) => secret.name))].map((name) => {
@@ -73,7 +80,7 @@ export function secretPresence(env: object): SecretPresence[] {
     plain(e, "GITHUB_WEBHOOK_SECRET", true, "GitHubのwebhookの署名"),
     hookSecretsPresence(e),
     ...sourceSecrets(e),
-    plain(e, "AI_API_KEY", isSet(e, "AI_SETTINGS"), "AIの判定"),
+    aiKeyPresence(e),
     ...["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => plain(e, name, yonabe, handedOver ? "issueの画面でYonabeのrunとPRを読む" : "yonabeラベルと、issueの画面でrunとPRを読む")),
     plain(e, "YONABE_MODEL", yonabe && !handedOver, "yonabeラベルのモデル。無ければYonabeの既定", "optional"),
   ]
