@@ -154,21 +154,32 @@ const hidesSource = (deps: ReadDeps, source: string) => deps.hidesUnknown && isU
 const knownList = (deps: ReadDeps) => JSON.stringify(Object.keys(deps.boundaries))
 const knownSources = (deps: ReadDeps): Cond[] => (deps.hidesUnknown ? [{ sql: "source IN (SELECT value FROM json_each(?))", params: [knownList(deps)] }] : [])
 
-/**
- * 実行のきっかけを、元の Event までさかのぼった source。途中の Event か実行が保持期間で消えていれば NULL になる。
- * Hook の連鎖は DEPTH_MAX 段で止まる。causedBy を重ねて POST した、それより深い鎖も NULL にする
- */
-const rootSourceOf = (executionId: string) =>
-  `(WITH RECURSIVE up(execution_id, source, hops) AS (SELECT ${executionId}, NULL, 0 UNION ALL SELECT o.cause_execution_id, o.source, up.hops + 1 FROM up JOIN executions x ON x.id = up.execution_id JOIN observation_events o ON o.id = x.event_id WHERE up.hops < ${DEPTH_MAX}) ` +
-  "SELECT source FROM up WHERE hops > 0 AND execution_id IS NULL LIMIT 1)"
+// 深さ DEPTH_MAX の Event の実行は、送らない記録だけが残る。その実行の id から元の Event までは、1段多い
+const CAUSE_HOPS_MAX = DEPTH_MAX + 1
+
+// D1 は IN (SELECT ...) を当てるたびに rows_read を1行数える。さかのぼる段ごとに当てるので、一覧を [["a"],["b"]] の文字列のまま探す
+const inList = (value: string) => `instr(up.list, '[' || json_quote(${value}) || ']') > 0`
 
 /**
  * MCP の読み方で、実行から派生した値を出してよいかの条件（docs/design/phase-5-ai.md の7.4と8.2）。
- * 実行の結果、介入、causedBy の Event は、きっかけの Event の中身を引き継ぐ。元の source が隠す source か、消えて分からなければ出さない。
+ * 実行の結果、介入、causedBy の Event は、きっかけの Event と、その Event が指す Resource の中身を引き継ぐ。元の Event までさかのぼった
+ * 全部の Event で、source と、指す Resource の source に決まりがあるときだけ出す。途中の Event か実行が保持期間で消えたか、
+ * 鎖が CAUSE_HOPS_MAX 段より深くて、元に届かなければ出さない。
  * executionId には、外の表の実行の id の列を書く
  */
 export const knownCause = (deps: ReadDeps, executionId: string): Cond[] =>
-  deps.hidesUnknown ? [{ sql: `${rootSourceOf(executionId)} IN (SELECT value FROM json_each(?))`, params: [knownList(deps)] }] : []
+  deps.hidesUnknown
+    ? [
+        {
+          sql:
+            `(WITH RECURSIVE up(execution_id, known, list, hops) AS (SELECT ${executionId}, 1, ?, 0 UNION ALL ` +
+            `SELECT o.cause_execution_id, ${inList("o.source")} AND (o.resource_id IS NULL OR ${inList("substr(o.resource_id, 1, instr(o.resource_id, ':') - 1)")}), up.list, up.hops + 1 ` +
+            `FROM up JOIN executions x ON x.id = up.execution_id JOIN observation_events o ON o.id = x.event_id WHERE up.known AND up.hops < ${CAUSE_HOPS_MAX}) ` +
+            "SELECT coalesce(max(known), 0) FROM up WHERE hops > 0 AND execution_id IS NULL)",
+          params: [JSON.stringify(Object.keys(deps.boundaries).map((source) => [source]))],
+        },
+      ]
+    : []
 
 const knownEventCause = (deps: ReadDeps): Cond[] =>
   knownCause(deps, "observation_events.cause_execution_id").map((c) => ({ sql: `observation_events.cause_execution_id IS NULL OR ${c.sql}`, params: c.params }))
