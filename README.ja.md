@@ -938,7 +938,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 | キー | 意味 |
 | --- | --- |
-| `type` | 必須。イベントの名前。`github`、`schedule`、`watch`、`hook`、`execution`、`intervention`、`judgment`、`source`と、[Source](#source)の種類（`gmail`、`gcal`、`meeting`、`slack`、`freee`）では始められません |
+| `type` | 必須。イベントの名前。`github`、`schedule`、`watch`、`hook`、`execution`、`intervention`、`judgment`、`source`と、[Source](#source)の種類（`gmail`、`gcal`、`meeting`、`slack`、`freee`）では始められません。`manual.relation.`でも始められません |
 | `deduplicationKey` | 必須。同じトークンが同じ値をもう一度送っても、1つのイベントになります。失敗したら同じ値で送り直してください |
 | `occurredAt`、`actor`、`resource`、`after`、`payload` | 省けます。Hookの条件と差し込みで使えます |
 | `causedBy` | Hookに呼ばれた道具が、その結果を送るときに付けます。値は、受けた要求の`x-observation-execution`のheaderです |

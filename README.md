@@ -938,7 +938,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 
 | Key | Meaning |
 | --- | --- |
-| `type` | Required. The name of the event. It cannot start with `github`, `schedule`, `watch`, `hook`, `execution`, `intervention`, `judgment`, `source`, or the kind of a [source](#sources) (`gmail`, `gcal`, `meeting`, `slack`, `freee`) |
+| `type` | Required. The name of the event. It cannot start with `github`, `schedule`, `watch`, `hook`, `execution`, `intervention`, `judgment`, `source`, or the kind of a [source](#sources) (`gmail`, `gcal`, `meeting`, `slack`, `freee`). It cannot start with `manual.relation.` either |
 | `deduplicationKey` | Required. The same value from the same token is one event, however often you send it. If sending fails, send the same value again |
 | `occurredAt`, `actor`, `resource`, `after`, `payload` | Optional. Hooks can use them in conditions and requests |
 | `causedBy` | For a tool that a hook called, when it reports its result. The value is the `x-observation-execution` header it received |
