@@ -458,7 +458,7 @@ export async function runJudgments(exec: Executor, deps: HookDeps): Promise<void
   ])
 }
 
-// 同じ tick の2件が両方 429 でも、続けて止めた回数は1つだけ増やす
+// PAUSE を答えごとに流すと、同じ tick の2件の 429 で下限が2段延びる
 function pauseOrResume(answers: JudgeAnswer[], now: number): Statement[] {
   const paused = answers.flatMap((answer) => (answer.kind === "paused" ? [answer] : []))
   if (paused.length === 0) return [{ sql: RESUME, params: [now] }]
