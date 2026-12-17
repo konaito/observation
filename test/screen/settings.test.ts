@@ -217,12 +217,15 @@ describe("足りないもの", () => {
       expect([wrong, status, missingIn(html)]).toEqual([wrong, 200, ["secret SOURCE_SLACK malformed"]])
     }
   })
-  test("Yonabe の値は、URL があり、ラベルを Hook に任せていないときだけ要る。モデルは無くてもよい。AI の鍵は、設定の ai があるときだけ要る", async () => {
+  test("Yonabe の値は、URL があれば、ラベルを Hook に任せていても要る。/item が run と PR を読む。モデルは無くてもよい。AI の鍵は、設定の ai があるときだけ要る", async () => {
     const without = { ...FULL, YONABE_ACCESS_CLIENT_ID: undefined, YONABE_ACCESS_CLIENT_SECRET: undefined, YONABE_API_TOKEN: undefined, YONABE_MODEL: undefined, AI_API_KEY: undefined }
     const yonabe = ["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => `secret ${name} absent`)
     expect(missingIn((await open(without)).html)).toEqual(["secret AI_API_KEY absent", ...yonabe])
     expect(missingIn((await open({ ...without, AI_SETTINGS: "" })).html)).toEqual(yonabe)
-    expect(missingIn((await open({ ...without, AI_SETTINGS: "", YONABE_HOOK: "h_0123456789ab" })).html)).toEqual([])
+    const handedOver = { AI_SETTINGS: "", YONABE_HOOK: "h_0123456789ab" }
+    expect(missingIn((await open({ ...without, ...handedOver })).html)).toEqual(yonabe)
+    const useOf = async (env: Record<string, unknown>, name: string) => rowOf((await open(env)).html, "data-secret", name)?.["data-use"]
+    expect([await useOf({ ...FULL, ...handedOver }, "YONABE_API_TOKEN"), await useOf({ ...FULL, ...handedOver }, "YONABE_MODEL"), await useOf(FULL, "YONABE_MODEL")]).toEqual(["needed", "unused", "optional"])
     expect(missingIn((await open({ ...without, AI_SETTINGS: "", YONABE_URL: "" })).html)).toEqual([])
   })
 })

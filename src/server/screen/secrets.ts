@@ -67,14 +67,15 @@ function sourceSecrets(env: Env): SecretPresence[] {
 /** env.ts にある秘密の値の全部 */
 export function secretPresence(env: object): SecretPresence[] {
   const e = env as Env
-  const yonabe = isSet(e, "YONABE_URL") && !isSet(e, "YONABE_HOOK")
+  const yonabe = isSet(e, "YONABE_URL")
+  const handedOver = isSet(e, "YONABE_HOOK")
   return [
     plain(e, "GITHUB_WEBHOOK_SECRET", true, "GitHubのwebhookの署名"),
     hookSecretsPresence(e),
     ...sourceSecrets(e),
     plain(e, "AI_API_KEY", isSet(e, "AI_SETTINGS"), "AIの判定"),
-    ...["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => plain(e, name, yonabe, "yonabeラベル")),
-    plain(e, "YONABE_MODEL", yonabe, "yonabeラベルのモデル。無ければYonabeの既定", "optional"),
+    ...["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => plain(e, name, yonabe, handedOver ? "issueの画面でYonabeのrunとPRを読む" : "yonabeラベルと、issueの画面でrunとPRを読む")),
+    plain(e, "YONABE_MODEL", yonabe && !handedOver, "yonabeラベルのモデル。無ければYonabeの既定", "optional"),
   ]
 }
 
