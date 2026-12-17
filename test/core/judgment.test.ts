@@ -15,9 +15,11 @@ import {
   judgeInput,
   judgingDue,
   outcomeOf,
+  readHookCalls,
   readUsage,
   REASON_MAX_CHARS,
   runJudgments,
+  testCallsLeft,
   USAGE_WINDOW_MS,
   type JudgedInput,
 } from "../../src/core/judgment"
@@ -38,6 +40,26 @@ const no = (reason = "請求書の受け取りだけ"): JudgeAnswer => ({ kind: 
 
 const call = (db: Database, id: string, at: number, cost: number, judgmentId: string | null = `h_1:${id}`, hook = "h_1") =>
   db.prepare("INSERT INTO ai_calls (id, judgment_id, hook_id, at, cost_nusd, state) VALUES (?, ?, ?, ?, ?, 'calling')").run(id, judgmentId, hook, at, cost)
+
+describe("testCallsLeft と readHookCalls", () => {
+  test("3つの上限の残りのうち、いちばん少ないものを返す。0より下にしない。hookCalls が null なら Hook ごとの上限は見ない", () => {
+    const limits = { testCallsPerDay: 20, callsPerDay: 300, callsPerHookPerDay: 50 }
+    expect(testCallsLeft(limits, { calls: 0, testCalls: 0, hookCalls: 0 })).toEqual({ left: 20, by: "testCallsPerDay" })
+    expect(testCallsLeft(limits, { calls: 295, testCalls: 0, hookCalls: 0 })).toEqual({ left: 5, by: "callsPerDay" })
+    expect(testCallsLeft(limits, { calls: 48, testCalls: 0, hookCalls: 48 })).toEqual({ left: 2, by: "callsPerHookPerDay" })
+    expect(testCallsLeft(limits, { calls: 48, testCalls: 0, hookCalls: null })).toEqual({ left: 20, by: "testCallsPerDay" })
+    expect(testCallsLeft(limits, { calls: 310, testCalls: 25, hookCalls: 60 })).toEqual({ left: 0, by: "callsPerDay" })
+  })
+
+  test("readHookCalls は、その Hook の24時間の窓の中だけを数える。/test の分も入る", async () => {
+    const { db, exec } = migratedExecutor()
+    call(db, "old", now - USAGE_WINDOW_MS, 1)
+    call(db, "edge", now - USAGE_WINDOW_MS + 1, 1)
+    call(db, "test", now, 1, null)
+    call(db, "other", now, 1, "h_2:x", "h_2")
+    expect([await readHookCalls(exec, "h_1", now), await readHookCalls(exec, "h_2", now), await readHookCalls(exec, "h_3", now)]).toEqual([2, 1, 0])
+  })
+})
 
 describe("readUsage", () => {
   test("1回も呼んでいない導入先では、全部が0か null で、問い合わせは1回", async () => {
