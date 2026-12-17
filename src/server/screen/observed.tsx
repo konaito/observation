@@ -90,8 +90,8 @@ export async function readResourceList(screen: Screen, query: ResourceFilter): P
 const EXECUTIONS_SHOWN = 50
 
 // 付録 A-4。動いた版の Hook の名前を足す
-const MADE = `SELECT e.id, e.hook_id AS hookId, e.status, e.approval, e.error_code AS errorCode, e.created_at AS createdAt, json_extract(v.definition, '$.name') AS name
-FROM executions e LEFT JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version WHERE e.event_id = ?1 ORDER BY e.rowid LIMIT ${EXECUTIONS_SHOWN + 1}`
+const MADE = `SELECT id, executions.hook_id AS hookId, status, approval, error_code AS errorCode, executions.created_at AS createdAt, json_extract(v.definition, '$.name') AS name
+FROM executions LEFT JOIN hook_versions v ON v.hook_id = executions.hook_id AND v.version = hook_version WHERE event_id = ?1 ORDER BY executions.rowid LIMIT ${EXECUTIONS_SHOWN + 1}`
 const AROUND = `SELECT o.cause_execution_id AS cause, r.id, r.source, r.title, r.state
 FROM observation_events o LEFT JOIN resources r ON r.id = o.resource_id WHERE o.id = ?1`
 

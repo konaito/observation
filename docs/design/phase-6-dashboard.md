@@ -840,8 +840,8 @@ ORDER BY created_at DESC, rowid DESC LIMIT ?4
 ### A-4 因果をたどる
 
 ```sql
-SELECT e.id, e.hook_id, e.status, e.approval, e.error_code, e.created_at, json_extract(v.definition, '$.name') AS name
-FROM executions e LEFT JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version WHERE e.event_id = ?1 ORDER BY e.rowid LIMIT 51;
+SELECT id, executions.hook_id, status, approval, error_code, executions.created_at, json_extract(v.definition, '$.name') AS name
+FROM executions LEFT JOIN hook_versions v ON v.hook_id = executions.hook_id AND v.version = hook_version WHERE event_id = ?1 ORDER BY executions.rowid LIMIT 51;
 SELECT id, source, type, received_at FROM observation_events WHERE cause_execution_id = ?1 ORDER BY id LIMIT 20;
 SELECT id, kind, status FROM interventions WHERE id IN (?1 || ':approval', ?1 || ':review', ?1 || ':question');
 ```
