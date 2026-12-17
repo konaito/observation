@@ -495,11 +495,18 @@ describe("path の秘密の値（6.2）", () => {
   test("どの値を入れても、設定の targets の origin のほかへは送らない", async () => {
     const values = ["//other.example.com", "/other.example.com", "\\\\other.example.com", "@other.example.com", ":80", "x:y", "https:other.example.com", "other.example.com", "..", ".", "a\tb"]
     const paths = ["/{{secret.x}}", "/{{secret.x}}/{{secret.x}}", "/a{{secret.x}}"]
+    const sent: string[] = []
     for (const x of values)
       for (const at of paths) {
         const { calls } = await sendOnce({ rows: [{ id: "h_1:1", request: requestOf({ path: at, headers: {} }) }], over: { secrets: { notify: { x } } } })
         for (const call of calls) expect([x, at, new URL(call.url).origin]).toEqual([x, at, ORIGIN])
+        sent.push(...calls.map((call) => new URL(call.url).pathname))
       }
+    expect(sent).toEqual([
+      ...["/:80", "/:80/:80", "/a:80", "/x:y", "/x:y/x:y", "/ax:y"],
+      ...["/https:other.example.com", "/https:other.example.com/https:other.example.com", "/ahttps:other.example.com"],
+      ...["/other.example.com", "/other.example.com/other.example.com", "/aother.example.com", "/a."],
+    ])
   })
 
   test("別の宛先の値は入らない", async () => {

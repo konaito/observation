@@ -845,6 +845,7 @@ Hookは次のように書きます。
 - `?`の後にも書けます。使える文字は同じです
 - `?wait=true`を付けると、Discordは保存した文を返します。付けないと、保存しなかった文でも失敗を返しません
 - `content`は2,000文字までです。`{{event.after}}`の全体を入れると超えることがあり、3回続けて断られるとHookが止まります
+- `hook.stopped`の`after`には`hookName`がありません。止まったことも知らせるなら、[止まったことを知らせるHook](#止まるときと止まったことの知らせ)と同じ`{{event.after.name}}（{{event.after.reason}}）`を入れた、別のHookにします。同じHookの`trigger`に足すと、値が無くて送れず、3回で止まります
 - `allowed_mentions`を`{"parse": []}`にすると、差し込んだ文の`@everyone`などで人を呼びません
 - Discordの文書は、HTTPのAPIを呼ぶときに`DiscordBot (<URL>, <版>)`の形の`user-agent`を求めています。無いと断られることがあると書いてあります。URLは自分のものに書き換えます
 - 送ったURLが`error`や`responseExcerpt`に入るときは、`path`に入れた値を`{{secret.<名前>}}`に戻して残します。headerに入れた値は`***`にします

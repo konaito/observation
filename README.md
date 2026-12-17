@@ -845,6 +845,7 @@ Then write the hook like this.
 - You can also write it after `?`. The same characters are allowed
 - With `?wait=true`, Discord returns the message it saved. Without it, Discord returns no error even for a message it did not save
 - `content` holds up to 2,000 characters. All of `{{event.after}}` can be longer, and three refusals in a row stop the hook
+- The `after` of `hook.stopped` has no `hookName`. To hear about stopped hooks too, make another hook with `{{event.after.name}} ({{event.after.reason}})`, as in [the hook for stopped hooks](#when-a-hook-stops-and-how-to-hear-about-it). If you add it to the `trigger` of this hook, the value is missing, nothing is sent, and the hook stops after three tries
 - `allowed_mentions` set to `{"parse": []}` keeps an `@everyone` in the inserted text from pinging anyone
 - Discord's documentation asks HTTP API clients to send a `user-agent` like `DiscordBot (<URL>, <version>)`, and says requests without one may be refused. Put your own URL in it
 - When the sent URL shows up in `error` or `responseExcerpt`, the values in `path` are put back as `{{secret.<name>}}`. Values in headers become `***`
