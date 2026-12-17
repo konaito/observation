@@ -675,7 +675,7 @@ A condition is `{ "path": ..., "op": ..., "value": ... }`.
 - `event.after.title` and `event.after.state` are the title and state when the event arrived. `event.actor` is who did it
 - `resource.state`, `resource.title` and `resource.url` are the values at the time of the check. So are the labels and assignees in `resource.detail.labels` and `resource.detail.assignees`
 
-In `path`, `headers` and `body` you can insert the same names, written like `{{event.after.title}}`. `{{hook.id}}`, `{{hook.name}}` and `{{execution.id}}` work too. `{{secret.<name>}}` works only in `headers`.
+In `path`, `headers` and `body` you can insert the same names, written like `{{event.after.title}}`. `{{hook.id}}`, `{{hook.name}}` and `{{execution.id}}` work too. `{{secret.<name>}}` works only in `path` and `headers`. For `path`, see [Sending to a URL that holds the key](#sending-to-a-url-that-holds-the-key).
 
 - If a value does not exist, the request is not sent and counts as failed
 - A value in `path` is escaped to fit between two slashes. Even the `/` in `example/app` becomes `%2F`, so insert the owner and the name separately
@@ -803,7 +803,51 @@ Turn on this hook to hear when it is a person's turn, and when work failed.
 
 - Do not put `approval` on the target that receives this. The notice that asks for approval would need approval too, and never arrive
 - Do not write `track` in this hook
-- The target must take its key in a header. If you put a webhook address with a key in the URL into `path`, the key stays in the database and in `GET /api/hooks`
+- If the receiver takes its key in the URL, write the key as `{{secret.<name>}}`, as in the next section. If you put the key itself into `path`, it stays in the database and in `GET /api/hooks`
+
+#### Sending to a URL that holds the key
+
+Some receivers, such as a Discord webhook, take the key in the URL. Write the key in `path` as `{{secret.<name>}}`. The value goes in just before the request is sent. The database, the API, the pages and the logs keep only the name. A Discord webhook address looks like `https://discord.com/api/webhooks/<number>/<key>`, so first add Discord to `targets`.
+
+```json
+"targets": { "discord": { "origin": "https://discord.com" } }
+```
+
+Put the number and the key of the address into `HOOK_SECRETS` as two values. Enter the whole JSON again, with the values of your other targets.
+
+```json
+{ "discord": { "discord_id": "the number in the address", "discord_token": "the last part of the address" } }
+```
+
+Then write the hook like this.
+
+```json
+{
+  "definition": {
+    "name": "Tell Discord when it is my turn",
+    "trigger": { "event": ["intervention.requested", "intervention.expired", "execution.failed", "execution.unknown"] },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "discord",
+      "method": "POST",
+      "path": "/api/webhooks/{{secret.discord_id}}/{{secret.discord_token}}?wait=true",
+      "headers": { "user-agent": "DiscordBot (https://observation.example.com, 1.0)" },
+      "body": { "content": "{{event.type}}: {{event.after.hookName}} ({{event.resourceId}})", "allowed_mentions": { "parse": [] } }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+- A value in `path` may contain only letters, digits, `.`, `_`, `~`, `:` and `-`, and not `..`. If it contains anything else, the request is not sent and fails. Give each part of an address its own name where `/` separates them. For a Slack incoming webhook, that is `/services/{{secret.slack_workspace}}/{{secret.slack_hook}}/{{secret.slack_token}}`
+- You can also write it after `?`. The same characters are allowed
+- With `?wait=true`, Discord returns the message it saved. Without it, Discord returns no error even for a message it did not save
+- `content` holds up to 2,000 characters. All of `{{event.after}}` can be longer, and three refusals in a row stop the hook
+- `allowed_mentions` set to `{"parse": []}` keeps an `@everyone` in the inserted text from pinging anyone
+- Discord's documentation asks HTTP API clients to send a `user-agent` like `DiscordBot (<URL>, <version>)`, and says requests without one may be refused. Put your own URL in it
+- When the sent URL shows up in `error` or `responseExcerpt`, the values in `path` are put back as `{{secret.<name>}}`. Values in headers become `***`
 
 #### Answering a question to continue
 
@@ -1335,9 +1379,10 @@ The secrets go into one Worker secret, `HOOK_SECRETS`, as JSON on one line. The 
 bunx void secret put HOOK_SECRETS
 ```
 
-The command asks for the value. Enter, for example, `{"notify":{"token":"your token"}}`. Headers can then use `"authorization": "Bearer {{secret.token}}"`.
+The command asks for the value. Enter, for example, `{"notify":{"token":"your token"}}`. Headers can then use `"authorization": "Bearer {{secret.token}}"`. The `path` of a hook can use it too, as in `/hooks/{{secret.token}}`.
 
 - Each value must be printable ASCII text. The whole JSON can be up to 5 KB
+- A value used in `path` may contain only letters, digits, `.`, `_`, `~`, `:` and `-`
 - Running the command again replaces all of it, and Cloudflare does not show the old value. Keep your own copy in a safe place, and enter the whole JSON when you add one
 
 ## What is stored
@@ -1396,6 +1441,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 - **`/webhook/<id>` is open to the internet too** when you add Slack to `sources`. It records only requests with a valid Slack signature. Anyone who knows the Signing Secret can write false messages
 - **The App can only read** issues, pull requests and metadata. Its private key can read all of them in every account that installed the App. Keep it off the server and out of the repository
 - **Hooks can send only to the hosts in `targets`.** Nobody who can write hooks, person or token, can send anywhere else. Whoever has a token in `hookClientIds` can send the content of your events, and the values in `HOOK_SECRETS`, to those hosts
+- **Workers traces are off.** A trace keeps the URL of each outgoing request, so it would keep the secrets in the `path` of a hook. If you turn traces on, for example in the Cloudflare dashboard, do not use hooks that put a secret in `path`
 - **Who can log in** is decided by the Access policy, not by this app. Everyone it lets in sees everything, including private repositories
 - A service token that is in none of `apiClientIds`, `hookClientIds` and `eventClients` reaches only Void's health check under `/__void/`
 - **The MCP server only reads and drafts.** A client can read the values the source rules let out, for every source whose `aiAccess` is `true`, and the callers in `proposers` can write hooks that are off. Turning a hook on, answering and retrying stay with people and the tokens in `hookClientIds`

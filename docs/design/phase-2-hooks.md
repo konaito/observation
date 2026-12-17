@@ -373,9 +373,18 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 ```
 
 - 外側のキーは`targets`の名前にする。`notify`へ送る要求には、`notify`の値しか差し込めない。別の宛先の値を書いた定義は、送る先が許した相手でも届かない
-- `{{secret.<名前>}}`は`headers`の値にだけ書ける。`path`と`body`に書いた定義は登録で断る。この2つは`executions`に残るためである
+- `{{secret.<名前>}}`は`path`と`headers`の値にだけ書ける。`body`に書いた定義は登録で断る。`body`は送る直前に差し込む段を持たないためである。`track.path`にも書けない
 - 値は送る直前に差し込む。`executions.request`には`{{secret.token}}`の文字のまま残す
 - 応答の先頭を残すとき、秘密の値と同じ文字列があれば`***`に置き換える。watchがEventのpayloadに残す本文（9.3）も同じにする。watchの本文はHookで別の宛先へ送れるので、置き換えないと、ある宛先の値が別の宛先へ届く
+- `path`の秘密の値は、DiscordのwebhookやSlackのIncoming Webhookのように、鍵がURLに入る相手のためにある。決まりは次のとおりである（#117）
+  - 差し込む値は、英数字と`.`、`_`、`~`、`:`、`-`だけにする。`..`を含む値と、差し込んだ後に`.`か`..`の区切りができる値も断る。断ったときは送らず、`failed`（`config`）にする。文には名前だけを書き、値は書かない
+  - 文字を絞るのは2つのためである。1つは、`/`、`?`、`#`、`%`、`\`を入れさせず、`path`の区切りと`origin`を変えさせないことである。もう1つは、URLの解析（WHATWG URL）が書き換える文字を入れさせないことである。書き換える文字があると、値の一部だけが`%`の形になったURLができ、伏せる処理が見つけられない
+  - SlackのIncoming Webhookの住所は`/services/`の後に3つの区切りがある。1つの値に`/`を入れられないので、3つの名前に分けて書く
+  - `?`の後のqueryにも書ける。同じ文字の決まりなので、`&`、`=`、`#`を入れて別のqueryを足すことはできない
+  - 送る先の`origin`は、今までどおり`targets`で決まる。差し込んだ後のURLの`origin`が宛先と同じかを、送る直前にもう一度確かめる
+  - `error`と応答の先頭では、その要求の`path`に差し込んだ値を`{{secret.<名前>}}`の目印に戻す。fetchの例外の文と、相手の応答には、送ったURLが入ることがあるためである。ほかの秘密の値は今までどおり`***`にする。頼んだ仕事の結果（Phase 3の`result`）は`***`のままにする。結果の値はEventになり、別のHookのheaderに差し込まれうるが、headerは`{{`を含む値を断るためである
+  - Workersのトレースは設定で切る（`observability.traces.enabled`を`false`）。トレースは外への`fetch`のURL（`url.full`）を残すので、`path`の秘密の値が残る。トレースを有効にするなら、`path`に秘密の値を書くHookを使わない
+  - 相手のホストのログには、URLが残りうる。鍵がURLに入る相手を選んだ時点で、相手の側では避けられない
 - Workerのログには、要求のheaderを出さない
 - `HOOK_SECRETS`は`env.ts`で`string().optional()`にする。必須にすると、値の無い導入先のデプロイが止まる
 
@@ -383,7 +392,7 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 
 - 書き方は`{{event.after.title}}`の形だけにする。計算、繰り返し、条件は無い。使える名前は条件の`path`と、`hook.id`、`hook.name`、`execution.id`である
 - `body`は、JSONの値の木の文字列を1つずつ置き換える。文字列の全体が1つの差し込みなら、数や配列の型を保つ。JSONの文として連結しないので、題に引用符があっても形は変わらない
-- `path`に差し込む値は`encodeURIComponent`を通す。`path`は`/`で始まり、組み立てた後に`..`の区切りがあれば断る
+- `path`に差し込む値は`encodeURIComponent`を通す。`path`は`/`で始まり、組み立てた後に`..`の区切りがあれば断る。`{{secret.<名前>}}`は組み立てたときには目印のまま残し、送る直前に値を入れる（6.2）
 - `headers`に差し込む値に改行か制御文字があれば断る。`host`、`content-length`、`cookie`は書けない
 - `headers`に差し込む値に`{{`があれば、送らずに`failed`（`template`）にする。秘密の値は送る直前に`{{secret.<名前>}}`の文字を置き換えるので、issueの題などに`{{secret.token}}`と書かれると、その値が秘密の値に変わり、Hookの書き手が選んでいないheaderで届くためである
 - 値が無い差し込みが1つでもあれば、送らずに`failed`（`template`）にする。欠けた要求を送らないためである
@@ -412,7 +421,7 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 | つながらない、時間切れ、408、5xx | 1分後、その5分後に送る。合わせて`maxAttempts`回まで。`Retry-After`のほうが遅ければそれに従う。7日より先は7日にする | `transient` |
 | 3xx、その他の4xx | 1回で`failed` | `rejected` |
 | 差し込む値が無い。headerに差し込む値に`{{`がある | 送信の段が、送らずに`failed`にする | `template` |
-| 宛先か秘密の値が無い。組み立てたURLの`origin`が宛先と違う | 送らずに`failed` | `config` |
+| 宛先か秘密の値が無い。`path`に入れる秘密の値に使えない文字がある。組み立てたURLの`origin`が宛先と違う | 送らずに`failed` | `config` |
 | 送っている途中で落ち、回数が残っていない | `failed` | `lost` |
 
 - `acceptStatus`は、Hookの`action`に書く値の一覧である。「もう動いている」を409で返す相手のためにある
@@ -946,7 +955,7 @@ export type HookDeps = {
 | --- | --- | --- |
 | `src/core/hooks/definition.ts` | `parseDefinition(input, targets)` | 定義を検査し、値か、誤りの一覧を返す |
 | `src/core/hooks/conditions.ts` | `evaluate(groups, scope)`、`needs(definition)` | 条件ごとの結果と全体の真偽。payload、resource、detailのどれを読むか |
-| `src/core/hooks/template.ts` | `prepare(action, scope)`、`fillSecrets(headers, secrets)`、`masker(secrets)` | 要求を組み立てる。秘密の値を差し込む。応答、ログ、watchの本文の秘密の値を伏せる |
+| `src/core/hooks/template.ts` | `prepare(action, scope)`、`fillSecrets(headers, secrets)`、`fillPath(path, secrets)`、`masker(secrets)`、`requestMasker(request, secrets)` | 要求を組み立てる。秘密の値を差し込む。応答、ログ、watchの本文の秘密の値を伏せる |
 | `src/core/hooks/dispatch.ts` | `dispatch(exec, deps)`、`prepareWaiting(exec, deps)` | 5.3の手順と、`waiting`の行の判定 |
 | `src/core/hooks/schedule.ts` | `nextRun(cron, timezone, after)`、`emitSchedules(exec, now)` | 9.2 |
 | `src/core/hooks/try.ts` | `tryHook(exec, deps, hook: { id, definition }, eventId: number \| null)` | 4.6の`test`。実行のidと`hook.id`の差し込みにHookのidが要る。`eventId`がnullなら、直近のEventから選ぶ |

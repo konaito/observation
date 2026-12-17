@@ -675,7 +675,7 @@ api "hooks/$HOOK" -X DELETE
 - `event.after.title`と`event.after.state`は、届いた時点の題と状態です。`event.actor`は操作した人です
 - `resource.state`、`resource.title`、`resource.url`は、判定するときのいまの状態です。`resource.detail.labels`と`resource.detail.assignees`は、いまのラベルと担当者です
 
-`path`、`headers`、`body`には、条件の`path`と同じ名前を`{{event.after.title}}`の形で差し込めます。`{{hook.id}}`、`{{hook.name}}`、`{{execution.id}}`も使えます。`{{secret.<名前>}}`を書けるのは`headers`だけです。
+`path`、`headers`、`body`には、条件の`path`と同じ名前を`{{event.after.title}}`の形で差し込めます。`{{hook.id}}`、`{{hook.name}}`、`{{execution.id}}`も使えます。`{{secret.<名前>}}`を書けるのは`path`と`headers`だけです。`path`に書く決まりは[URLに鍵が入る相手に送る](#urlに鍵が入る相手に送る)にあります。
 
 - 差し込む値が無ければ、送らずに失敗にします
 - `path`に差し込む値は、URLの1つの区切りに収まる形に直します。`example/app`の`/`も`%2F`になるので、持ち主と名前を分けて差し込みます
@@ -803,7 +803,51 @@ me "interventions/h_0123456789ab:123:approval/respond" --data '{"decision":"appr
 
 - 知らせる相手には`approval`を付けません。付けると、承認を頼む知らせにも承認が要り、届きません
 - 知らせるHookには`track`を書きません
-- 使えるのは、鍵をheaderで受け取る相手だけです。URLに鍵が入るWebhookの住所を`path`に書くと、鍵がデータベースと`GET /api/hooks`に残ります
+- 鍵がURLに入る相手には、次の節のように鍵を`{{secret.<名前>}}`で書きます。鍵をそのまま`path`に書くと、鍵がデータベースと`GET /api/hooks`に残ります
+
+#### URLに鍵が入る相手に送る
+
+Discordのwebhookのように、鍵がURLに入る相手には、鍵を`path`の`{{secret.<名前>}}`に書きます。値は送る直前に入ります。データベース、API、画面、ログには、名前だけが残ります。Discordのwebhookの住所は`https://discord.com/api/webhooks/<数字>/<鍵>`の形なので、まず`targets`にDiscordを足します。
+
+```json
+"targets": { "discord": { "origin": "https://discord.com" } }
+```
+
+`HOOK_SECRETS`には、住所の数字と鍵を分けて入れます。ほかの宛先の値も一緒に、全体を入れ直します。
+
+```json
+{ "discord": { "discord_id": "住所の数字の部分", "discord_token": "住所の最後の部分" } }
+```
+
+Hookは次のように書きます。
+
+```json
+{
+  "definition": {
+    "name": "人の番をDiscordに知らせる",
+    "trigger": { "event": ["intervention.requested", "intervention.expired", "execution.failed", "execution.unknown"] },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "discord",
+      "method": "POST",
+      "path": "/api/webhooks/{{secret.discord_id}}/{{secret.discord_token}}?wait=true",
+      "headers": { "user-agent": "DiscordBot (https://observation.example.com, 1.0)" },
+      "body": { "content": "{{event.type}}: {{event.after.hookName}}（{{event.resourceId}}）", "allowed_mentions": { "parse": [] } }
+    },
+    "policy": { "maxPerHour": 50 }
+  },
+  "enabled": true
+}
+```
+
+- `path`に入れる値に使えるのは、英数字と`.`、`_`、`~`、`:`、`-`だけです。`..`も使えません。ほかの文字を含む値なら、送らずに失敗にします。`/`で区切られた住所は、区切りごとに名前を分けます。SlackのIncoming Webhookなら`/services/{{secret.slack_workspace}}/{{secret.slack_hook}}/{{secret.slack_token}}`です
+- `?`の後にも書けます。使える文字は同じです
+- `?wait=true`を付けると、Discordは保存した文を返します。付けないと、保存しなかった文でも失敗を返しません
+- `content`は2,000文字までです。`{{event.after}}`の全体を入れると超えることがあり、3回続けて断られるとHookが止まります
+- `allowed_mentions`を`{"parse": []}`にすると、差し込んだ文の`@everyone`などで人を呼びません
+- Discordの文書は、HTTPのAPIを呼ぶときに`DiscordBot (<URL>, <版>)`の形の`user-agent`を求めています。無いと断られることがあると書いてあります。URLは自分のものに書き換えます
+- 送ったURLが`error`や`responseExcerpt`に入るときは、`path`に入れた値を`{{secret.<名前>}}`に戻して残します。headerに入れた値は`***`にします
 
 #### 質問に答えて続きを頼む
 
@@ -1335,9 +1379,10 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 bunx void secret put HOOK_SECRETS
 ```
 
-値を尋ねられるので、`{"notify":{"token":"自分のトークン"}}`のように入れます。headerには`"authorization": "Bearer {{secret.token}}"`と書けます。
+値を尋ねられるので、`{"notify":{"token":"自分のトークン"}}`のように入れます。headerには`"authorization": "Bearer {{secret.token}}"`と書けます。Hookの`path`にも`/hooks/{{secret.token}}`のように書けます。
 
 - 値に使えるのは、ASCIIの表示できる文字だけです。JSONの全体は5KBまでです
+- `path`に入れる値に使えるのは、英数字と`.`、`_`、`~`、`:`、`-`だけです
 - もう一度流すと、全体が置き換わります。前の値はCloudflareから読み出せません。控えを安全な場所に残し、1つ足すときも全体を入れ直してください
 
 ## 保存するもの
@@ -1396,6 +1441,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - **`sources`にSlackを足すと、`/webhook/<id>`もインターネットの誰からでも届きます。** 記録するのは、Slackの署名が正しい要求だけです。Signing Secretを知っている人は偽のメッセージを書けます
 - **Appにできるのは、** issue、PR、metadataを読むことだけです。秘密鍵があれば、Appを入れた全部のアカウントのそれらを読めます。サーバやリポジトリには置かないでください
 - **Hookが要求を送れるのは、`targets`に書いたホストだけです。** Hookを書ける人やトークンでも、ほかのホストへは送れません。`hookClientIds`のトークンを持つ人は、イベントの中身と`HOOK_SECRETS`の値を、`targets`の相手へ送れます
+- **Workersのトレースは切ってあります。** トレースは外へ送った要求のURLを残すので、Hookの`path`に入れた秘密の値も残ります。Cloudflareの画面などでトレースを有効にするなら、`path`に秘密の値を書くHookを使わないでください
 - **誰がログインできるかは、** Accessの方針で決まります。このアプリでは決めません。通った人は、privateのリポジトリも含めて全部を見られます
 - `apiClientIds`、`hookClientIds`、`eventClients`のどれにも無いサービストークンで届くのは、`/__void/`にあるVoidの状態の確認だけです
 - **MCPサーバーにできるのは、読むことと案を作ることだけです。** クライアントは、`aiAccess`が`true`のsourceについて、sourceの決まりで出す値を読めます。`proposers`にある相手は、止まったHookを書けます。Hookを有効にすること、答えること、やり直すことは、人と`hookClientIds`のトークンに残ります

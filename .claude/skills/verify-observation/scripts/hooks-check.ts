@@ -150,6 +150,12 @@ check("chain", "断った Event は積まない", (f) => f.refusedRows, 0)
 
 const STEPS = ["first", "same", "changed", "kept", "back"]
 const looks = (f: F, key: string) => STEPS.map((s) => f.steps[s][key])
+const PATH_TEMPLATE = "/path-secret/{{secret.room}}/{{secret.path_token}}/echo-url?wait=true"
+check("path-secret", "path の秘密の値は送る直前に入り、宛先に1回だけ届く。header の値も今までどおり届く", (f) => f.received, [["POST", "/path-secret/998877665544332211/tok_PATH-fake_0123456789/echo-url?wait=true", "Bearer fake-dest-token"]])
+check("path-secret", "executions の要求、API の定義、API の実行には目印のまま残る", (f) => f.stored, times(3, PATH_TEMPLATE))
+check("path-secret", "相手が返した URL は、path に入れた値を目印に戻して残す", (f) => f.result, (f: F) => ["sent", 200, `${f.origin}${PATH_TEMPLATE}`])
+check("path-secret", "path の形を変える値は入れずに、送らないで config で失敗にする。文には名前だけを書く", (f) => f.refused, ["failed", "config", "HOOK_SECRETS の dest の wide は path に入れられない。使える文字は、英数字と . _ ~ : - だけで、.. は使えない", 1])
+check("path-secret", "Hook と実行の画面は開け、Hook と送った実行の画面には目印が出る", (f) => f.pages, [["hooks", 200, true], ["executions", 200, true], ["executions", 200, false], ["hooks", 200, false], ["settings", 200, false]])
 check("watch", "どの tick でも1回だけ読み、失敗に数えない", (f) => [looks(f, "fetched"), looks(f, "failures"), looks(f, "error")], [times(5, 1), times(5, 0), times(5, null)])
 check("watch", "次に読むのは5分後", (f) => looks(f, "waits").map((w: number) => between(w, 5 * MINUTE, 5 * MINUTE + 15_000)), times(5, true))
 check("watch", "初めてのときと、比べない部分だけが変わったときは Event を作らない", (f) => [f.start, f.steps.first.events, f.steps.same.events], [0, 0, 0])

@@ -572,7 +572,8 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 
 READMEに書く注意。
 
-- 使えるのは、鍵をheaderで受け取る相手だけである。Phase 2の6.2の決まりで、秘密の値はheaderにしか書けない。URLに鍵が入る形のWebhookの住所を`path`に書くと、鍵がD1と`GET /api/hooks`に出る
+- 鍵がURLに入る相手（Discordのwebhookなど）には、鍵を`path`の`{{secret.<名前>}}`に書く（Phase 2の6.2）。鍵をそのまま`path`に書くと、D1と`GET /api/hooks`に出る。READMEには、Discordへ送る例を載せる。`origin`は`https://discord.com`、`path`は`/api/webhooks/{{secret.discord_id}}/{{secret.discord_token}}?wait=true`である。`?wait=true`を付けるのは、届かなかったことを応答で知るためである。付けないと、Discordは保存しなかった文でも誤りを返さない
+- Discordの`content`は2,000文字までである。`{{event.after}}`の全体を入れると超えることがあり、3回続けて断られると知らせのHookが止まる。短い値だけを入れる。外の人の文を含むので、`allowed_mentions`を`{"parse": []}`にし、`@everyone`などで人を呼ばない
 - 通知の宛先には`approval`を付けない。付けると、承認を頼む知らせに、また承認が要る。深さ5で止まるが、知らせは届かない
 - 通知のHookには`track`を書かない。結果のEventが生まれないので、自分の失敗で自分が動くことが無い
 - 最初は`execution.failed`を外して、数を見てから足してもよい
