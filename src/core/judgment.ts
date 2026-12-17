@@ -281,11 +281,12 @@ WHERE id = ?2 AND state = 'calling'`
 
 const STILL_CALLING = "EXISTS (SELECT 1 FROM judgments WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3)"
 
-// 3.6。判定待ちの行は数えない。判定より後に作られて先に送られた実行も数えるので、rowid では比べない
+// 3.6。判定待ちの行は数えない。窓は、dispatch の COOLDOWN と同じく作った時刻どうしで比べる。判定した時刻から測ると、429 で窓より長く待った組が全部送られる。
+// 後に作られて先に送られた実行も数えるので、前と後の両方を見る
 const COOLDOWN_AFTER_YES = `UPDATE executions SET status = 'skipped', error_code = 'cooldown', finished_at = ?1, updated_at = ?1
 WHERE id = ?2 AND ${awaitingJudgment()} AND ${STILL_CALLING}
   AND EXISTS (SELECT 1 FROM executions x JOIN observation_events o ON o.id = x.event_id
-    WHERE x.hook_id = executions.hook_id AND x.created_at > ?4 AND x.id <> ?2
+    WHERE x.hook_id = executions.hook_id AND x.created_at > executions.created_at - ?4 AND x.created_at < executions.created_at + ?4 AND x.id <> ?2
       AND x.status IN ('waiting', 'pending', 'sending', 'sent') AND NOT (${awaitingJudgment("x.")})
       AND o.resource_id IS ?5)`
 
@@ -383,7 +384,7 @@ function closeStatements(deps: HookDeps, settings: JudgeSettings, taken: Taken, 
       const asks = definition !== null && (needsApproval(definition, deps.targets) || taken.current_approval === 1)
       const cooldown = definition?.policy?.cooldownMinutes
       return [
-        ...(cooldown === undefined ? [] : [{ sql: COOLDOWN_AFTER_YES, params: [...key, now - cooldown * MINUTE, taken.resource_id] }]),
+        ...(cooldown === undefined ? [] : [{ sql: COOLDOWN_AFTER_YES, params: [...key, cooldown * MINUTE, taken.resource_id] }]),
         { sql: MOVE_YES, params: [...key, asks ? 1 : 0, now + ANSWER_WITHIN_MS] },
         { sql: CLOSE_YES, params: [...key, reason, settings.judge.model] },
         ...(asks ? openApproval(taken.execution_id, now) : []),

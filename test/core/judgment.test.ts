@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { boundariesForAi, type Boundaries } from "../../src/core/boundary"
 import { dispatch, prepareWaiting } from "../../src/core/hooks/dispatch"
 import { EXPIRED } from "../../src/core/hooks/send"
-import { createHook, readExecution, retryExecution, runHook, updateHook } from "../../src/core/hooks/store"
+import { createHook, deleteHook, readExecution, retryExecution, runHook, updateHook } from "../../src/core/hooks/store"
 import { tryHook } from "../../src/core/hooks/try"
 import type { HookDefinition, HookDeps, Policy, Scope } from "../../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../../src/core/interventions"
@@ -669,9 +669,11 @@ describe("判定を通らずに送られる道（3.6の表）", () => {
       const id = w.event()
       await w.dispatch()
       if (stop === "disable") expect(await updateHook(w.exec, w.hookId, { version: 1, enabled: false, createdBy: null }, now)).toMatchObject({ ok: true })
-      else w.db.prepare("UPDATE executions SET status = 'cancelled' WHERE hook_id = ?").run(w.hookId)
+      else expect(await deleteHook(w.exec, w.hookId, now)).toBe(true)
+      expect(w.judgment(id)).toMatchObject({ state: "queued", finished_at: null })
       await w.judge()
       expect(w.fake.calls).toHaveLength(0)
+      expect(w.execution(id)).toMatchObject({ status: "cancelled", error_code: "hook_stopped", request: null })
       expect(w.judgment(id)).toMatchObject({ state: "done", outcome: "cancelled", request: null, cost_nusd: null })
     }
   })
@@ -703,6 +705,31 @@ describe("判定を通らずに送られる道（3.6の表）", () => {
     const interventions = w.db.query("SELECT execution_id, kind, expires_at FROM interventions").all()
     expect(interventions).toEqual([{ execution_id: `${w.hookId}:${asked}`, kind: "approval", expires_at: w.clock.t + ANSWER_WITHIN_MS }])
     expect(w.db.query("SELECT type FROM observation_events WHERE source = 'intervention'").all()).toEqual([{ type: "intervention.requested" }])
+  })
+
+  test("同じ tick で両方 true になっても、承認は要る Hook の実行だけに付き、要らない Hook の実行は承認なしで送る", async () => {
+    const plain = definitionOf()
+    const asking: [name: string, definition: HookDefinition, later?: HookDefinition][] = [
+      ["宛先が承認を求める", definitionOf({ action: { ...plain.action, target: "gate" } })],
+      ["作った版が承認を求める", definitionOf({}, { approval: true })],
+      ["いまの版だけが承認を求める", plain, definitionOf({}, { approval: true })],
+    ]
+    for (const [name, definition, later] of asking)
+      for (const asksFirst of [true, false]) {
+        const w = await world({ definition: asksFirst ? definition : plain })
+        const other = await createHook(w.exec, { definition: asksFirst ? plain : definition, enabled: true, createdBy: null }, now)
+        if (!other.ok) throw new Error(other.error)
+        const [asks, sends] = asksFirst ? [w.hookId, other.hook.id] : [other.hook.id, w.hookId]
+        const id = w.event()
+        await w.dispatch()
+        if (later) expect(await updateHook(w.exec, asks, { version: 1, definition: later, createdBy: null }, now)).toMatchObject({ ok: true })
+        await w.judge()
+        expect({ name, calls: w.fake.calls.length }).toEqual({ name, calls: 2 })
+        expect(w.execution(id, asks)).toMatchObject({ status: "waiting", approval: "pending", due_at: now + ANSWER_WITHIN_MS })
+        expect(w.execution(id, sends)).toMatchObject({ status: "pending", approval: null, due_at: now })
+        expect(w.db.query("SELECT execution_id, kind, status FROM interventions").all()).toEqual([{ execution_id: `${asks}:${id}`, kind: "approval", status: "pending" }])
+        expect([w.judgment(id, asks)?.outcome, w.judgment(id, sends)?.outcome]).toEqual(["yes", "yes"])
+      }
   })
 
   test("Hook が一時止めの中なら、true の実行はその時刻まで送らない", async () => {
@@ -753,6 +780,48 @@ describe("クールダウン（3.6）", () => {
     expect(w.execution(sent)?.status).toBe("pending")
     expect(w.execution(later)).toMatchObject({ status: "skipped", error_code: "cooldown" })
     expect(w.judgment(later)).toBe(null)
+  })
+
+  test("429 で窓より長く待っても、窓は作った時刻どうしで比べる。窓の中に作られた組は1件だけ送り、窓の外の組は送る", async () => {
+    const w = await world({ definition: cooled() })
+    const at = async (minutes: number) => {
+      w.clock.t = now + minutes * MINUTE
+      const id = w.event(`${minutes}分`)
+      await w.dispatch()
+      return id
+    }
+    const first = await at(0)
+    const paused = w.useJudge(() => ({ kind: "paused", until: now + 40 * MINUTE, detail: "429" }))
+    await w.judge()
+    expect(paused.calls).toHaveLength(1)
+    const rest = [await at(1), await at(9), await at(10), await at(19)]
+    w.useJudge(() => yes())
+    for (let minute = 40; minute < 43; minute++) {
+      w.clock.t = now + minute * MINUTE
+      await w.judge()
+    }
+    const ends = [first, ...rest].map((id) => w.execution(id)?.error_code ?? w.execution(id)?.status)
+    expect(ends).toEqual(["pending", "cooldown", "cooldown", "pending", "cooldown"])
+    expect([first, ...rest].map((id) => w.judgment(id)?.outcome)).toEqual(Array(5).fill("yes"))
+  })
+
+  test("やり直しの間に、窓より後に作られた組が先に送られても、待っていた組は送る", async () => {
+    const w = await world({ definition: definitionOf({}, { cooldownMinutes: 3 }) })
+    const slow = w.event("やり直す")
+    await w.dispatch()
+    w.useJudge(() => ({ kind: "retry", detail: "503" }))
+    await w.judge()
+    w.clock.t = now + MINUTE
+    await w.judge()
+    w.clock.t = now + 4 * MINUTE
+    const later = w.event("後")
+    await w.dispatch()
+    w.useJudge(() => yes())
+    await w.judge()
+    expect([w.execution(slow)?.status, w.execution(later)?.status]).toEqual(["waiting", "pending"])
+    w.clock.t = now + 6 * MINUTE
+    await w.judge()
+    expect(w.execution(slow)?.status).toBe("pending")
   })
 
   test("同じ batch の2件が両方 true でも、送るのは1件", async () => {
