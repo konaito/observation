@@ -999,7 +999,7 @@ If a token is revoked or a secret is missing, the source stops and writes one `s
 
 A hook can ask an AI to answer one of its conditions with true or false. For example, the AI decides whether the text of an issue asks for a quote, and the hook tells you if it does.
 
-- The AI is asked only when every other condition holds. It is called once for each event
+- The AI is asked only when every other condition holds. It is called once for each pair of a hook and an event, and called again when there is no answer
 - The run every minute that picks up the event does not judge it. The next run asks the AI, and the run after that sends the request. So a hook with a judgment sends about two minutes later than one without
 - One run judges at most two. When more are waiting, they take longer
 - Until both `ai` in the settings and the secret `AI_API_KEY` are set, AI judgments do not run
@@ -1022,7 +1022,7 @@ A hook can ask an AI to answer one of its conditions with true or false. For exa
 
 - Until both `ai` and `AI_API_KEY` are set, a request to create or change a hook with a judgment condition gets 400
 - `provider` can only be `anthropic` for now
-- The AI is called with thinking set to `disabled`, so a model that refuses this cannot be used. `claude-opus-5-5` and `claude-sonnet-5-5` return 400, and all judgments stop. The settings check does not catch this. The official documentation does not say that `claude-haiku-5-5` accepts it. It was only checked with six calls in a prototype
+- The AI is called with thinking set to `disabled`, so a model that refuses this cannot be used. `claude-opus-5-5` and `claude-sonnet-5-5` return 400, and all judgments stop. The settings check does not look at whether a model accepts `disabled`. The official documentation does not say that `claude-haiku-5-5` accepts it. It was only checked with six calls in a prototype
 
 ### Writing a judgment condition
 
@@ -1120,10 +1120,10 @@ If there is no clear answer, nothing is sent.
 | What happened | What it does |
 | --- | --- |
 | The AI refused, or the answer had the wrong form | Closes it without calling again. The same input tends to get the same answer |
-| No answer in 15 seconds, no connection, a 5xx other than 529, 408, 409 | Calls again after 1 minute, and again 5 minutes after that. If all three calls fail, `judge_failed` |
-| 429, or 529 for overload | Calls the AI for no judgment until the time in `retry-after`, or for 5 minutes without it. Waiting executions go on waiting, and become `expired` after 24 hours |
-| 401, 403 | Calls the AI for no judgment until you change the key. Waiting executions become `judge_unavailable` |
-| Another 4xx, such as 400 or 404 | Calls the AI for no judgment until you change `ai` in the settings. Waiting executions become `judge_unavailable` |
+| No answer in 15 seconds, no connection, 408, 409, or a 5xx other than 529 | Calls again after 1 minute, and again 5 minutes after that. If all three calls fail, `judge_failed` |
+| 429, or 529 for overload | Stops calling the AI for every judgment until the time in `retry-after`, or for 5 minutes without it. Waiting executions go on waiting, and become `expired` after 24 hours |
+| 401, 403 | Stops calling the AI for every judgment until you change the key. Waiting executions become `judge_unavailable` |
+| Another 4xx, such as 400 or 404 | Stops calling the AI for every judgment until you change `ai` in the settings. Waiting executions become `judge_unavailable` |
 | A limit was reached | Does not call, and sets `judge_limited` |
 
 - After you change the key or `ai` and deploy again, the stop is lifted the next time a judgment is due. Executions that became `judge_unavailable` while it was stopped are not judged again
@@ -1173,7 +1173,7 @@ Prices per million tokens, as read on the [pricing page](https://platform.claude
 
 - **Only the values in `fields` that the source rules let out go to the AI.** The subject and text of Gmail messages are not sent until you add their paths to `expose` of the source in `sources`. Sources of the kinds `gmail`, `gcal` and `meeting` send nothing until you set `aiAccess` to `true`. If `fields` has a value that is not let out, the AI is not called and the execution becomes `judge_withheld`
 - **An instruction hidden in the text can change only whether this event is sent.** Where the request goes, the approval and what is sent come from the hook and the settings. Only true or false is used from the answer, and `reason` never goes into a request
-- **Values sent for a judgment stay after the event is gone.** Even for a source whose `retentionDays` is less than 30 days, the values stay in `input` of the judgment for about 30 days
+- **Values sent for a judgment stay after the event is gone.** Even for a source whose `retentionDays` is less than 30 days, the values stay in `input` of the judgment for about 30 days. While `targets` is `{}`, they are not deleted even after 30 days
 - **The read API does not look at `aiAccess`.** `/api/events` and the others return what the source rules let out, also for sources whose `aiAccess` is `false`. Whether to give a token in `apiClientIds` or `hookClientIds` to an outside AI is up to you
 - **Even for a source whose `aiAccess` is `false`, the [MCP server](#mcp-server) shows that it stopped.** That is its `source.stopped` event
 - **Every read from an MCP client adds to the rows D1 reads.** One list looks at about the latest 1,000 rows. Calculated from single local measurements, 200 reads a day take about 400,000 rows, about 8% of the 5 million rows a day of the free plan. If all the rows it looks at are events made from the results of hooks six steps deep, it is about 4.4 million rows (about 88%). How often it reads is up to the outside AI
@@ -1347,7 +1347,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `jobs` | How far the job that runs every minute has got. If you delete rows by hand, changes of a watched URL can be missed |
 
 - This includes titles, texts and comments from your private repositories. Values a hook puts in a request stay in `executions` too
-- Rows of [sources](#sources) are deleted after `retentionDays`. `input` and `reason` in `judgments`, and the rows of `ai_calls`, are deleted after the days in the table above. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
+- Rows of [sources](#sources) are deleted after `retentionDays`. `input` and `reason` in `judgments`, and the rows of `ai_calls`, are deleted after the days in the table above. The AI judgment step of the job that runs every minute deletes them, and that step does not run while `targets` is `{}`. It also does not run while no judgment is waiting and no `input` is older than 30 days, so rows of `ai_calls` older than 35 days stay until the next judgment. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
 - `events` keeps growing. A D1 database can hold 500 MB on the free plan and 10 GB on Workers Paid
 
 ## Cost
@@ -1447,6 +1447,7 @@ Also run it:
   - Executions that were waiting for a judgment are never picked up, and become `expired` after 24 hours
   - Executions that were waiting for a judgment, and those judged false, have no request to send. `retry` refuses them
   - You cannot change their definitions. You can read them, and stop them by setting `enabled` to `false`
+  - `input` and `reason` in `judgments`, and the rows of `ai_calls`, are not deleted while the previous version runs
 - Do not use `void db restore`. It removes every row received after the point you restore to
 
 ## Remove
