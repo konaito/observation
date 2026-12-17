@@ -17,6 +17,7 @@ import { elementsIn, hiddenIn, otherSchemes, PERSON, screenApp, shapeOf } from "
 
 const NOW = Date.now()
 const MINUTE = 60_000
+const AI = JSON.stringify({ provider: "anthropic", model: "example", price: { inputPerMTok: 1, outputPerMTok: 5 }, limits: { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 300, callsPerHookPerDay: 50, testCallsPerDay: 20 } })
 const routes = { "/executions": list, "/executions/:id": one, "/overview": overview }
 const HOOK_TARGETS = JSON.stringify({ notify: { origin: "https://notify.example.com" }, guarded: { origin: "https://guarded.example.com", approval: true } })
 
@@ -246,7 +247,7 @@ describe("10万行で、どの文も大きい表を全部読まない", () => {
       const filters: ListFilter[] = [{}, { hookId: "h_1" }, { status: "failed" }, { runState: "running" }, { hookId: "h_1", status: "failed" }]
       for (const filter of filters) for (const before of [undefined, "e50000"]) await readExecutionList(exec, { ...filter, before })
       await readExecutionPage(exec, "e50000")
-      await readOverview(exec, { SOURCES: "[]" })
+      await readOverview(exec, { SOURCES: "[]", AI_SETTINGS: AI }, NOW)
       expect(statements.length).toBeGreaterThan(20)
       for (const s of statements) {
         const plan = (db.prepare(`EXPLAIN QUERY PLAN ${s.sql}`).all(...s.params) as { detail: string }[]).map((r) => r.detail)
@@ -515,6 +516,25 @@ describe("/overview", () => {
     expect(html).toContain('href="/executions?status=failed"')
   })
 
+  test("AI の判定は、動いていないときだけ出る。動いていれば「止まっているものは無い」と言う", async () => {
+    const stateOf = async (env: Record<string, unknown>, job: Record<string, number | string> = {}) => {
+      const app = screenApp(routes, { env })
+      app.db.prepare("INSERT INTO jobs (name, updated_at) VALUES ('tick', ?)").run(Date.now())
+      const row = { name: "judge", updated_at: NOW, ...job }
+      app.db.prepare(`INSERT INTO jobs (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`).run(...Object.values(row))
+      const html = await (await app.get("/overview")).text()
+      return { state: testIds(html, "ai").map(({ attributes }) => attributes["data-state"]), calm: testIds(html, "calm").length, counts: app.counts() }
+    }
+    const on = { AI_SETTINGS: AI, AI_API_KEY: "example" }
+    const stopped = { stopped_reason: "auth", stopped_at: NOW }
+    const withAi = { batches: 2, statements: 8 }
+    expect(await stateOf(on)).toEqual({ state: [], calm: 1, counts: withAi })
+    expect(await stateOf(on, stopped)).toEqual({ state: ["stopped"], calm: 0, counts: withAi })
+    expect(await stateOf(on, { next_at: Date.now() + MINUTE })).toEqual({ state: ["paused"], calm: 0, counts: withAi })
+    expect(await stateOf({ AI_SETTINGS: AI })).toEqual({ state: ["no-key"], calm: 0, counts: withAi })
+    expect(await stateOf({}, stopped)).toEqual({ state: [], calm: 1, counts: { batches: 2, statements: 6 } })
+  })
+
   test("直近の失敗と状態の数は、新しい1,000件の中だけを見る", async () => {
     const db = migratedDatabase()
     addExecution(db, { id: "old", status: "failed" })
@@ -522,7 +542,7 @@ describe("/overview", () => {
       const statement = insertExecution(db)
       for (let i = 1; i <= RECENT_EXECUTIONS; i++) addExecution(db, { id: `n${i}`, status: "sent", created: NOW + i }, statement)
     })()
-    const result = await readOverview(sqliteExecutor(db), {})
+    const result = await readOverview(sqliteExecutor(db), {}, NOW)
     expect(result.failures).toEqual([])
     expect(result.counts).toEqual([{ status: "sent", approval: null, count: RECENT_EXECUTIONS }])
   })

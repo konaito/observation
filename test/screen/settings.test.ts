@@ -5,13 +5,14 @@ import { join } from "node:path"
 import * as settingsRoute from "../../routes/(screen)/settings"
 import { voidConfig, type Settings } from "../../lib/settings"
 import { createHook, updateHook } from "../../src/core/hooks/store"
+import { costCeiling } from "../../src/core/judge"
 import type { HookDefinition } from "../../src/core/hooks/types"
 import { secretPresence } from "../../src/server/screen/secrets"
 import { ENABLED_HOOKS } from "../../src/server/screen/settings"
 import { migratedDatabase, sqliteExecutor } from "../helpers/sqlite"
 import { elementsIn, screenApp, shapeOf, type Element } from "./helpers"
 
-const CLIENTS = ["1", "2", "3", "4"].map((digit) => `${"ab".repeat(15)}0${digit}.access`)
+const CLIENTS = ["1", "2", "3", "4", "5"].map((digit) => `${"ab".repeat(15)}0${digit}.access`)
 
 const SETTINGS: Settings = {
   name: "observation",
@@ -22,6 +23,7 @@ const SETTINGS: Settings = {
     apiClientIds: [CLIENTS[0], CLIENTS[1]],
     hookClientIds: [CLIENTS[2]],
     eventClients: [{ clientId: CLIENTS[3], source: "ci" }],
+    mcp: { aud: "1".repeat(64), proposers: ["owner@example.com", CLIENTS[4]] },
   },
   yonabe: { url: "https://yonabe.example.com", senders: ["example"] },
   targets: { notify: { origin: "https://notify.example.com" }, guarded: { origin: "https://guarded.example.com", approval: true } },
@@ -230,6 +232,89 @@ describe("足りないもの", () => {
   })
 })
 
+describe("AI の判定", () => {
+  const LIMITS = { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 5, callsPerHookPerDay: 3, testCallsPerDay: 2 }
+  const env = { ...FULL, AI_SETTINGS: JSON.stringify({ ...SETTINGS.ai, limits: LIMITS }) }
+  function calls(db: Database, count: number, { nusd = 1_000, test = false, ago = 1_000 }: { nusd?: number; test?: boolean; ago?: number } = {}) {
+    for (let i = 0; i < count; i++)
+      db.prepare("INSERT INTO ai_calls (id, hook_id, judgment_id, at, model, cost_nusd, state) VALUES (?, 'h_000000000000', ?, ?, 'example', ?, 'done')").run(crypto.randomUUID(), test ? null : crypto.randomUUID(), Date.now() - ago, nusd)
+  }
+  const judgeJob = (db: Database, over: Record<string, number | string>) => {
+    const row = { name: "judge", updated_at: Date.now(), ...over }
+    db.prepare(`INSERT INTO jobs (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`).run(...Object.values(row))
+  }
+  const stateOf = async (db: Database, over: Record<string, unknown> = {}) => rowOf((await open({ ...env, ...over }, db)).html, "data-testid", "ai")?.["data-state"]
+
+  test("モデルと、直近24時間の回数、試した回数、額、上限が出る。24時間より前は数えない", async () => {
+    const db = migratedDatabase()
+    calls(db, 2, { nusd: 87_400 })
+    calls(db, 1, { nusd: 500_000, test: true })
+    calls(db, 4, { ago: 25 * 60 * 60_000 })
+    const { html } = await open(env, db)
+    expect(html).toContain("claude-haiku-5-5")
+    expect(rowOf(html, "data-ai", "calls")).toMatchObject({ "data-count": "3", "data-limit": "5" })
+    expect(rowOf(html, "data-ai", "test-calls")).toMatchObject({ "data-count": "1", "data-limit": "2" })
+    expect(rowOf(html, "data-ai", "cost")).toMatchObject({ "data-nusd": "674800", "data-limit": "0.5" })
+    expect(html).toContain("0.000675ドル")
+    expect(missingIn(html)).toEqual([])
+  })
+  test("状態を、動いている、鍵が無い、止まった、待っている、上限に達した、で分ける", async () => {
+    expect(await stateOf(migratedDatabase())).toBe("ready")
+    expect(await stateOf(migratedDatabase(), { AI_API_KEY: undefined })).toBe("no-key")
+    expect(await stateOf(migratedDatabase(), { AI_SETTINGS: "" })).toBe("unconfigured")
+    const stopped = migratedDatabase()
+    judgeJob(stopped, { stopped_reason: "auth", stopped_at: Date.UTC(2026, 0, 2) })
+    expect(await stateOf(stopped)).toBe("stopped")
+    const paused = migratedDatabase()
+    judgeJob(paused, { next_at: Date.now() + 60_000 })
+    expect(await stateOf(paused)).toBe("paused")
+    const four = migratedDatabase()
+    calls(four, 4)
+    expect(await stateOf(four)).toBe("ready")
+    calls(four, 1)
+    expect(await stateOf(four)).toBe("limited")
+  })
+  test("額の上限は、次の1回の最悪の額を足して超えるときに、達したと言う", async () => {
+    const worst = costCeiling(SETTINGS.ai!.price)
+    for (const [over, state] of [
+      [0, "ready"],
+      [1, "limited"],
+    ] as const) {
+      const db = migratedDatabase()
+      calls(db, 1, { nusd: 500_000_000 - worst + over })
+      expect([over, await stateOf(db)]).toEqual([over, state])
+    }
+  })
+  test("鍵か設定の誤りで止まると、足りないものに出る。上限と混雑は出さない", async () => {
+    const db = migratedDatabase()
+    judgeJob(db, { stopped_reason: "auth", stopped_at: Date.UTC(2026, 0, 2) })
+    const { html } = await open(env, db)
+    expect(missingIn(html)).toEqual(["ai-stopped ai stopped"])
+    expect(missingRow(html, "ai")).toContain("2026-01-02T00:00:00.000Z")
+    const busy = migratedDatabase()
+    calls(busy, 5)
+    judgeJob(busy, { next_at: Date.now() + 60_000 })
+    expect(missingIn((await open(env, busy)).html)).toEqual([])
+  })
+  test("鍵の末尾に改行があれば、形が違うと言う。値は出さない", async () => {
+    const { html } = await open({ ...env, AI_API_KEY: "qz7vk9wj3x\n" })
+    expect(missingIn(html)).toEqual(["secret AI_API_KEY malformed"])
+    expect(leaksOf(html, ["qz7vk9wj3x"])).toEqual([])
+    expect(rowOf(html, "data-testid", "ai")?.["data-state"]).toBe("no-key")
+  })
+  test("設定に ai が無いのに、有効な Hook が AI の判定を使えば、その Hook と一緒に出る。判定の無い Hook と、止まっている Hook は出さない", async () => {
+    const db = migratedDatabase()
+    const judged = { ...definition({ name: "判定する" }), conditions: [{ path: "judgment.match", op: "eq" as const, value: true, judge: { question: "急ぐか", fields: ["event.after.title"] } }] }
+    const id = await addHook(db, judged)
+    await addHook(db, { ...judged, name: "止めた" }, false)
+    await addHook(db, { ...definition({ name: "判定しない" }), conditions: [{ path: "event.after.title", op: "eq", value: "judge" }] })
+    const { html } = await open({ ...env, AI_SETTINGS: "" }, db)
+    expect(missingIn(html)).toEqual(["ai-settings ai absent"])
+    expect(missingRow(html, "ai").match(/data-hook="[^"]*"/g)).toEqual([`data-hook="${id}"`])
+    expect(missingIn((await open(env, db)).html)).toEqual([])
+  })
+})
+
 describe("Source、宛先、Access の節", () => {
   function job(db: Database, name: string, over: Record<string, number | string | null>) {
     const row = { name, next_at: null, failures: 0, last_error: null, updated_at: Date.now(), stopped_reason: null, stopped_at: null, ...over }
@@ -262,7 +347,12 @@ describe("Source、宛先、Access の節", () => {
     expect(rowsWith(html, "data-target").map(({ attributes }) => attributes["data-target"])).toEqual(["notify", "guarded"])
     expect(rowsWith(html, "data-hook").map(({ attributes }) => attributes["data-hook"])).toEqual([id])
     expect(["apiClientIds", "hookClientIds", "eventClients"].map((key) => rowOf(html, "data-access", key)?.["data-count"])).toEqual(["2", "1", "1"])
-    expect(["teamDomain", "aud"].map((key) => rowOf(html, "data-access", key)?.["data-state"])).toEqual(["present", "present"])
+    expect(["teamDomain", "aud", "mcp"].map((key) => rowOf(html, "data-access", key)?.["data-state"])).toEqual(["present", "present", "present"])
+  })
+  test("/mcp のアプリが無いことは Access の節で分かり、足りないものには入れない", async () => {
+    const { html } = await open({ ...FULL, CF_ACCESS_MCP_AUD: "" })
+    expect(rowOf(html, "data-access", "mcp")?.["data-state"]).toBe("absent")
+    expect(missingIn(html)).toEqual([])
   })
   test("Hook の名前と失敗の記録が HTML として働かない", async () => {
     const shape = async (text: string) => {
@@ -280,10 +370,11 @@ describe("Source、宛先、Access の節", () => {
     expect(missingIn(html)).toHaveLength(50)
     const received = new Set(rowsWith(html, "data-source").map(({ attributes }) => attributes["data-source"])).size
     expect(counts.batches).toBe(2)
-    expect(counts.statements).toBe(4 + received)
+    expect(counts.statements).toBe(6 + received)
+    expect((await open({ ...FULL, AI_SETTINGS: "" }, db)).counts.statements).toBe(4 + received)
   })
   test("有効な Hook を読む文は、版の表を全部読まない", () => {
     const plan = migratedDatabase().prepare(`EXPLAIN QUERY PLAN ${ENABLED_HOOKS.sql}`).all() as { detail: string }[]
-    expect(plan.map(({ detail }) => detail).filter((detail) => detail.startsWith("SCAN"))).toEqual(["SCAN h"])
+    expect(plan.map(({ detail }) => detail).filter((detail) => detail.startsWith("SCAN") && !detail.includes("VIRTUAL TABLE"))).toEqual(["SCAN h"])
   })
 })
