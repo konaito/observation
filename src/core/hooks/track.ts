@@ -2,7 +2,7 @@ import { closeDue, openAfterResult, PENDING } from "../interventions"
 import type { Executor, Json, Statement } from "../types"
 import { classify } from "./classify"
 import { deliver, EXCERPT_CHARS, firstChars, parseRequest } from "./send"
-import { masker, pathProblem, readPath, splitTemplate } from "./template"
+import { JSON_DEPTH_MAX, masker, pathProblem, readPath, splitTemplate } from "./template"
 import { CHECKABLE, type ExecutionStatus, type HookDeps, type RunResult, type RunState, type Track } from "./types"
 
 const MINUTE = 60_000
@@ -19,8 +19,8 @@ export const URL_CHARS = 2000
 export const QUESTION_CHARS = 10_000
 const REASON_CHARS = 500
 const SHOWN_STATE_CHARS = 100
-// SQLite の JSON の関数は、これより深い値を JSON でないとして断る（https://www.sqlite.org/json1.html の JSON_MAX_DEPTH）
-export const JSON_DEPTH_MAX = 1000
+
+export { JSON_DEPTH_MAX }
 
 const UNFINISHED: readonly (RunState | null)[] = ["queued", "running"]
 

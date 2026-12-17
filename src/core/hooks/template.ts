@@ -3,6 +3,8 @@ import type { Json } from "../types"
 import type { HookDeps, HttpAction, PreparedRequest, Scope } from "./types"
 
 export const REQUEST_MAX_BYTES = 64 * 1024
+// SQLite の JSON の関数は、これより深い値を JSON でないとして断る（https://www.sqlite.org/json1.html の JSON_MAX_DEPTH）
+export const JSON_DEPTH_MAX = 1000
 export const UNTRUSTED_HEADER = "x-observation-untrusted"
 
 const PLACEHOLDER = /(\{\{[^{}\s]+\}\})/
@@ -60,7 +62,22 @@ function valueAt(scope: Scope, path: string): Json {
   return value
 }
 
-const textOf = (value: Json) => (typeof value === "string" ? value : JSON.stringify(value))
+// JSON.stringify と再帰で数える処理は、深い値で stack があふれるまで進み、あふれるまでに秒の単位でかかる
+function nestedDeeperThan(value: unknown, max: number): boolean {
+  const open: { node: unknown; depth: number }[] = [{ node: value, depth: 1 }]
+  for (let next = open.pop(); next !== undefined; next = open.pop()) {
+    if (next.node === null || typeof next.node !== "object") continue
+    if (next.depth > max) return true
+    for (const child of Object.values(next.node)) open.push({ node: child, depth: next.depth + 1 })
+  }
+  return false
+}
+
+function textOf(value: Json): string {
+  if (typeof value === "string") return value
+  if (nestedDeeperThan(value, JSON_DEPTH_MAX)) throw new Error(`差し込む値の入れ子が ${JSON_DEPTH_MAX} 段を超える`)
+  return JSON.stringify(value)
+}
 
 function filledAt(scope: Scope, path: string): string {
   const value = valueAt(scope, path)
@@ -135,6 +152,7 @@ export function prepare(action: HttpAction, scope: Scope, untrusted: string[] = 
       body: renderBody(action.body ?? null, scope, marks),
       acceptStatus: action.acceptStatus ?? [],
     }
+    if (nestedDeeperThan(request, JSON_DEPTH_MAX)) return { ok: false, error: `組み立てた要求の入れ子が ${JSON_DEPTH_MAX} 段を超える` }
     if (byteLength(JSON.stringify(request)) > REQUEST_MAX_BYTES) return { ok: false, error: `組み立てた要求が ${REQUEST_MAX_BYTES} バイトを超える` }
     return { ok: true, request: marks.pointers.length > 0 ? { ...request, untrusted: marks.pointers } : request }
   } catch (error) {
