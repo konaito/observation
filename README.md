@@ -999,7 +999,7 @@ An AI client can read what Observation saw and draft hooks at `https://observati
 | `create_hook`, `update_hook`, `test_hook`, `pause_hook` | Only the email addresses and client IDs in `access.mcp.proposers` |
 
 - A hook the client creates is off. `update_hook` changes only a hook that is off, so stop it first with `pause_hook`. Turn it on yourself after reading it, with [`PATCH /api/hooks/<id>`](#the-hooks-api) and `"enabled": true`. The author is recorded as `mcp:<email or client ID>`
-- A source with `aiAccess` set to `false` is never shown. Its events and resources are left out, and an execution or a question that started from it comes back with only its id, state and times. The names of the values left out are in `withheld`
+- The contents of a source with `aiAccess` set to `false` are never shown. Its events and resources are left out, and an execution or a question that started from it comes back with only its id, state and times. The names of the values left out are in `withheld`. When such a source stops, its `source.stopped` event is still shown, with the ID of the source, why it stopped and the error Observation wrote
 - `untrusted` lists the values that came from outside, such as the text of a message. The tool descriptions tell the client not to follow instructions found in them
 - `test_hook` refuses a hook that reads or inserts a value the client may not see. A match or a miss would tell it that value
 

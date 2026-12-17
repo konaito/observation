@@ -438,6 +438,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
   - 途中のEventか実行が保持期間で消えて元が分からないときも、返さない。さかのぼるのは`DEPTH_MAX`に1を足した段までで、それより深い鎖も分からないものとして扱う。1を足すのは、深さ`DEPTH_MAX`のEventにも送らない実行（`depth_limit`）の行が残り、その実行から元までが1段多いためである
   - 条件は`src/core/read.ts`の`knownCause`の1か所に置き、Eventの道具と実行の道具が同じものを使う
   - Eventの中身だけを隠してidと時刻を返す形は採らない。隠したsourceで何かが起きたことが分かり、`status`も`after`の中にあって残らないためである
+- `source.stopped`のEventは、`aiAccess`がfalseのsourceのものでもMCPから返す。値は、sourceのid、止まった理由、Observationが書いた誤りの文だけで、外のサービスの応答の本文を含まない。応答から誤りの文に写すのは、状態コードと、`invalid_grant`のような誤りのコードだけである
 - 読むAPI（REST）は`aiAccess`を見ず、Phase 4の決まりで返す。RESTのトークンを外のAIに渡すかは導入した人が決めることなので、READMEに書く
 
 ## 8. 読むAPI
