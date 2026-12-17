@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
-import { maskHtml, type Window } from "./replay-mask"
+import { maskHtml, removeAdded, type Window } from "./replay-mask"
 import { GETS, SECRET, buildSteps, fixtureBase, type Step } from "./replay-seq"
 
 const [oldBase, newBase, oldDir, newDir, out, startArg] = process.argv.slice(2)
@@ -95,6 +95,7 @@ for (const [i, s] of steps.entries()) {
 
 const masks: Record<string, string[]> = { old: [], new: [] }
 const getIndex: Record<string, string[]> = { old: [], new: [] }
+const addedHtml: Record<string, { removed: number; lines: string[] }> = { old: { removed: 0, lines: [] }, new: { removed: 0, lines: [] } }
 for (const side of sides) mkdirSync(`${out}/${side.label}/get`, { recursive: true })
 for (const [i, path] of GETS.entries()) {
   const n = String(i + 1).padStart(2, "0")
@@ -105,7 +106,10 @@ for (const [i, path] of GETS.entries()) {
       let body = await res.text()
       if (type.startsWith("text/html")) {
         const w: Window = { sinceMs: startMs, untilMs: Date.now() }
-        const m = await maskHtml(body, w)
+        const added = removeAdded(body, path)
+        addedHtml[side.label].removed += added.removed.length
+        for (const line of [...added.removed.map((id) => `外した: ${id}`), ...added.refused.map((why) => `外さなかった: ${why}`)]) addedHtml[side.label].lines.push(`  ${n} ${path} ${line}`)
+        const m = await maskHtml(added.html, w)
         body = m.html
         masks[side.label].push(`${n} ${path} masked=${m.count.masked}${m.count.refused.map((r) => `\n  伏せなかった: ${r}`).join("")}`)
       }
@@ -123,6 +127,8 @@ for (const side of sides) {
   writeFileSync(`${out}/${side.label}/gets.txt`, getIndex[side.label].join("\n") + "\n")
   writeFileSync(`${out}/${side.label}/masked-html.txt`, masks[side.label].join("\n") + "\n")
 }
+// old/ と new/ の下に書くと、足した要素の数の違いだけで FAIL になる
+writeFileSync(`${out}/added-html.txt`, `${sides.map(({ label }) => [`${label} ${addedHtml[label].removed}`, ...addedHtml[label].lines].join("\n")).join("\n")}\n`)
 writeFileSync(`${out}/expect.txt`, expectFailures.length === 0 ? `元の版の応答は ${steps.length} 件とも期待どおり\n` : expectFailures.join("\n") + "\n")
 const endMs = Date.now()
 writeFileSync(`${out}/days.txt`, `start ${jstDay(startMs)}\nend ${jstDay(endMs)}\n`)
