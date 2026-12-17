@@ -1002,6 +1002,64 @@ If a token is revoked or a secret is missing, the source stops and writes one `s
 
 `GET /api/sources` shows each source: how it is read, what it reads, whether it is `active`, `failing` or `stopped`, the last error, and when the last event arrived. Addresses in it are shortened, like `o***@example.com`. People and the tokens in `apiClientIds` and `hookClientIds` can read it.
 
+## MCP server
+
+An AI client can read what Observation saw and draft hooks at `https://observation.example.com/mcp`. It never turns a hook on, answers an approval, runs or retries anything. Those stay with you and your tokens.
+
+| Tools | Who can call them |
+| --- | --- |
+| `list_events`, `get_event`, `search_resources`, `get_resource`, `list_relations`, `list_executions`, `get_execution`, `list_interventions`, `list_hooks`, `get_hook`, `describe` | Every client that passes the `/mcp` application |
+| `create_hook`, `update_hook`, `test_hook`, `pause_hook` | Only the email addresses and client IDs in `access.mcp.proposers` |
+
+- A hook the client creates is off. `update_hook` changes only a hook that is off, so stop it first with `pause_hook`. Turn it on yourself after reading it, with [`PATCH /api/hooks/<id>`](#the-hooks-api) and `"enabled": true`. The author is recorded as `mcp:<email or client ID>`
+- The contents of a source with `aiAccess` set to `false` are never shown. Its events and resources are left out, and an execution or a question that started from it comes back with only its id, state and times. The names of the values left out are in `withheld`. When such a source stops, its `source.stopped` event is still shown, with the ID of the source, why it stopped and the error Observation wrote
+- `untrusted` lists the values that came from outside, such as the text of a message. The tool descriptions tell the client not to follow instructions found in them
+- `test_hook` refuses a hook that reads or inserts a value the client may not see. A match or a miss would tell it that value
+
+### Set it up
+
+1. **Create a service token** for the clients that can send headers (Claude Code, Codex), as in [step 2](#2-put-cloudflare-access-in-front). Do not add it to the application for the whole hostname
+2. **Protect `/mcp` with its own application.** Create another self-hosted application for `observation.example.com` with the path `mcp`. Give it two policies:
+
+   | Action | Include | For |
+   | --- | --- | --- |
+   | **Allow** | **Emails**: your address | ChatGPT and claude.ai, through Managed OAuth |
+   | **Service Auth** | **Service Token**: the token from step 1 | Claude Code and Codex |
+
+3. **Turn on Managed OAuth** on this application only, for ChatGPT and claude.ai: **Edit** > **Advanced settings** > **Managed OAuth**. Allow localhost and loopback clients, and add `https://chatgpt.com/connector/oauth/*` and `https://claude.ai/api/mcp/auth_callback` to the allowed redirect URIs. Leave Managed OAuth off on the application for the whole hostname
+4. **Copy the AUD tag** of this application, and add it to the settings with the callers that may draft hooks:
+
+   ```json
+   "access": {
+     "teamDomain": "https://example.cloudflareaccess.com",
+     "aud": "0000000000000000000000000000000000000000000000000000000000000000",
+     "mcp": { "aud": "1111111111111111111111111111111111111111111111111111111111111111", "proposers": ["you@example.com", "11111111111111111111111111111111.access"] }
+   }
+   ```
+
+5. [Deploy again](#update). Without `access.mcp`, `/mcp` answers 404
+
+The Worker accepts the login token of the `/mcp` application only at `/mcp`, and treats it as an AI client even when it carries your email. A token from that application does not open the pages or `/api/`. A test with two throwaway applications showed the same at Access: both the service token and an OAuth token of the `/mcp` application were sent to the login page at `/` and `/api/hooks`.
+
+### Connect a client
+
+Claude Code:
+
+```sh
+claude mcp add --transport http observation https://observation.example.com/mcp \
+  --header "CF-Access-Client-Id: $CLIENT_ID" --header "CF-Access-Client-Secret: $CLIENT_SECRET"
+```
+
+Codex, in `~/.codex/config.toml`. The values are read from the environment variables named here:
+
+```toml
+[mcp_servers.observation]
+url = "https://observation.example.com/mcp"
+env_http_headers = { "CF-Access-Client-Id" = "OBSERVATION_CLIENT_ID", "CF-Access-Client-Secret" = "OBSERVATION_CLIENT_SECRET" }
+```
+
+ChatGPT and claude.ai: add a custom connector with the URL `https://observation.example.com/mcp`, and log in with Access when the browser opens. Whether these two connect when only `/mcp` has Managed OAuth has not been tested. Check once after setting it up.
+
 ## Settings
 
 Edit `observation.config.json`, then [deploy again](#update). An unknown key or a wrong value stops the deployment with an error.
@@ -1026,8 +1084,8 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `links.ignoredPrefixes` | none | Words that stop the next `#12` from counting, for example the name of another tracker |
 | `sources` | none | Services to observe besides GitHub. See [Sources](#sources) and the guide of each service. Keep `retentionDays` longer than the `delayMinutes` of your hooks. If it is shorter, the event is deleted while the hook waits, and the request ends as `expired` without being sent |
 | `ai` | none | For hook conditions judged by an AI, which is not finished yet. Today the keys are only checked, and no AI is called. `provider`, `model` and `price` (US dollars per million tokens) are required. `limits` (the cost of one call, and the cost and number of calls per day) may be left out. The [design](docs/design/phase-5-ai.md) (in Japanese, 5.1 and 6.1) has the format |
-| `access.mcp` | none | For the MCP server, which is not finished yet. Today the keys are only checked. `aud` belongs to a separate Access application, not the one in `access.aud`. `proposers` lists the email addresses or service token client IDs that may draft hooks. Tokens in `apiClientIds`, `hookClientIds` or `eventClients` are refused |
-| `aiAccess` in `sources` | `false` for `gmail`, `gcal` and `meeting`, otherwise `true` | Whether the contents of that source may go to the AI and the MCP server. Neither works yet |
+| `access.mcp` | none | Turns on the [MCP server](#mcp-server). `aud` is the AUD tag of the application for `/mcp`, and must differ from `access.aud`. `proposers` lists the email addresses or service token client IDs that may draft hooks. Tokens in `apiClientIds`, `hookClientIds` or `eventClients` are refused |
+| `aiAccess` in `sources` | `false` for `gmail`, `gcal` and `meeting`, otherwise `true` | Whether the contents of that source may go to the AI and the MCP server. The MCP server follows it. The AI judgment does not work yet |
 
 When you rename a repository on GitHub, events arrive under the new name and no longer join the old rows. Add an entry to `repoAliases` to keep them together. Both names then work in addresses and in the API.
 
@@ -1145,6 +1203,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 - **Hooks can send only to the hosts in `targets`.** Nobody who can write hooks, person or token, can send anywhere else. Whoever has a token in `hookClientIds` can send the content of your events, and the values in `HOOK_SECRETS`, to those hosts
 - **Who can log in** is decided by the Access policy, not by this app. Everyone it lets in sees everything, including private repositories
 - A service token that is in none of `apiClientIds`, `hookClientIds` and `eventClients` reaches only Void's health check under `/__void/`
+- **The MCP server only reads and drafts.** A client can read the values the source rules let out, for every source whose `aiAccess` is `true`, and the callers in `proposers` can write hooks that are off. Turning a hook on, answering and retrying stay with people and the tokens in `hookClientIds`
 
 ## Update
 
@@ -1257,7 +1316,7 @@ bun test
 bun run typecheck
 ```
 
-`DEV_NO_AUTH` works only on localhost, and `.env` is never deployed. After changing `db/schema.ts`, run `bunx void db generate` and commit the new migration. Do not edit existing ones.
+`DEV_NO_AUTH` works only on localhost, and `.env` is never deployed. With `access.mcp` in the settings, `/mcp` on localhost acts as a client in `proposers`. After changing `db/schema.ts`, run `bunx void db generate` and commit the new migration. Do not edit existing ones.
 
 ## License
 

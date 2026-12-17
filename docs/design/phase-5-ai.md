@@ -428,8 +428,8 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | 道具 | falseのsourceの扱い |
 | --- | --- |
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations` | そのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがそのsourceなら、`resource.`の値を返さない |
-| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す。実行のEventは、下の「実行から派生したEvent」と同じく元までさかのぼって見る |
-| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件で読む定義は、決まりで出さない値として断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである |
+| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問と答えの文（`text`）を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す。EventとResourceは、下の「実行から派生したEvent」と同じ条件で、きっかけのEventから元のEventまで全部を見る |
+| `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件で読む定義は、決まりで出さない値として断る。trueのsourceでも、`exposeScope`が出さないpathを差し込むか条件で読む定義は、試す前に断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである。当たり外れを伏せて試す形にはしない。試すEventにそのsourceのEventか、下の「実行から派生したEvent」で返さないEventがあれば試さず、`eventId`で名指ししたときは「無い」と同じ応答にする |
 | `describe` | そのsourceのpathを、使えるpathに入れない |
 
 - 実行から派生したEventも、きっかけのEventのsourceで決める。実行の結果（`execution`）、介入（`intervention`）、`causedBy`を付けてPOSTしたEventは、きっかけのEventのResourceを引き継ぎ、結果の本文、相手の`error`、介入の質問の文を持つ。`execution`と`intervention`のsourceには決まりがあるので、そのsourceだけで見ると、上の表の2行目で隠した値が`list_events`と`get_event`から読める
@@ -438,6 +438,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
   - 途中のEventか実行が保持期間で消えて元が分からないときも、返さない。さかのぼるのは`DEPTH_MAX`に1を足した段までで、それより深い鎖も分からないものとして扱う。1を足すのは、深さ`DEPTH_MAX`のEventにも送らない実行（`depth_limit`）の行が残り、その実行から元までが1段多いためである
   - 条件は`src/core/read.ts`の`knownCause`の1か所に置き、Eventの道具と実行の道具が同じものを使う
   - Eventの中身だけを隠してidと時刻を返す形は採らない。隠したsourceで何かが起きたことが分かり、`status`も`after`の中にあって残らないためである
+- `source.stopped`のEventは、`aiAccess`がfalseのsourceのものでもMCPから返す。値は、sourceのid、止まった理由、Observationが書いた誤りの文だけで、外のサービスの応答の本文を含まない。応答から誤りの文に写すのは、状態コードと、`invalid_grant`のような誤りのコードだけである
 - 読むAPI（REST）は`aiAccess`を見ず、Phase 4の決まりで返す。RESTのトークンを外のAIに渡すかは導入した人が決めることなので、READMEに書く
 
 ## 8. 読むAPI
@@ -579,7 +580,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - 呼び手の種類（`Caller.kind`）に`agent`を足す。`agent`は`/mcp`の外のどの口にも通さない
 - Managed OAuthで来た要求のJWTは、ブラウザでログインした要求と同じに見えると文書にある。`/mcp`でemailを見て人と決めると、外のAIに渡したトークンで人の口に届く。pathと`aud`で決めるのはそのためである
 - Workerに届くのは、Accessが作ったJWTである。クライアントの持つトークンは届かない。そのため、`/mcp`のトークンを根のpathに送られたときは、Workerの`aud`の照合では止められない。止めるのはAccessの設定で、次の3つを条件にする
-  - 根のアプリにManaged OAuthを付けない。根のアプリがOAuthのトークンを受けなければ、`/mcp`で得たトークンを根のpathに送っても、Accessはログインを求めて止める見込みである。この動きは確かめていない（16.4）。Eが捨てのAccessのアプリで確かめる
+  - 根のアプリにManaged OAuthを付けない。根のアプリがOAuthのトークンを受けなければ、`/mcp`で得たトークンを根のpathに送っても、Accessはログインを求めて止める。捨てのAccessのアプリ2つで、`/mcp`のOAuthのトークンとサービストークンを付けたPOSTを`/`と`/api/hooks`に送ると、どれも302で根のログインへ移された。OAuthのトークンを付けた`/`へのGETも302だった。先のoriginが無い形で見たので、`/mcp`への要求はAccessを通った後に522になった（2026-12-17）
   - `/mcp`のアプリのサービストークンを、根のアプリのポリシーに入れない。入れてしまっても、Workerは`apiClientIds`、`hookClientIds`、`eventClients`に無いトークンを断る。設定の検査で、`proposers`と3つの一覧の重なりを断る
   - MCPのクライアントには、`/mcp`のアプリのトークンだけを渡す。人がブラウザで根のアプリにログインした状態は、MCPのクライアントに渡らない
 - Phase 3の`respond`は`caller.kind`が`person`のときだけ進む。上の3つが守られれば、MCPの呼び手は`person`にならず、承認に答えられない
@@ -919,7 +920,7 @@ A、C、D、B、E、Fの順にする。Cの`Judge`がBの試験の偽物と同�
 - `count_tokens`の値が、いつも実際の入力トークン数と一致するか。14件では一致した
 - Managed OAuthで来た要求のJWTの中身。9.2の作りは、emailがあっても無くても`agent`にするので、答えに頼らない
 - 根のアプリにManaged OAuthが無い形で、ChatGPTとclaude.aiが実際につながるか。つながらなくても、根のアプリにManaged OAuthを付けて直さない（9.2）
-- Managed OAuthの無い根のアプリが、`/mcp`のアプリのOAuthのトークンを受けないか。9.2の守りはこの動きに頼る。Eが捨てのアプリで確かめる
+- 根のアプリが`/mcp`のアプリのトークンを受けないことを、Workerのある形で見ること。9.2の守りはこの動きに頼る。捨てのアプリでは、先のoriginが無い形で見た（9.2）
 - Managed OAuthを付けたアプリに、サービストークンで要求を送ったときに通るか
 - 各クライアントが実際に送るMCPの版、`Origin`、`Accept`。SDKの2版は、2025年の版の要求で`Accept`に`text/event-stream`が無いと406を返す
 - 2026-07-28の`subscriptions/listen`を作らずに、404と`-32601`を返してよいか
