@@ -1182,13 +1182,14 @@ If there is no clear answer, nothing is sent.
 | --- | --- |
 | The AI refused, or the answer had the wrong form | Closes it without calling again. The same input tends to get the same answer |
 | No answer in 15 seconds, no connection, 408, 409, or a 5xx other than 501, 505 and 529 | Calls again after 1 minute, and again 5 minutes after that. If all three calls fail, `judge_failed` |
-| 429, or 529 for overload | Stops calling the AI for every judgment until the time in `retry-after`, or for 5 minutes without it. Waiting executions go on waiting, and become `expired` after 24 hours. If the 429s continue, a limit may be reached before that, and they become `judge_limited` |
+| 429, or 529 for overload | Stops calling the AI for every judgment until the time in `retry-after`, or for 5 minutes without it. If it stops again right after, it waits at least 5, 10, 20 and then 30 minutes, even with a short `retry-after`, and makes only one call when the wait ends. Waiting executions go on waiting, and become `expired` after 24 hours. These calls do not count against the limits |
 | 401, 403 | Stops calling the AI for every judgment until you change the key. Waiting executions become `judge_unavailable` |
 | Another 4xx, such as 400 or 404, or 501 or 505 | Stops calling the AI for every judgment until you change `ai` in the settings. Waiting executions become `judge_unavailable` |
 | A limit was reached | Does not call, and sets `judge_limited` |
 
 - After you change the key or `ai` and deploy again, the stop is lifted the next time a judgment is due. Executions that became `judge_unavailable` while it was stopped are not judged again
-- A call made again counts as one call against the limits. So does a call that got no answer because of 429 or 529
+- A call made again counts as one call against the limits. A call that got 429 or 529 counts against neither the calls nor the cost, and is not kept in the ledger. When the AI answers again, judgments go on from the end of the current wait
+- Even if the 429s go on without a break for 24 hours, the every-minute job calls the AI at most 52 times. Calls from `/test` are not part of these 52. When answers and 429s come in turns, there are at most 3 calls with 429 for each call that counts against the limits
 
 ### Limits and cost
 
@@ -1202,7 +1203,7 @@ If there is no clear answer, nothing is sent.
 
 - Cost and calls are counted over the last 24 hours from now. They do not start again when the day changes
 - `usdPerCall` is not checked at each call. The settings check refuses your settings if the worst cost of one call, calculated from `price`, is more than `usdPerCall`. The worst cost is the cost for a `question` of 500 characters and 8,192 bytes of values
-- Before calling the AI, it reserves the worst cost. When the answer comes, the reservation is changed to the real cost. A call that gets no answer, such as a timeout, a 5xx, a 429 or a 401, stays in the ledger at the worst cost and is included in the judgment's `costUsd`
+- Before calling the AI, it reserves the worst cost. When the answer comes, the reservation is changed to the real cost. A call that gets no answer, such as a timeout, a 5xx or a 401, stays in the ledger at the worst cost and is included in the judgment's `costUsd`. A call that got 429 or 529 is not kept
 - When a limit is reached, only judgments stop. Hooks without a judgment condition work as before
 - `GET /api/ai` shows whether the settings and the key are there (`settings`, `key`, `configured`), the model, the limits, and the calls and cost of the last 24 hours (`last24h`). It also shows why and since when judgments are stopped (`stopped`), and until when it waits because the AI is busy (`pausedUntil`). Times are ISO 8601 strings, as in the other APIs. People and the tokens in `apiClientIds` and `hookClientIds` can read it
 

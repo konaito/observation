@@ -11,7 +11,7 @@ import type { Executor, Json, Statement } from "./types"
 export const OPEN_JUDGMENT = "finished_at IS NULL"
 export const KEPT_INPUT = "input IS NOT NULL"
 
-/** jobs の行の名前。next_at は 429 と混雑で止めている時刻、stopped_* は鍵か設定の誤りで止めた記録 */
+/** jobs の行の名前。next_at は 429 と混雑で止めている時刻、failures は続けて止めた回数、stopped_* は鍵か設定の誤りで止めた記録 */
 export const JUDGE_JOB = "judge"
 /** 費用と回数の上限を数える長さ。予約の文と readUsage が同じ窓で数える */
 export const USAGE_WINDOW_MS = 24 * 60 * 60_000
@@ -24,6 +24,9 @@ export const JUDGE_TIMEOUT_MS = 15_000
 export const JUDGE_LEASE_MS = 60_000
 export const JUDGE_ATTEMPTS_MAX = 3
 export const JUDGE_RETRY_DELAYS_MS = [MINUTE, 5 * MINUTE]
+/** 429 と混雑が続いたときの止めの下限。2回目から5分、10分、20分と延ばし、30分で止める（3.5） */
+export const JUDGE_PAUSE_STEP_MS = 5 * MINUTE
+export const JUDGE_PAUSE_FLOOR_MAX_MS = 30 * MINUTE
 /** 予約の batch が1回で締める判定の数 */
 export const CLOSED_PER_TICK = 20
 export const LEDGER_KEPT_MS = 35 * DAY
@@ -155,6 +158,7 @@ export function judgingDue(now: number): Statement {
 
 const JOB_STOPPED = `(SELECT stopped_reason FROM jobs WHERE name = '${JUDGE_JOB}')`
 const JOB_PAUSED_UNTIL = `coalesce((SELECT next_at FROM jobs WHERE name = '${JUDGE_JOB}'), 0)`
+const JOB_PAUSED_RUN = `coalesce((SELECT failures FROM jobs WHERE name = '${JUDGE_JOB}'), 0)`
 
 // ai_calls の judgment_id には索引が無いので、ai_calls_hook_idx で hook_id と時刻から引く。0行なら NULL のまま（呼ばずに閉じた判定）
 const OWN_CALLS = "FROM ai_calls c WHERE c.hook_id = judgments.hook_id AND c.at >= judgments.created_at AND c.judgment_id = judgments.execution_id"
@@ -232,13 +236,14 @@ ON CONFLICT (source, dedup_key) DO NOTHING`,
   })
 }
 
-function rateLimitedEvent(now: number, until: number): Statement {
+// PAUSE の後に流す。until は答えの時刻でなく、下限で延ばした後の next_at を書く
+function rateLimitedEvent(now: number): Statement {
   return {
     sql: `${STOPPED_EVENT_COLUMNS}
 VALUES ('judgment', 'judgment.stopped', 'stopped:rate_limited:-:' || ?2, NULL, NULL, ?1, ?1, NULL,
-  json_object('reason', 'rate_limited', 'hookId', NULL, 'limit', NULL, 'used', NULL, 'until', ${ISO("?3")}), NULL)
+  json_object('reason', 'rate_limited', 'hookId', NULL, 'limit', NULL, 'used', NULL, 'until', ${ISO(JOB_PAUSED_UNTIL)}), NULL)
 ON CONFLICT (source, dedup_key) DO NOTHING`,
-    params: [now, utcDay(now), until],
+    params: [now, utcDay(now)],
   }
 }
 
@@ -267,6 +272,10 @@ AND ${JOB_STOPPED} IS NULL
 AND ${USED_NUSD} + ?3 <= ?4
 AND ${USED_CALLS} < ?5`
 
+// 429 と混雑が続いている間は、止めが明けた tick で1件だけ呼んで、相手が直ったかを見る
+const RESERVE_MORE = `${RESERVE}
+AND ${JOB_PAUSED_RUN} = 0`
+
 const TAKE = `UPDATE judgments SET state = 'calling', attempts = attempts + 1, lease_until = ?1 + ${JUDGE_LEASE_MS}, updated_at = ?1
 WHERE execution_id = (SELECT judgment_id FROM ai_calls WHERE id = ?2) AND state = 'queued'
 RETURNING execution_id, hook_id, input, attempts,
@@ -279,6 +288,9 @@ const PURGE_LEDGER = `DELETE FROM ai_calls WHERE rowid IN (SELECT rowid FROM ai_
 // A-4。答えの無い呼び出しは、費用が掛かったかを応答から読めないので、予約した額を残す（3.5）
 const SETTLE = `UPDATE ai_calls SET cost_nusd = coalesce(?3, cost_nusd), state = 'done', model = ?4, input_tokens = ?5, output_tokens = ?6, stop_reason = ?7, ms = ?8, error = ?9, finished_at = ?1
 WHERE id = ?2 AND state = 'calling'`
+
+// 429 と混雑は、相手が処理せずに断った答えなので、予約を消して回数と額に数えない（3.5）。数えると、相手が直った後も24時間の窓が空くまで判定が止まる
+const CANCEL_CALL = "DELETE FROM ai_calls WHERE id = ?1 AND state = 'calling'"
 
 const STILL_CALLING = "EXISTS (SELECT 1 FROM judgments WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3)"
 
@@ -318,8 +330,13 @@ WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3`
 const REQUEUE = `UPDATE judgments SET state = 'queued', attempts = attempts - ?5, due_at = coalesce(?4, due_at), lease_until = NULL, error = ?6, updated_at = ?1
 WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3`
 
-const PAUSE = `INSERT INTO jobs (name, next_at, last_error, updated_at) VALUES ('${JUDGE_JOB}', ?2, ?3, ?1)
-ON CONFLICT(name) DO UPDATE SET next_at = max(coalesce(jobs.next_at, 0), excluded.next_at), last_error = excluded.last_error, updated_at = excluded.updated_at`
+// 予約を消すと上限が呼び出しの数を抑えなくなるので、retry-after が短くても、続けて止めるたびに下限を延ばす
+const PAUSE_FLOOR = `CASE WHEN jobs.failures = 0 THEN 0 ELSE min(${JUDGE_PAUSE_STEP_MS} * (1 << min(jobs.failures - 1, 3)), ${JUDGE_PAUSE_FLOOR_MAX_MS}) END`
+const PAUSE = `INSERT INTO jobs (name, next_at, failures, last_error, updated_at) VALUES ('${JUDGE_JOB}', ?2, 1, ?3, ?1)
+ON CONFLICT(name) DO UPDATE SET next_at = max(coalesce(jobs.next_at, 0), excluded.next_at, ?1 + ${PAUSE_FLOOR}), failures = jobs.failures + 1,
+  last_error = excluded.last_error, updated_at = excluded.updated_at`
+
+const RESUME = `UPDATE jobs SET failures = 0, updated_at = ?1 WHERE name = '${JUDGE_JOB}' AND failures > 0`
 
 const STOP = `INSERT INTO jobs (name, stopped_reason, stopped_at, stopped_fingerprint, last_error, updated_at) VALUES ('${JUDGE_JOB}', ?2, ?1, ?3, ?4, ?1)
 ON CONFLICT(name) DO UPDATE SET stopped_reason = excluded.stopped_reason, stopped_at = excluded.stopped_at, stopped_fingerprint = excluded.stopped_fingerprint,
@@ -345,6 +362,7 @@ const usageOf = (answer: JudgeAnswer) => ("usage" in answer ? answer.usage : nul
 const detailOf = (answer: JudgeAnswer) => ("detail" in answer ? firstChars(answer.detail, ERROR_MAX_CHARS) : null)
 
 function settleCall(settings: JudgeSettings, ledger: string, answer: JudgeAnswer, ms: number, now: number): Statement {
+  if (answer.kind === "paused") return { sql: CANCEL_CALL, params: [ledger] }
   const usage = usageOf(answer)
   return {
     sql: SETTLE,
@@ -371,7 +389,7 @@ function closeStatements(deps: HookDeps, settings: JudgeSettings, taken: Taken, 
     case "again":
       return [{ sql: REQUEUE, params: [...key, now + settled.afterMs, 0, detail] }]
     case "paused":
-      return [{ sql: REQUEUE, params: [...key, null, 1, detail] }, { sql: PAUSE, params: [now, settled.until, detail] }, rateLimitedEvent(now, settled.until)]
+      return [{ sql: REQUEUE, params: [...key, null, 1, detail] }]
     case "stopped":
       return [{ sql: REQUEUE, params: [...key, null, 1, detail] }, { sql: STOP, params: [now, settled.reason, fingerprint, detail] }]
     case "done": {
@@ -412,7 +430,7 @@ function reservation(deps: HookDeps, settings: JudgeSettings | null, fingerprint
     }
     for (let i = 0; i < JUDGMENTS_PER_TICK; i++) {
       const id = ledgerId()
-      statements.push({ sql: RESERVE, params: [...windowParams(w), id, settings.judge.model] })
+      statements.push({ sql: i === 0 ? RESERVE : RESERVE_MORE, params: [...windowParams(w), id, settings.judge.model] })
       ledgers.push({ id, at: statements.length })
       statements.push({ sql: TAKE, params: [now, id] })
     }
@@ -437,7 +455,16 @@ export async function runJudgments(exec: Executor, deps: HookDeps): Promise<void
   await exec.batch([
     ...taken.map(({ ledger }, i) => settleCall(settings, ledger, answers[i].answer, answers[i].ms, now)),
     ...taken.flatMap(({ row }, i) => closeStatements(deps, settings, row, answers[i].answer, fingerprint, now)),
+    ...pauseOrResume(answers.map((a) => a.answer), now),
   ])
+}
+
+// PAUSE を答えごとに流すと、同じ tick の2件の 429 で下限が2段延びる
+function pauseOrResume(answers: JudgeAnswer[], now: number): Statement[] {
+  const paused = answers.flatMap((answer) => (answer.kind === "paused" ? [answer] : []))
+  if (paused.length === 0) return [{ sql: RESUME, params: [now] }]
+  const until = Math.max(...paused.map((answer) => answer.until))
+  return [{ sql: PAUSE, params: [now, until, detailOf(paused[0])] }, rateLimitedEvent(now)]
 }
 
 const RESERVE_TEST = `INSERT INTO ai_calls (id, judgment_id, hook_id, at, cost_nusd, state, model)
@@ -478,11 +505,11 @@ export async function judgeOnce(exec: Executor, deps: HookDeps, input: JudgedInp
   const settled = outcomeOf(answer, 1)
   await exec.batch([
     settleCall(settings, id, answer, ms, after),
-    ...(settled.kind === "paused" ? [{ sql: PAUSE, params: [after, settled.until, detailOf(answer)] }, rateLimitedEvent(after, settled.until)] : []),
+    ...(settled.kind === "paused" ? [{ sql: PAUSE, params: [after, settled.until, detailOf(answer)] }, rateLimitedEvent(after)] : []),
     ...(settled.kind === "stopped" ? [{ sql: STOP, params: [after, settled.reason, fingerprint, detailOf(answer)] }] : []),
   ])
   const usage = usageOf(answer)
-  return { ok: true, answer, costNusd: (usage && costOf(usage, settings.price)) ?? worst }
+  return { ok: true, answer, costNusd: settled.kind === "paused" ? 0 : ((usage && costOf(usage, settings.price)) ?? worst) }
 }
 
 export type TestLimit = "testCallsPerDay" | "callsPerDay" | "callsPerHookPerDay"
