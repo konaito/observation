@@ -1,12 +1,16 @@
 // Hook の3画面が使う読み取りと部品（docs/design/phase-6-dashboard.md の8章）
 import type { FC } from "hono/jsx"
 import { readExecutions, readHook, readHooks, countCancellable, type ExecutionSummary, type HookVersion } from "../../core/hooks/store"
-import type { TryResult } from "../../core/hooks/try"
-import type { Hook, HookDefinition, Targets } from "../../core/hooks/types"
+import { splitJudge } from "../../core/hooks/conditions"
+import type { TryJudgment, TryResult } from "../../core/hooks/try"
+import type { Hook, HookDefinition, HookDeps, Targets } from "../../core/hooks/types"
+import { readHookCalls, testCallsLeft, type TestCallsLeft, type TestLimit } from "../../core/judgment"
 import type { Executor, Statement, StatementResult } from "../../core/types"
 import type { Problem } from "../hook-api"
+import { readAi, type AiEnv, type AiView } from "./ai"
+import { stopWord } from "./ai-status"
 import { pathTo } from "./nav"
-import { RequestTable, Time, Title, visibleText } from "./parts"
+import { Outside, RequestTable, Time, Title, visibleText } from "./parts"
 import { conditionAt, type Difference, type Part, type ReadingLine } from "./reading"
 import { errorWord, executionTone, executionWord, type Tone } from "./words"
 
@@ -126,6 +130,32 @@ export async function readHookPage(exec: Executor, id: string, now: number): Pro
   ])
   if (!found) return null
   return { ...found, executions, statuses: statuses.rows as HookPage["statuses"], cancellable: cancellable.rows[0].n as number }
+}
+
+/** 1件の画面の「AIの判定も試す」（8.4）。全体の状態は /settings と同じ readAi で読み、回数は judgeOnce が断る条件と同じ testCallsLeft で数える */
+export type Trial = { ai: AiView; left: TestCallsLeft }
+
+/** 設定の ai か鍵が無ければ、D1 を読まずに null */
+export async function readTrial(exec: Executor, env: AiEnv, deps: HookDeps, hookId: string, now: number): Promise<Trial | null> {
+  if (!deps.judge) return null
+  const [ai, hookCalls] = await Promise.all([readAi(exec, env, now), readHookCalls(exec, hookId, now)])
+  return ai && { ai, left: testCallsLeft(ai.limits, { ...ai.usage, hookCalls }) }
+}
+
+const LIMIT_WORDS: Record<TestLimit, (limit: number) => string> = {
+  testCallsPerDay: (n) => `試しの上限（直近24時間に${n}回）に達した`,
+  callsPerDay: (n) => `AIの判定の上限（直近24時間に${n}回）に達した`,
+  callsPerHookPerDay: (n) => `このHookの上限（直近24時間に${n}回）に達した`,
+}
+
+/** チェックを押せない理由。押せるなら null。額は readAi と同じく、次の1回の最悪の額を足して比べる */
+export function trialRefusal({ ai, left }: Trial): { key: string; text: string; until?: number } | null {
+  if (ai.state === "no-key") return { key: "no-key", text: "AI_API_KEYの形が違うので、AIを呼ばない。bunx void secret put AI_API_KEY で入れ直す" }
+  if (ai.state === "stopped") return { key: "stopped", text: `AIの判定を止めている（${stopWord(ai.usage.stopped?.reason)}）。設定のaiか鍵を直すと戻る` }
+  if (ai.state === "paused" && ai.usage.pausedUntil !== null) return { key: "paused", text: "AIの相手が混んでいるので、次の時刻まで呼ばない:", until: ai.usage.pausedUntil }
+  if (left.left === 0) return { key: left.by, text: LIMIT_WORDS[left.by](ai.limits[left.by]) }
+  if (ai.state === "limited") return { key: "usdPerDay", text: `AIの判定の額の上限（直近24時間に$${ai.limits.usdPerDay}）に達した` }
+  return null
 }
 
 /** いまの版を AI が作り、人がまだ有効にしていない（付録AのA-2と同じ条件） */
@@ -315,17 +345,62 @@ export const Differences: FC<{ items: Difference[] }> = ({ items }) => (
   </table>
 )
 
-const Matched: FC<{ matched: boolean }> = ({ matched }) => (
+const Matched: FC<{ matched: boolean | null }> = ({ matched }) => (
   <span class="status" data-tone={matched ? "good" : undefined}>
-    {matched ? "合う" : "合わない"}
+    {matched === null ? "AIに聞いていない" : matched ? "合う" : "合わない"}
   </span>
 )
+
+export const hasJudge = (definition: HookDefinition): boolean => splitJudge(definition.conditions).judge !== null
+
+const JUDGED: Record<Extract<TryJudgment, { state: "judged" }>["outcome"], string> = {
+  yes: "AIは当てはまると答えた",
+  no: "AIは当てはまらないと答えた",
+  refused: "AIが判定を断った",
+  malformed: "AIの答えの形が違った",
+  failed: "AIの呼び出しが失敗した",
+}
+
+const judgmentKey = (judgment: TryJudgment) => (judgment.state === "judged" ? judgment.outcome : judgment.state)
+
+/** reason は、外の人が書いた値から AI が書いた文。error は Judge か上限の文で、Hook を書いた人の path を含みうる */
+const JudgmentLine: FC<{ judgment: TryJudgment }> = ({ judgment }) => (
+  <div data-testid="try-judgment" data-judgment={judgmentKey(judgment)}>
+    {judgment.state === "unjudged" ? (
+      <p class="note">AIの判定は試していない。決まった条件が当たれば、AIが当てはまると答えたときに送る</p>
+    ) : judgment.state === "judged" ? (
+      <>
+        <p class="note">
+          <span class="status" data-tone={judgment.outcome === "yes" ? "good" : "bad"}>
+            {JUDGED[judgment.outcome]}
+          </span>
+          （費用 ${judgment.costUsd.toFixed(6)}）
+          {judgment.error !== null && (
+            <>
+              。<Title text={judgment.error} />
+            </>
+          )}
+        </p>
+        {judgment.reason !== null && <Outside value={judgment.reason} label="AIの理由。外から来た値をもとにAIが書いた" />}
+      </>
+    ) : (
+      <p class="note">
+        <span class="status" data-tone="bad">
+          AIを呼ばなかった
+        </span>{" "}
+        <Title text={judgment.error} />
+      </p>
+    )}
+  </div>
+)
+
+const sendWord = (result: TryResult, sends: boolean) => (sends ? (result.needsApproval ? "承認待ちになる" : "送る") : result.request !== null && result.judgment?.state === "unjudged" ? "AIが当てはまると答えたら送る" : "送らない")
 
 const EventName: FC<{ id: number }> = ({ id }) => (id === 0 ? <>いまの時刻（時刻のHookは、試すときに仮のEventを1つ作る）</> : <a href={pathTo.event(id)}>Event {id}</a>)
 
 
-/** 直近の Event に当てた結果。Event ごとに、条件の当たり外れ、送るか、組み立てた要求 */
-export const TryResults: FC<{ results: TryResult[]; condition: (group: number, index: number) => Part[]; empty: string }> = ({ results, condition, empty }) =>
+/** 直近の Event に当てた結果。Event ごとに、条件の当たり外れ、送るか、組み立てた要求。判定の条件のある Hook では、request は AI が true と答えたときに送る形なので、送るかは判定の結果で決める */
+export const TryResults: FC<{ results: TryResult[]; definition: HookDefinition; empty: string }> = ({ results, definition, empty }) =>
   results.length === 0 ? (
     <p class="note" data-testid="try-empty">
       {empty}
@@ -333,27 +408,30 @@ export const TryResults: FC<{ results: TryResult[]; condition: (group: number, i
   ) : (
     <div data-testid="try-results">
       {results.map((result) => {
-        const sends = result.request !== null
+        const { judgment } = result
+        const sends = result.request !== null && (judgment === undefined || (judgment.state === "judged" && judgment.outcome === "yes"))
+        const judgedGroup = judgment?.state === "judged" ? -1 : definition.conditions.findIndex((group) => !("any" in group) && group.judge !== undefined)
         return (
-          <section data-testid="try-result" data-event-id={result.eventId} data-sends={sends ? "true" : "false"}>
+          <section data-testid="try-result" data-event-id={result.eventId} data-sends={sends ? "true" : "false"} data-judgment={judgment && judgmentKey(judgment)}>
             <h3>
               <EventName id={result.eventId} />{" "}
               <span class="status" data-tone={sends ? "good" : undefined}>
-                {sends ? (result.needsApproval ? "承認待ちになる" : "送る") : "送らない"}
+                {sendWord(result, sends)}
               </span>
             </h3>
             {result.evaluation.groups.length > 0 && (
               <ul class="note">
                 {result.evaluation.groups.flatMap((group, g) =>
                   group.conditions.map(({ matched }, k) => (
-                    <li data-matched={matched ? "true" : "false"}>
-                      <Matched matched={matched} /> {group.conditions.length > 1 && "（どれか1つ）"}
-                      <Parts parts={condition(g, k)} />
+                    <li data-matched={g === judgedGroup ? "unjudged" : matched ? "true" : "false"}>
+                      <Matched matched={g === judgedGroup ? null : matched} /> {group.conditions.length > 1 && "（どれか1つ）"}
+                      <Parts parts={conditionAt(definition, g, k)} />
                     </li>
                   )),
                 )}
               </ul>
             )}
+            {judgment && <JudgmentLine judgment={judgment} />}
             {result.error !== null && (
               <p class="note" data-testid="try-error">
                 <Title text={result.error} />
@@ -406,7 +484,7 @@ export const CheckPanel: FC<{ checked: Checked }> = ({ checked }) => (
     <Reading lines={checked.lines} />
     <h3>直近のEventに当てた結果</h3>
     <p class="note">直近1,000件のEventのうち、きっかけに合う新しい20件に当てた。保存せず、送っていない</p>
-    <TryResults results={checked.results} condition={(g, k) => conditionAt(checked.definition, g, k)} empty="きっかけに合うEventが直近1,000件の中に無い。trigger.eventの綴りか、Eventが届いているかを見る" />
+    <TryResults results={checked.results} definition={checked.definition} empty="きっかけに合うEventが直近1,000件の中に無い。trigger.eventの綴りか、Eventが届いているかを見る" />
   </div>
 )
 

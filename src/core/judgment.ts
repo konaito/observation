@@ -4,7 +4,7 @@ import { ANSWER_WITHIN_MS, needsApproval, openApproval } from "./interventions"
 import { JUDGMENT_INPUT_KEPT_MS, purgeJudgmentInputs } from "./retention"
 import { readPath } from "./hooks/template"
 import type { ErrorCode, HookDefinition, HookDeps, JudgeSpec, Scope } from "./hooks/types"
-import { costCeiling, costOf, DATA_MAX_BYTES, nanoUsd, PROMPT_VERSION, promptBytes, worstCost, type Judge, type JudgeAnswer, type JudgeInput, type JudgeSettings } from "./judge"
+import { costCeiling, costOf, DATA_MAX_BYTES, nanoUsd, PROMPT_VERSION, promptBytes, worstCost, type Judge, type JudgeAnswer, type JudgeInput, type JudgeLimits, type JudgeSettings } from "./judge"
 import type { Executor, Json, Statement } from "./types"
 
 // judgments_open_idx と judgments_input_idx の WHERE と同じ式。書く所ごとに式を変えると、SQLite が部分索引を使えない（https://sqlite.org/partialindex.html）
@@ -484,8 +484,29 @@ export async function judgeOnce(exec: Executor, deps: HookDeps, input: JudgedInp
   return { ok: true, answer, costNusd: (usage && costOf(usage, settings.price)) ?? worst }
 }
 
+export type TestLimit = "testCallsPerDay" | "callsPerDay" | "callsPerHookPerDay"
+/** by は、残りがいちばん少ない上限 */
+export type TestCallsLeft = { left: number; by: TestLimit }
+
+/** /test の judge で、あと何回 AI を呼べるか。RESERVE_TEST の回数の条件と同じ数え方をする。hookCalls が null なら Hook ごとの上限は見ない。額、止め、待ちは見ない */
+export function testCallsLeft(limits: Pick<JudgeLimits, TestLimit>, used: { calls: number; testCalls: number; hookCalls: number | null }): TestCallsLeft {
+  const rests: TestCallsLeft[] = [
+    { by: "testCallsPerDay", left: limits.testCallsPerDay - used.testCalls },
+    { by: "callsPerDay", left: limits.callsPerDay - used.calls },
+    ...(used.hookCalls === null ? [] : [{ by: "callsPerHookPerDay" as const, left: limits.callsPerHookPerDay - used.hookCalls }]),
+  ]
+  const least = rests.reduce((a, b) => (b.left < a.left ? b : a))
+  return { ...least, left: Math.max(0, least.left) }
+}
+
+/** 直近24時間に、この Hook で呼んだ回数。testCallsLeft の hookCalls */
+export async function readHookCalls(exec: Executor, hookId: string, now: number): Promise<number> {
+  const [result] = await exec.batch([{ sql: "SELECT count(*) AS n FROM ai_calls WHERE hook_id = ? AND at > ?", params: [hookId, now - USAGE_WINDOW_MS] }])
+  return (result.rows[0] as { n: number }).n
+}
+
 /** 直近24時間。testCalls は calls に含む */
-export type Usage = { calls: number; testCalls: number; costNusd: number; pausedUntil: number | null; stopped: { reason: string; at: number } | null }
+export type Usage ={ calls: number; testCalls: number; costNusd: number; pausedUntil: number | null; stopped: { reason: string; at: number } | null }
 
 export async function readUsage(exec: Executor, now: number): Promise<Usage> {
   const [counted, jobs] = await exec.batch([

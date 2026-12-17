@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
-import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test"
+import { startFakeAi, type FakeAi } from "../../scripts/fake-ai"
 import * as hookRoute from "../../routes/(screen)/hooks/[id]"
 import * as hooksRoute from "../../routes/(screen)/hooks/index"
 import * as newRoute from "../../routes/(screen)/hooks/new"
@@ -11,7 +12,9 @@ import type { Caller } from "../../src/server/access"
 import { checkDefinition } from "../../src/server/hook-api"
 import { choicesStatements, jsonErrorAt, readTyped, together } from "../../src/server/screen/hooks"
 import { differences, readDefinition, type Part } from "../../src/server/screen/reading"
-import { SAMPLES } from "../../src/server/screen/samples"
+import { JUDGE_SAMPLE, SAMPLES } from "../../src/server/screen/samples"
+import type { JudgeLimits } from "../../src/core/judge"
+import { withLimits } from "../../src/judges/settings"
 import { migratedDatabase, sqliteExecutor } from "../helpers/sqlite"
 import { elementsIn, hiddenIn, otherSchemes, screenApp, shapeOf } from "./helpers"
 
@@ -456,6 +459,157 @@ describe("外から来た値", () => {
   })
 })
 
+const AI_KEY = "fake-key"
+let fakeAi: FakeAi
+beforeAll(() => {
+  fakeAi = startFakeAi({ key: AI_KEY })
+})
+afterAll(() => fakeAi.stop())
+
+/** 偽の AI の baseUrl は http なので、DEV_NO_AUTH が要る */
+const aiEnv = (limits: Partial<JudgeLimits> = {}) => ({
+  ...ENV,
+  DEV_NO_AUTH: "1",
+  AI_API_KEY: AI_KEY,
+  AI_SETTINGS: JSON.stringify(withLimits({ provider: "anthropic", model: "fake", baseUrl: fakeAi.url, price: { inputPerMTok: 3, outputPerMTok: 15 }, limits })),
+})
+
+const judgeCondition = (question: string, fields = ["event.after.title"]) => ({ path: "judgment.match", op: "eq" as const, value: true as const, judge: { question, fields } })
+const judging: HookDefinition = { ...definition, name: "AIに聞く", conditions: [...definition.conditions, judgeCondition("[fake:yes] 急ぎか")] }
+const aiCalls = (db: Database) => (db.query("SELECT count(*) AS n FROM ai_calls").get() as { n: number }).n
+const sampleNames = (html: string) => elementsIn(/<select id="sample"[\s\S]*?<\/select>/.exec(html)?.[0] ?? "").flatMap(({ tag, attributes }) => (tag === "option" && !attributes.value.startsWith("copy:") ? [attributes.value] : []))
+
+describe("AI の判定を含む見本とチェック（8.2と8.4、#106）", () => {
+  test("AI の見本は、例の宛先とつなぐと parseDefinition を通る。承認の要る宛先でも通る", () => {
+    for (const target of Object.keys(TARGETS)) {
+      const made = JUDGE_SAMPLE.make({ event: "github.issue.labeled", target, origin: "https://observation.example.com" })
+      expect(parseDefinition(made, TARGETS)).toEqual({ ok: true, value: made })
+    }
+  })
+
+  test("設定の ai か鍵が無い導入では、AI の見本とチェックを出さず、AI の数も読まない", async () => {
+    const db = migratedDatabase()
+    addEvent(db)
+    const id = await created(app({ db, env: aiEnv() }), judging)
+    const { AI_API_KEY, ...noKey } = aiEnv()
+    const { AI_SETTINGS, ...noSettings } = aiEnv()
+    for (const env of [ENV, noKey, noSettings]) {
+      const a = app({ db, env })
+      const opened = await (await a.get("/hooks/new")).text()
+      expect(sampleNames(opened)).toEqual(SAMPLES.map(({ name }) => name))
+      const forced = await (await a.get("/hooks/new?sample=judge&type=test.thing.updated&target=notify")).text()
+      expect(JSON.parse(textareaIn(forced)!)).toEqual(SAMPLES[0].make({ event: "test.thing.updated", target: "notify", origin: "http://localhost" }))
+      const page = await (await a.get(`/hooks/${id}`)).text()
+      expect([byTestId(page, "judge-trial").length, a.counts()]).toEqual([0, { batches: 2, statements: 7 }])
+      const tried = await (await a.post(`/hooks/${id}`, { do: "test", version: "1", judge: "on" })).text()
+      expect(byTestId(tried, "judge-trial")).toHaveLength(0)
+    }
+    expect([fakeAi.requests.length, aiCalls(db)]).toEqual([0, 0])
+  })
+
+  test("設定の ai と鍵がそろえば、AI の見本を出す。チェックは判定の条件のある Hook にだけ出す", async () => {
+    const a = app({ env: aiEnv() })
+    addEvent(a.db)
+    const opened = await (await a.get("/hooks/new?sample=judge&type=test.thing.updated&target=notify")).text()
+    expect(sampleNames(opened)).toEqual([...SAMPLES.map(({ name }) => name), "judge"])
+    const sample = JSON.parse(textareaIn(opened)!)
+    expect(sample).toEqual(JUDGE_SAMPLE.make({ event: "test.thing.updated", target: "notify", origin: "http://localhost" }))
+    const fromSample = await created(a, sample)
+    const plain = await created(a, definition)
+    const page = await (await a.get(`/hooks/${fromSample}`)).text()
+    expect<(string | undefined)[]>([attribute(page, "judge-trial", "data-left"), attribute(page, "judge-trial", "data-refused"), byTestId(page, "judge-check")[0]?.attributes.disabled]).toEqual(["20", undefined, undefined])
+    expect(a.counts()).toEqual({ batches: 2, statements: 10 })
+    expect(byTestId(await (await a.get(`/hooks/${plain}`)).text(), "judge-trial")).toHaveLength(0)
+    expect(fakeAi.requests.length).toBe(0)
+  })
+
+  test("チェックの無い試すは AI を呼ばない。チェックを付けると、当たった最初の1件で1回だけ呼び、残りが1つ減る", async () => {
+    const a = app({ env: aiEnv() })
+    const events = [addEvent(a.db), addEvent(a.db), addEvent(a.db, "外れ")]
+    const id = await created(a, judging)
+    const before = fakeAi.requests.length
+
+    const plain = await (await a.post(`/hooks/${id}`, { do: "test", version: "1" })).text()
+    expect([fakeAi.requests.length - before, aiCalls(a.db)]).toEqual([0, 0])
+    expect(byTestId(plain, "try-result").map(({ attributes }) => [attributes["data-event-id"], attributes["data-judgment"], attributes["data-sends"]])).toEqual([
+      [String(events[2]), "unjudged", "false"],
+      [String(events[1]), "unjudged", "false"],
+      [String(events[0]), "unjudged", "false"],
+    ])
+    expect(elementsIn(plain).filter(({ attributes }) => attributes["data-matched"] === "unjudged")).toHaveLength(3)
+    expect(attribute(plain, "judge-trial", "data-left")).toBe("20")
+
+    const judged = await a.post(`/hooks/${id}`, { do: "test", version: "1", judge: "on" })
+    const html = await judged.text()
+    expect(judged.status).toBe(200)
+    expect([fakeAi.requests.length - before, aiCalls(a.db)]).toEqual([1, 1])
+    expect(byTestId(html, "try-result").map(({ attributes }) => [attributes["data-judgment"], attributes["data-sends"]])).toEqual([
+      ["unjudged", "false"],
+      ["yes", "true"],
+      ["unjudged", "false"],
+    ])
+    expect(byTestId(html, "try-judgment").map(({ attributes }) => attributes["data-judgment"])).toEqual(["unjudged", "yes", "unjudged"])
+    expect(html).toContain("fake: yes")
+    expect(attribute(html, "judge-trial", "data-left")).toBe("19")
+    expect(byTestId(html, "judge-check")[0]?.attributes.checked).toBeUndefined()
+    expect(a.db.query("SELECT count(*) AS n FROM executions").get()).toEqual({ n: 0 })
+  })
+
+  /** 上限の1つ手前ではチェックを押せて judgeOnce も呼び、上限ちょうどではチェックを押せず、押したことにしても judgeOnce が断る */
+  async function atTheLimit(limits: Partial<JudgeLimits>, by: string, seed: (db: Database) => void = () => {}) {
+    const a = app({ env: aiEnv(limits) })
+    addEvent(a.db)
+    seed(a.db)
+    const id = await created(a, judging)
+    const before = fakeAi.requests.length
+    const open = await (await a.get(`/hooks/${id}`)).text()
+    expect<(string | undefined)[]>([by, attribute(open, "judge-trial", "data-left"), attribute(open, "judge-trial", "data-by"), byTestId(open, "judge-check")[0]?.attributes.disabled]).toEqual([by, "1", by, undefined])
+    const first = await (await a.post(`/hooks/${id}`, { do: "test", version: "1", judge: "on" })).text()
+    expect([by, attribute(first, "try-result", "data-judgment"), fakeAi.requests.length - before]).toEqual([by, "yes", 1])
+    expect([by, attribute(first, "judge-trial", "data-left"), attribute(first, "judge-trial", "data-refused"), byTestId(first, "judge-check")[0]?.attributes.disabled]).toEqual([by, "0", by, ""])
+    expect(byTestId(first, "judge-refusal")).toHaveLength(1)
+    const refused = await (await a.post(`/hooks/${id}`, { do: "test", version: "1", judge: "on" })).text()
+    expect([by, attribute(refused, "try-result", "data-judgment"), fakeAi.requests.length - before]).toEqual([by, "limited", 1])
+    expect(byTestId(await (await a.get(`/hooks/${id}`)).text(), "judge-refusal")).toHaveLength(1)
+  }
+
+  test("試しの上限ちょうどで、チェックを押せず理由が出る。judgeOnce も断る", () => atTheLimit({ testCallsPerDay: 1 }, "testCallsPerDay"))
+  test("Hook ごとの上限ちょうどで、チェックを押せず理由が出る。judgeOnce も断る", () => atTheLimit({ callsPerHookPerDay: 1 }, "callsPerHookPerDay"))
+  test("全体の回数の上限ちょうどで、チェックを押せず理由が出る。judgeOnce も断る", () =>
+    atTheLimit({ callsPerDay: 3, callsPerHookPerDay: 3, testCallsPerDay: 3 }, "callsPerDay", (db) => {
+      for (const id of ["c_a", "c_b"]) db.prepare("INSERT INTO ai_calls (id, judgment_id, hook_id, at, cost_nusd, state) VALUES (?, 'e_other', 'h_other', ?, 1, 'done')").run(id, Date.now())
+    }))
+
+  test("AI の判定が止まったときと、相手が混んで待つときは、チェックを押せず理由が出る", async () => {
+    const a = app({ env: aiEnv() })
+    const id = await created(a, judging)
+    a.db.prepare("INSERT INTO jobs (name, next_at, updated_at) VALUES ('judge', ?, 0)").run(Date.now() + 60_000)
+    const paused = await (await a.get(`/hooks/${id}`)).text()
+    expect([attribute(paused, "judge-trial", "data-refused"), byTestId(paused, "judge-check")[0]?.attributes.disabled]).toEqual(["paused", ""])
+    a.db.prepare("UPDATE jobs SET next_at = NULL, stopped_reason = 'auth', stopped_at = 1 WHERE name = 'judge'").run()
+    const stopped = await (await a.get(`/hooks/${id}`)).text()
+    expect([attribute(stopped, "judge-trial", "data-refused"), byTestId(stopped, "judge-check")[0]?.attributes.disabled]).toEqual(["stopped", ""])
+  })
+
+  test("AI の理由は外から来た値として出し、HTML として働かない", async () => {
+    const a = app({ env: aiEnv() })
+    addEvent(a.db)
+    const nasty = "</p><script>alert(1)</script>\u202e\u200b<a href=javascript:alert(1)>x</a>"
+    const hostile = await created(a, { ...judging, conditions: [...definition.conditions, judgeCondition(`[fake:if=${nasty}] 急ぎか`)] })
+    const plain = await created(a, { ...judging, conditions: [...definition.conditions, judgeCondition("[fake:if=x] 急ぎか")] })
+    const hostileHtml = await (await a.post(`/hooks/${hostile}`, { do: "test", version: "1", judge: "on" })).text()
+    const plainHtml = await (await a.post(`/hooks/${plain}`, { do: "test", version: "1", judge: "on" })).text()
+    expect(attribute(hostileHtml, "try-result", "data-judgment")).toBe("no")
+    expect([hiddenIn(hostileHtml), otherSchemes(hostileHtml)]).toEqual([[], []])
+    expect(byTestIdHtml(plainHtml)).toContain('data-judgment="no"')
+    expect(shapeOf(byTestIdHtml(hostileHtml))).toEqual(shapeOf(byTestIdHtml(plainHtml)))
+    expect(elementsIn(hostileHtml).filter(({ tag }) => tag === "script")).toEqual(elementsIn(plainHtml).filter(({ tag }) => tag === "script"))
+  })
+})
+
+/** 試した結果の部分。Hook の名前と条件の文の長さの違いで、ほかの部分の形は変わらない */
+const byTestIdHtml = (html: string) => /<div data-testid="try-results">[\s\S]*?<\/section>\s*<\/div>/.exec(html)?.[0] ?? ""
+
 describe("定義の欄", () => {
   test("見えない文字と向きを変える文字は JSON の書き方で出し、そのまま保存し直しても値が変わらない", async () => {
     const a = app()
@@ -540,5 +694,30 @@ describe("無料プランの枠（11.1）", () => {
     for (const [name, counts] of Object.entries(seen)) {
       expect([name, counts.batches <= (limits[name] ?? LIMIT.batches), counts.statements <= LIMIT.statements]).toEqual([name, true, true])
     }
+  })
+
+  test("AI の判定のある Hook。開くと試すは batch が増えない。AIも試すときだけ、予約と精算と読み直しの3回が増える", async () => {
+    const a = app({ env: aiEnv() })
+    heavy(a.db)
+    const id = await created(a, { ...reading, conditions: [...reading.conditions, judgeCondition("[fake:yes] 急ぎか", ["resource.title"])] })
+    const seen: Record<string, { batches: number; statements: number }> = {}
+    const measure = async (name: string, send: () => Promise<Response>) => {
+      const response = await send()
+      expect([name, response.status]).toEqual([name, 200])
+      seen[name] = a.counts()
+      return response.text()
+    }
+    await measure("1件", () => a.get(`/hooks/${id}`))
+    await measure("1件で確かめる", () => a.post(`/hooks/${id}`, { do: "check", version: "1", definition: JSON.stringify(reading) }))
+    await measure("1件で試す", () => a.post(`/hooks/${id}`, { do: "test", version: "1" }))
+    const before = aiCalls(a.db)
+    const judged = await measure("1件でAIも試す", () => a.post(`/hooks/${id}`, { do: "test", version: "1", judge: "on" }))
+    expect([aiCalls(a.db) - before, byTestId(judged, "try-judgment").filter(({ attributes }) => attributes["data-judgment"] === "yes").length]).toEqual([1, 1])
+    expect(seen).toEqual({
+      "1件": { batches: 2, statements: 10 },
+      "1件で確かめる": { batches: 6, statements: 15 },
+      "1件で試す": { batches: 7, statements: 17 },
+      "1件でAIも試す": { batches: 10, statements: 21 },
+    })
   })
 })
