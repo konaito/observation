@@ -480,18 +480,41 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const definition = { ...definitionIn(filled), name: "トークンが API で作る Hook" }
 
     const before = tables()
+    const resource = enc(String(one("SELECT resource_id AS id FROM observation_events WHERE id = ?", world.event).id))
+    const READS = {
+      hooks: "/api/hooks",
+      hook: `/api/hooks/${world.hook}`,
+      executions: "/api/executions",
+      execution: `/api/executions/${enc(world.execution)}`,
+      interventions: "/api/interventions",
+      events: "/api/events",
+      event: `/api/events/${world.event}`,
+      resources: "/api/resources",
+      resource: `/api/resources/${resource}`,
+      relations: `/api/relations?resource=${resource}`,
+      ai: "/api/ai",
+      sources: "/api/sources",
+      items: "/api/items",
+      links: "/api/links?repo=example/token&issue=101",
+    }
+    const pushed = { type: "token.pushed", deduplicationKey: "token-pushed" }
     f.posts = {}
     f.respond = {}
+    f.reads = {}
+    f.pushes = {}
     for (const name of Object.keys(CLIENTS) as (keyof typeof CLIENTS)[]) {
       const headers = await tokenOf(name)
       actAs(headers)
       f.screens[name] = await codes()
       f.posts[name] = [(await submit(answer)).status, (await submit(create)).status]
       f.respond[name] = (await api("POST", `/api/interventions/${enc(f.approve)}/respond`, { decision: "approve" }, headers)).status
+      f.reads[name] = {}
+      for (const [what, path] of Object.entries(READS)) f.reads[name][what] = (await api("GET", path, undefined, headers)).status
+      if (name !== "event") f.pushes[name] = (await api("POST", "/api/events", pushed, headers)).status
     }
     f.readCreates = (await api("POST", "/api/hooks", { definition }, await tokenOf("read"))).status
-    f.readReads = (await api("GET", "/api/hooks", undefined, await tokenOf("read"))).status
     f.wrote = tables() !== before
+    f.pushes.event = (await api("POST", "/api/events", pushed, await tokenOf("event"))).status
     f.hookCreates = (await api("POST", "/api/hooks", { definition }, await tokenOf("hook"))).status
 
     actAs(me)

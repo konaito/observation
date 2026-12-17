@@ -54,7 +54,11 @@ for (const [name, label] of [["read", "読むトークン"], ["hook", "Hook の�
   check("token", `【受け入れ条件10】${label}では、画面の GET も POST も 403`, (f) => [all(f.screens[name], 403), f.posts[name]], [[true, []], [403, 403]])
 }
 check("token", "【受け入れ条件10】どのトークンも、API から介入に答えられない", (f) => all(f.respond, 403), [true, []])
-check("token", "【受け入れ条件10】読むトークンは Hook を読めて、作れない。Hook のトークンは作れる", (f) => [f.readReads, f.readCreates, f.hookCreates], [200, 403, 201])
+check("token", "【受け入れ条件10】読むトークンは Hook を作れない。Hook のトークンは作れる", (f) => [f.readCreates, f.hookCreates], [403, 201])
+const READ_BY_BOTH = ["hooks", "hook", "executions", "execution", "interventions", "events", "event", "resources", "resource", "relations", "ai", "sources"]
+const readable = (open: number, items: number) => ({ ...Object.fromEntries(READ_BY_BOTH.map((what) => [what, open])), items, links: items })
+check("token", "【受け入れ条件10】読む API は、読むトークンと Hook のトークンだけが読める。前からある2つは読むトークンだけ", (f) => f.reads, { read: readable(200, 200), hook: readable(200, 403), event: readable(403, 403), other: readable(403, 403) })
+check("token", "【受け入れ条件10】Event を送れるのは、Event のトークンだけ", (f) => f.pushes, { read: 403, hook: 403, other: 403, event: 200 })
 check("token", "断った要求で、D1 のどの表も変わらない", (f) => f.wrote, false)
 check("token", "人が画面で承認すると、その人のメールが介入に残り、画面に出る", (f) => f.person, { status: 303, row: { status: "resolved", decision: "approve", text: null, responded_by: "one@example.com" }, closed: { "data-testid": "closed", "data-status": "resolved", "data-decision": "approve" }, named: true, answerable: false })
 
