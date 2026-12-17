@@ -718,6 +718,31 @@ describe("429 と 529 は上限に数えない（3.5、5.1）", () => {
     expect([await readHookCalls(w.exec, w.hookId, w.clock.t), await readUsage(w.exec, w.clock.t)]).toMatchObject([1, { calls: 1, costNusd: costCeiling(PRICE) }])
   })
 
+  test("rate_limited の Event の until は、下限で延ばした後の呼び直す時刻にする", async () => {
+    const w = await world()
+    rateLimited(w, MINUTE)
+    w.db.prepare("INSERT INTO jobs (name, next_at, failures, updated_at) VALUES ('judge', ?, 3, ?)").run(now - MINUTE, now - MINUTE)
+    w.event()
+    await w.dispatch()
+    await w.judge()
+    expect(w.job()?.next_at).toBe(now + 20 * MINUTE)
+    expect(JSON.parse(w.stopped()[0].after).until).toBe(new Date(now + 20 * MINUTE).toISOString())
+  })
+
+  test("数える答えと 429 が交互に来ても、429 の呼び出しは数える1回につき3回まで。数える回数は上限で止まる", async () => {
+    const w = await world()
+    const cycle: JudgeAnswer[] = [{ kind: "paused", until: 0, detail: "429" }, { kind: "paused", until: 0, detail: "429" }, { kind: "paused", until: 0, detail: "429" }, yes()]
+    const judge = w.useJudge((_, n) => {
+      const answer = cycle[(n - 1) % cycle.length]
+      return answer.kind === "paused" ? { ...answer, until: w.clock.t } : answer
+    })
+    for (let i = 0; i < 60; i++) w.event(`題${i}`)
+    await w.dispatch()
+    await tickUntil(w, now + DAY)
+    const counted = await readHookCalls(w.exec, w.hookId, w.clock.t)
+    expect([counted, judge.calls.length - counted]).toEqual([AI_LIMITS.callsPerHookPerDay, 3 * AI_LIMITS.callsPerHookPerDay])
+  })
+
   test("/test の judge が 429 を受けても、台帳に残さず、額を0で返し、段を止める", async () => {
     const w = await world()
     rateLimited(w, 10 * MINUTE)

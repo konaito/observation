@@ -236,13 +236,14 @@ ON CONFLICT (source, dedup_key) DO NOTHING`,
   })
 }
 
-function rateLimitedEvent(now: number, until: number): Statement {
+// PAUSE の後に流す。until は答えの時刻でなく、下限で延ばした後の next_at を書く
+function rateLimitedEvent(now: number): Statement {
   return {
     sql: `${STOPPED_EVENT_COLUMNS}
 VALUES ('judgment', 'judgment.stopped', 'stopped:rate_limited:-:' || ?2, NULL, NULL, ?1, ?1, NULL,
-  json_object('reason', 'rate_limited', 'hookId', NULL, 'limit', NULL, 'used', NULL, 'until', ${ISO("?3")}), NULL)
+  json_object('reason', 'rate_limited', 'hookId', NULL, 'limit', NULL, 'used', NULL, 'until', ${ISO(JOB_PAUSED_UNTIL)}), NULL)
 ON CONFLICT (source, dedup_key) DO NOTHING`,
-    params: [now, utcDay(now), until],
+    params: [now, utcDay(now)],
   }
 }
 
@@ -463,7 +464,7 @@ function pauseOrResume(answers: JudgeAnswer[], now: number): Statement[] {
   const paused = answers.flatMap((answer) => (answer.kind === "paused" ? [answer] : []))
   if (paused.length === 0) return [{ sql: RESUME, params: [now] }]
   const until = Math.max(...paused.map((answer) => answer.until))
-  return [{ sql: PAUSE, params: [now, until, detailOf(paused[0])] }, rateLimitedEvent(now, until)]
+  return [{ sql: PAUSE, params: [now, until, detailOf(paused[0])] }, rateLimitedEvent(now)]
 }
 
 const RESERVE_TEST = `INSERT INTO ai_calls (id, judgment_id, hook_id, at, cost_nusd, state, model)
@@ -504,7 +505,7 @@ export async function judgeOnce(exec: Executor, deps: HookDeps, input: JudgedInp
   const settled = outcomeOf(answer, 1)
   await exec.batch([
     settleCall(settings, id, answer, ms, after),
-    ...(settled.kind === "paused" ? [{ sql: PAUSE, params: [after, settled.until, detailOf(answer)] }, rateLimitedEvent(after, settled.until)] : []),
+    ...(settled.kind === "paused" ? [{ sql: PAUSE, params: [after, settled.until, detailOf(answer)] }, rateLimitedEvent(after)] : []),
     ...(settled.kind === "stopped" ? [{ sql: STOP, params: [after, settled.reason, fingerprint, detailOf(answer)] }] : []),
   ])
   const usage = usageOf(answer)

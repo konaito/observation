@@ -1189,7 +1189,7 @@ If there is no clear answer, nothing is sent.
 
 - After you change the key or `ai` and deploy again, the stop is lifted the next time a judgment is due. Executions that became `judge_unavailable` while it was stopped are not judged again
 - A call made again counts as one call against the limits. A call that got 429 or 529 counts against neither the calls nor the cost, and is not kept in the ledger. When the AI answers again, judgments go on from the end of the current wait
-- Even if the 429s go on for 24 hours, the every-minute job calls the AI at most 52 times. Calls from `/test` are not part of these 52
+- Even if the 429s go on without a break for 24 hours, the every-minute job calls the AI at most 52 times. Calls from `/test` are not part of these 52. When answers and 429s come in turns, there are at most 3 calls with 429 for each call that counts against the limits
 
 ### Limits and cost
 
