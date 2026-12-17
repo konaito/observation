@@ -30,8 +30,8 @@ export const LEDGER_KEPT_MS = 35 * DAY
 export const LEDGER_PURGED_MAX = 100
 export const REASON_MAX_CHARS = 300
 const ERROR_MAX_CHARS = 500
-/** 30日を過ぎた input を消す段を、この時間だけ遅らせてまとめて流す。毎分1行ずつ越えるたびに段を動かさないため */
-export const INPUT_PURGE_SLACK_MS = 60 * MINUTE
+/** 30日を過ぎた input と35日を過ぎた台帳の行を消す段を、この時間だけ遅らせてまとめて流す。毎分1行ずつ越えるたびに段を動かさないため */
+export const PURGE_SLACK_MS = 60 * MINUTE
 
 export type JudgmentState = "queued" | "calling" | "done"
 export type Outcome = "yes" | "no" | "refused" | "malformed" | "failed" | "unavailable" | "limited" | "withheld" | "cancelled"
@@ -142,13 +142,14 @@ export function outcomeOf(answer: JudgeAnswer, attempts: number): Settled {
   }
 }
 
-/** markTick の batch に足す1文。判定の段を動かすかを決める。判定を使ったことの無い導入先では、2つの部分索引を見るだけで終わる */
+/** markTick の batch に足す1文。判定の段を動かすかを決める。判定を使ったことの無い導入先では、空の索引を3つ見るだけで終わる */
 export function judgingDue(now: number): Statement {
   return {
     sql: `SELECT (EXISTS (SELECT 1 FROM judgments WHERE ${OPEN_JUDGMENT} AND state IN ('queued', 'calling') AND due_at <= ?1)
     AND coalesce((SELECT next_at FROM jobs WHERE name = '${JUDGE_JOB}'), 0) <= ?1)
-  OR EXISTS (SELECT 1 FROM judgments WHERE ${KEPT_INPUT} AND created_at < ?2) AS due`,
-    params: [now, now - JUDGMENT_INPUT_KEPT_MS - INPUT_PURGE_SLACK_MS],
+  OR EXISTS (SELECT 1 FROM judgments WHERE ${KEPT_INPUT} AND created_at < ?2)
+  OR EXISTS (SELECT 1 FROM ai_calls WHERE at < ?1 - ${LEDGER_KEPT_MS + PURGE_SLACK_MS}) AS due`,
+    params: [now, now - JUDGMENT_INPUT_KEPT_MS - PURGE_SLACK_MS],
   }
 }
 
@@ -275,7 +276,7 @@ RETURNING execution_id, hook_id, input, attempts,
 
 const PURGE_LEDGER = `DELETE FROM ai_calls WHERE rowid IN (SELECT rowid FROM ai_calls WHERE at < ?1 ORDER BY at LIMIT ${LEDGER_PURGED_MAX})`
 
-// A-4。時間切れで相手に届いたか分からないときは、予約した額を残す
+// A-4。答えの無い呼び出しは、費用が掛かったかを応答から読めないので、予約した額を残す（3.5）
 const SETTLE = `UPDATE ai_calls SET cost_nusd = coalesce(?3, cost_nusd), state = 'done', model = ?4, input_tokens = ?5, output_tokens = ?6, stop_reason = ?7, ms = ?8, error = ?9, finished_at = ?1
 WHERE id = ?2 AND state = 'calling'`
 

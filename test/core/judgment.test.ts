@@ -471,6 +471,7 @@ describe("答えの扱い（3.5の表）", () => {
     expect(judge.calls).toHaveLength(2)
     expect(w.job()).toMatchObject({ next_at: now + 10 * MINUTE, stopped_reason: null })
     expect(w.judgment(first)).toMatchObject({ state: "queued", attempts: 0 })
+    expect(w.calls().map((c) => [c.state, c.cost_nusd])).toEqual(Array(2).fill(["done", costCeiling(PRICE)]))
     expect(w.stopped().map((e) => e.dedup_key)).toEqual(["stopped:rate_limited:-:2027-01-15"])
     expect(JSON.parse(w.stopped()[0].after)).toEqual({ reason: "rate_limited", hookId: null, limit: null, used: null, until: new Date(now + 10 * MINUTE).toISOString() })
     w.clock.t = now + 10 * MINUTE - 1
@@ -980,6 +981,21 @@ describe("台帳と記録の片づけ", () => {
     expect(await w.due()).toBe(true)
     await w.judge()
     expect(w.judgment(id)).toMatchObject({ input: null, reason: null, outcome: "yes", cost_nusd: costOf(USAGE, PRICE) })
+    expect(await w.due()).toBe(false)
+  })
+
+  test("判定を待つ組が無くても、35日と1時間を過ぎた台帳の行があれば段を動かし、35日を過ぎた行をまとめて消す", async () => {
+    const w = await world()
+    const oldest = now - 35 * DAY
+    call(w.db, "first", oldest, 1)
+    call(w.db, "second", oldest + 30 * MINUTE, 1)
+    call(w.db, "kept", oldest + 90 * MINUTE, 1)
+    w.clock.t = now + 60 * MINUTE
+    expect(await w.due()).toBe(false)
+    w.clock.t = now + 60 * MINUTE + 1
+    expect(await w.due()).toBe(true)
+    await w.judge()
+    expect(w.calls().map((c) => (c as { id?: string }).id)).toEqual(["kept"])
     expect(await w.due()).toBe(false)
   })
 })

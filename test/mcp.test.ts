@@ -402,6 +402,13 @@ describe("test_hook の judge", () => {
     expect(w.outputs.join()).not.toContain(AI_ENV.AI_API_KEY)
   })
 
+  test("describe の、混雑で待つ時刻と止めた時刻は、GET /api/ai と同じ ISO の文字列で返す", async () => {
+    const w = world("propose", AI_ENV)
+    const until = Date.now() + 60_000
+    w.db.run("INSERT INTO jobs (name, updated_at, next_at, stopped_reason, stopped_at) VALUES ('judge', 1, ?, 'auth', 5)", [until])
+    expect(value(await w.use("describe")).judge).toMatchObject({ pausedUntil: new Date(until).toISOString(), stopped: { reason: "auth", at: "1970-01-01T00:00:00.005Z" } })
+  })
+
   test("AI に出さない値を judge.fields で読む定義は、値の有る無しにかかわらず同じ文で断り、AI を呼ばない", async () => {
     const asked = fakeAi()
     const w = world("propose", AI_ENV)

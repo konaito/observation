@@ -118,7 +118,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 2. 予約できた判定ごとに、AIを1回呼ぶ。2件は同時に呼び、1件あたり15秒で打ち切る
 3. 結果の`batch`を1回出す。台帳を実額に直し、判定と実行の行を書く
 
-- 判定待ちの行が1つも無いtickと、429で止めている間のtickでは、この段は何も読まない。`markTick`の`batch`に、この2つを見る1文を足して決める。同じ文は、30日を過ぎた`input`を消すときにも段を動かす（4.1）
+- 判定待ちの行が1つも無いtickと、429で止めている間のtickでは、この段は何も読まない。`markTick`の`batch`に、この2つを見る1文を足して決める。同じ文は、30日を過ぎた`input`か35日を過ぎた`ai_calls`を消すときにも段を動かす（4.1）
 - `markTick`は段を決める前に流れるので、dispatchが判定待ちを作ったtickでは、この段は動かない。Eventが届いてから、次のtickで判定し、その次のtickで送る
 - Hookが止められた、消されたときは、Phase 2の取り消しで実行が`cancelled`になる。予約の文は実行が`waiting`の組だけを選ぶので、取り消された組のAIは呼ばない
 - 版が変わっても、待っている実行は取り消さない（いまの`updateHook`と同じ）。判定は、実行を作ったときの版の`question`と`fields`で行い、要求も作ったときの版のものを送る。`judgments`に版を残す
@@ -142,18 +142,21 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 | 形どおりの答えで、`match`がfalse | `no` | 無し | `skipped`（`judged_no`） |
 | `stop_reason`が`refusal` | `refused` | しない | `skipped`（`judge_refused`） |
 | JSONとして読めない、キーが足りない・余る、`max_tokens`で切れた | `malformed` | しない | `skipped`（`judge_malformed`） |
-| 時間切れ、接続の失敗、500、502、503、504 | `retry` | 1分後と5分後の2回まで | 3回とも失敗したら`skipped`（`judge_failed`） |
-| 429、混雑（529） | 判定の段を止める | `retry-after`まで（無ければ5分）、どの判定も呼ばない | 待ち続け、期限を過ぎたら`expired` |
+| 時間切れ、接続の失敗、408、409、5xx（501、505、529を除く） | `retry` | 1分後と5分後の2回まで | 3回とも失敗したら`skipped`（`judge_failed`） |
+| 429、混雑（529） | 判定の段を止める | `retry-after`まで（無ければ5分）、どの判定も呼ばない | 待ち続け、期限を過ぎたら`expired`。先に上限に達したら`skipped`（`judge_limited`） |
 | 401、403 | 判定の段を止める | 鍵が変わるまで呼ばない | `skipped`（`judge_unavailable`）。`judgment.stopped`を出す |
-| 400、404（モデル名の誤りなど） | 判定の段を止める | 設定が変わるまで呼ばない | 同上 |
+| ほかの4xx（400、404など）、501、505 | 判定の段を止める | 設定が変わるまで呼ばない | 同上 |
 | 設定の`ai`か鍵が無い | 呼ばない | 無し | 同上 |
 | 上限に達した | 呼ばない | 無し | `skipped`（`judge_limited`）。5.4 |
 | `fields`に、境界で出さない値がある | 呼ばない | 無し | `skipped`（`judge_withheld`） |
 
 - `error_code`に7つの値を足す。`judged_no`、`judge_refused`、`judge_malformed`、`judge_failed`、`judge_unavailable`、`judge_limited`、`judge_withheld`である。いまの値の意味は変えない
-- 429の止め方は、`jobs`の`judge`の行の`next_at`に書く。401、403、400、404の止め方は、Phase 4の4.2と同じ`stopped_reason`と`stopped_fingerprint`に書く。指紋は、設定の`ai`と鍵から作る。指紋が変われば、次のtickで止めを外す
+- 429の止め方は、`jobs`の`judge`の行の`next_at`に書く。鍵の誤り（401、403）と設定の誤り（ほかの4xx、501、505）の止め方は、Phase 4の4.2と同じ`stopped_reason`と`stopped_fingerprint`に書く。指紋は、設定の`ai`と鍵から作る。指紋が変われば、次のtickで止めを外す
 - 断られた答えと、形の違う答えはやり直さない。同じ入力で呼び直しても同じ答えになりやすく、費用だけが増えるためである
-- 時間切れの呼び出しは、相手で数えられたかが分からない。予約した額をそのまま費用として残す（5.3）
+- 呼び直す番号は、時間がたてば直りうるかで分ける。408、409、5xxは、公式のSDKも呼び直す番号である。`ai.baseUrl`で中継を挟むと、500、502、503、504のほかの5xxも返りうる。そうした5xxを設定の誤りとして止めると、相手が直った後も、設定か鍵を変えるまで判定が戻らない
+- 501と505は、相手がその要求に対応していないという意味である（RFC 9110）。呼び直しても直らず、判定のたびに3回ずつ費用を数えるので、設定の誤りとして1回で止める。4xxも、上の表で名前を挙げた番号のほかは、同じ理由で止める
+- 答えの無い呼び出しは、時間切れ、接続の失敗、5xx、429、401などのどれでも、予約した額をそのまま費用として残す（5.3）。費用が掛かったかを応答から読めないためである。0ドルに直すと、費用が掛かっていたときに1日の額の上限を超えうる。多く数える側に倒し、`judgment`の`costUsd`にも足す。トークン数の読めない答え（`malformed`の一部）も同じに扱う
+- 429と混雑の呼び出しも、上限の回数と額に数える（5.1）。止めが明けるたびに最大2件を呼ぶので、429が続くと、期限の24時間より先に上限に達する。5.1の仮の値で`retry-after`の無い429が続くと、1つのHookの50回に達するのは、待つ組が1件なら4時間10分後、2件なら2時間5分後だった（付録BのB-9）
 - 混雑（529）は、429と同じく段ごと止める。上限と混雑のときに呼び続けると、空回りの呼び出しが増えるためである
 
 ### 3.6 判定を通らずに送られる道
@@ -199,7 +202,9 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 - system prompt（7.2）は版の名前（`prompt`）だけを残す。中身はコードにある
 - `input`と`reason`は、作ってから30日でNULLにする。`src/core/retention.ts`に、1回100行までの1文を足す。この文は判定の段が予約の`batch`で流す。`markTick`の1文が`judgments_input_idx`を見て、作ってから30日と1時間を過ぎた`input`があるtickでも判定の段を動かす。AIを使ったことの無い導入先では当たる行が無いので、tickの`batch`の数は変わらない。1時間の余りは、行が1件ずつ30日を過ぎるたびに段を動かさず、1時間分をまとめて消すためである。判定の結果と費用は残す。30日は、Phase 4の保持期間（既定90日）より短い。判定の結果をWorkspaceの規約の「Google Technical Information」と読む場合の上限（30日）にも合う
 - `retentionDays`を30日より短くしたSourceでは、Eventが消えた後も、判定の`input`に値が最大30日残る。READMEに書く
-- `ai_calls`は35日を過ぎた行を消す。予約の`batch`で、1回に100行まで消す
+- `ai_calls`は35日を過ぎた行を消す。予約の`batch`で、1回に100行まで消す。`markTick`の同じ1文が`ai_calls_at_idx`を見て、35日と1時間を過ぎた行があるtickでも判定の段を動かす。判定を待つ組があるときにだけ消すと、AIの判定を使わなくなった導入先で行が残るためである。1時間の余りは、`input`と同じ理由で付ける
+- 消す文を`markTick`の`batch`に足す形は選ばなかった。手元のD1で数えると、AIを使ったことの無い導入先の毎分の読む行は、足す前より2行増え、文も1つ増える。条件を足す形では、文の数は変わらず、読む行が1行増える（付録BのB-9）
+- `targets`が`{}`の間は、Hookの段と同じく判定の段も動かない。`input`、`reason`、`ai_calls`は、`targets`を書き戻すまで残る
 - `judgments`にも`model`と`cost_nusd`を持つのは、`ai_calls`が35日で消えた後も、実行の1件のモデルと費用を返すためである
 - 判定が終わった後の`request`を残すと、30日で消す`input`と同じ値が、送らなかった要求の中に残り続ける
 
@@ -228,7 +233,7 @@ tickに`judge`の段を足し、送信の段の後に置く。AIの待ち時間�
 - `judgment`と`untrusted`は、判定の条件のあるHookの実行にだけ足す。判定の行が無い実行の応答は変わらない
 - 実行と判定の記録は、`readExecution`が1回の`batch`の2文で読む。同じ関数を使うPhase 6の`/executions/:id`も、文が1つ増える（[Phase 6の11.1](phase-6-dashboard.md)）
 - なぜ発火しなかったかは、`GET /api/executions?hook=<id>&status=skipped`で一覧を取り、`error_code`と1件の`judgment`で読む。新しい一覧の口は作らない
-- `GET /api/ai`を足す。設定の有無、モデル、上限、直近24時間の回数と額、止めの理由と時刻を返す。読む権限で呼べる
+- `GET /api/ai`を足す。設定の有無、モデル、上限、直近24時間の回数と額、止めの理由と時刻を返す。読む権限で呼べる。`pausedUntil`と`stopped.at`は、ほかの日時の項目と同じくISOの文字列で返す。MCPの`describe`の`judge`も同じ形で返す
 
 ## 5. 費用と回数の上限
 
@@ -280,7 +285,7 @@ tickの予約では、どの判定を取るかをSQLの中で決めるので、�
 - D1は1つの`batch`を1つのトランザクションで流し、要求を1つずつ順に流す。重なった2本のtickが、同時に上限の下を見て両方とも書くことは起きない
 - 手元のSQLiteで、2本のtickの`batch`の順を200通りに入れ替えて流した。1回、1つのHook、全体の回数と額の、どれも上限を超えなかった。読む文と書く文を別の`batch`に分けた形では、上限7件のところに8件が入った（付録BのB-2）
 - 応答の後の`batch`で、予約した額を実額（入力と出力のトークン数×単価）に直す。空いた分は、次の予約に使える
-- 呼んだ後、精算の前にWorkerが落ちたときは、予約した額が残る。多めに数える側に倒れる
+- 答えの無い呼び出しは、予約した額を残す（3.5）。呼んだ後、精算の前にWorkerが落ちたときも、予約した額が残る。どちらも多めに数える側に倒れる
 - 予約の後に、判定の行には`lease_until`を付ける。期限を過ぎても`calling`のままの行は、次のtickが新しい1回として予約し直す。前の1回の予約は残る
 - 設定の単価が実際より安いときも、回数の上限で止まる
 
@@ -721,7 +726,7 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 | 索引 | 使う文 |
 | --- | --- |
 | `judgments_open_idx ON judgments (state, due_at) WHERE finished_at IS NULL` | 予約の文。部分索引にする。`state IN (...)`の形の部分索引は、SQLiteが使わなかった（付録BのB-2） |
-| `ai_calls_at_idx ON ai_calls (at, cost_nusd)` | 全体の回数と額。索引だけで数える |
+| `ai_calls_at_idx ON ai_calls (at, cost_nusd)` | 全体の回数と額。索引だけで数える。4.1の35日で消す文と、段を動かすかを見る文も使う |
 | `ai_calls_hook_idx ON ai_calls (hook_id, at)` | Hookごとの回数 |
 | `resources_observed_idx ON resources (observed_at)` | 8.3のResourceの一覧 |
 | `judgments_input_idx ON judgments (created_at) WHERE input IS NOT NULL` | 4.1の30日で消す文 |
@@ -747,7 +752,7 @@ Observationの中に、会話するAIを置かない。外のAI（Claude Code、
 
 - 送信は1時間に300件（1分に5件）が全体の上限なので、1回6件でも送れる数の上限は変わらない
 - 判定は1分に2件、1日に2,880件まで回せる。5.1の仮の上限（1日300回）より多い
-- 判定待ちが無いtickでは、判定の段は1回も読まない。30日を過ぎた`input`があるtickだけは、消すために予約の`batch`を1回出す（4.1）
+- 判定待ちが無いtickでは、判定の段は1回も読まない。30日を過ぎた`input`か35日を過ぎた`ai_calls`があるtickだけは、消すために予約の`batch`を1回出す（4.1）。1日300回を35日使った後の手元のD1では、消すだけの`batch`は1日に23回動き、1回に読む行は66行から78行、書く行は14行だった（付録BのB-9）
 - `test/tick.test.ts`の「全部の段が上限まで動くtick」に判定の段を足して数えると、D1は46回、外への要求は48回だった。表と同じである
 - 設定に`ai`の無い導入先で変わるのは、送信の件数（8件から6件）と、`markTick`の`batch`に足した1文の2つだけである。`test/tick-no-ai.test.ts`が、判定の段を足す前のmainで取った3回のtickの記録と、`batch`の数、書く値、送る要求、残る行を比べる
 
@@ -1006,7 +1011,7 @@ UPDATE ai_calls SET cost_nusd = ?3, state = 'done', model = ?4, input_tokens = ?
 WHERE id = ?2 AND state = 'calling'
 ```
 
-時間切れで相手に届いたか分からないときは、`cost_nusd`を変えずに`state`だけを`done`にする。
+答えの無い呼び出しと、トークン数の読めない答えでは、`?3`をNULLにし、`cost_nusd`を予約した額のまま残す（3.5）。
 
 A-5 判定がtrueのとき、実行を動かす。結果の`batch`で、この2文をこの順に出す。1つ目の文では、`?1`はnow、`?2`は実行のid、`?3`は予約したときの`attempts`、`?4`は承認が要れば1、`?5`はnowに`ANSWER_WITHIN_MS`（7日）を足した時刻である。2つ目の文では、`?4`は理由、`?5`はモデルである。
 
@@ -1050,3 +1055,4 @@ WHERE execution_id = ?2 AND state = 'calling' AND attempts = ?3;
 | B-6 | MCPのライブラリが、両方の版と`GET`にどう答えるか | 最小のサーバーを4つのライブラリで書き、bun 1.4.4の上で同じ要求を送った。`bun build --target=browser --minify`で大きさを測った | `@modelcontextprotocol/server` 2.5.0だけが、2026-07-28と2025年の両方に答え、`GET`と`DELETE`に405を返した。1版の`@modelcontextprotocol/sdk` 1.32.2と`@hono/mcp`は2026-07-28の要求を断り、`GET`で閉じないSSEを開いた。2版は`Origin`を見なかった。`listChanged`を既定のままにすると、`subscriptions/listen`が5秒を過ぎても閉じず、falseにするとすぐ閉じた。`isLegacyRequest`で2025年の版をJSONで返す分け道は動いた。大きさは約317KB（gzipで約84KB）だった。workerdでは動かしていない |
 | B-7 | AccessのManaged OAuthで、MCPのクライアントがメタデータをたどれるか | Managed OAuthを付けたself-hostedのアプリに、認証なしで`curl`を送り、401の`WWW-Authenticate`と、標準の場所のメタデータを読んだ | 401の`WWW-Authenticate`は、Accessがいつも返す`/.well-known/cloudflare-access-protected-resource/<path>`を指した。標準の場所（`/.well-known/oauth-protected-resource`）は、そのpathを受け持つアプリにManaged OAuthがあるときだけ200を返し、無ければ302だった。認可サーバーはチームのドメインに1つで、登録はDynamic Client Registrationだけを宣言していた。Managed OAuthで来たJWTの中身は見ていない |
 | B-8 | 付録Aの文が、#74のマイグレーションの表で索引を使うか | この文書から付録Aの文を取り出し、判定と台帳が10万行ずつの表に当てて`EXPLAIN QUERY PLAN`を見た（`ANALYZE`のある表と無い表）。同じ文を空の表に順に流し、行の変化を見た | どの文も、表を全部読む段は無かった。A-5は`request`と費用を写した後に`judgments.request`をNULLにし、費用はやり直した回も足した合計になった。`bun test`で流れた文の計画を索引を足す前と後で比べると、変わったのは試験だけが使う4つの文だった |
+| B-9 | 35日の片づけを足す前と後の行の数と、429が続いたときに上限に達する時刻 | 手元のD1（miniflare 5.20261207.1）に全部のマイグレーションを当て、`meta.rows_read`と`meta.rows_written`を読んだ。AIを使ったことの無い表と、1日300回を35日分入れた表で、`tick`を足す前（`d887e69`）と後の版で流した。429は、bun:sqliteで、毎分の段を24時間分まで進めて見た | 送るもののないtickは、どちらの表でも、`batch`が9回、文が18個のままで、読む行は36から37になった。段を決める1文だけでは、足す前が5行、条件を足す形が6行、消す文を`markTick`に足す形が7行（文は2つ）だった。この1文は3回ずつ流し、行の数は毎回同じだった。ほかは1回ずつ流した。段を決める1文を毎分、24時間分（1,440回）流すと、片づけだけの段は23回動き、299行を消した。`retry-after`の無い429が続くと、待つ組が1件のHookは250分後、2件のHookは125分後に`judge_limited`になった |
