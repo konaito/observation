@@ -46,7 +46,7 @@ function hookSecretsPresence(env: Env): SecretPresence {
   }
 }
 
-function aiKeyPresence(env: Env): SecretPresence {
+export function aiKeyPresence(env: Env): SecretPresence {
   const key = env.AI_API_KEY
   const given = plain(env, "AI_API_KEY", isSet(env, "AI_SETTINGS"), "AIの判定")
   return given.state === "present" && !VISIBLE_ASCII.test(String(key)) ? { ...given, state: "malformed", error: "空白と改行の無いASCIIの文字で入れる" } : given

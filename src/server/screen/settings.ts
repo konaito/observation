@@ -2,13 +2,11 @@
 import { ENABLED_HOOKS_MAX } from "../../core/hooks/store"
 import { isSecret, splitTemplate } from "../../core/hooks/template"
 import type { Targets } from "../../core/hooks/types"
-import { costCeiling, nanoUsd, type JudgeLimits } from "../../core/judge"
-import { readUsage, type Usage } from "../../core/judgment"
 import type { Executor, Json, Statement } from "../../core/types"
-import { aiIn, type Ai } from "../../judges/settings"
 import { sourcesIn } from "../../sources/kinds"
 import type { WatchSpec } from "../../sources/watch/adapter"
 import { listSources, type SourcesEnv } from "../sources-api"
+import { readAi, type AiEnv, type AiView } from "./ai"
 import { together } from "./hooks"
 import { hookSecretStates, secretPresence, type HookSecret, type SecretPresence, type SecretState } from "./secrets"
 
@@ -38,10 +36,6 @@ export type TargetRow = { name: string; origin: string | null; approval: boolean
 export type AccessRow = { key: "teamDomain" | "aud" | "mcp"; present: boolean; optional: boolean }
 export type TokenRow = { key: "apiClientIds" | "hookClientIds" | "eventClients"; count: number }
 
-/** limited は、次の1回を呼ぶと1日の上限を超えるとき。判定の段（src/core/judgment.ts）の RESERVE と同じ比べ方をする */
-export type AiState = "ready" | "no-key" | "stopped" | "paused" | "limited"
-export type AiView = { model: string; limits: JudgeLimits; usage: Usage; state: AiState }
-
 export type Missing =
   | { kind: "source"; source: SourceRow }
   | { kind: "target"; target: TargetRow }
@@ -65,7 +59,7 @@ export type SettingsView = {
   tokens: TokenRow[]
 }
 
-export type SettingsEnv = SourcesEnv & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; CF_ACCESS_MCP_AUD?: string; AI_SETTINGS?: string; ACCESS_API_CLIENT_IDS?: string; ACCESS_HOOK_CLIENT_IDS?: string }
+export type SettingsEnv = SourcesEnv & AiEnv & { CF_ACCESS_TEAM_DOMAIN?: string; CF_ACCESS_AUD?: string; CF_ACCESS_MCP_AUD?: string; ACCESS_API_CLIENT_IDS?: string; ACCESS_HOOK_CLIENT_IDS?: string }
 
 // 秘密の値は headers にだけ書ける（src/core/hooks/definition.ts）。CROSS JOIN の理由は hooks.tsx の CURRENT_VERSION と同じ
 export const ENABLED_HOOKS: Statement = {
@@ -107,19 +101,11 @@ function targetRows(targets: Targets, hooks: HookRow[], watches: WatchSpec[], en
   })
 }
 
-function aiState({ price, limits }: Ai, usage: Usage, key: SecretState): AiState {
-  if (key !== "present") return "no-key"
-  if (usage.stopped !== null) return "stopped"
-  if (usage.pausedUntil !== null) return "paused"
-  return usage.calls >= limits.callsPerDay || usage.costNusd + costCeiling(price) > nanoUsd(limits.usdPerDay) ? "limited" : "ready"
-}
-
 const lacking = ({ state, use }: SecretPresence) => use !== "unused" && (state === "malformed" || (state === "absent" && use === "needed"))
 
 export async function readSettings(exec: Executor, env: SettingsEnv, targets: Targets, now: number): Promise<SettingsView> {
   const x = together(exec)
-  const setting = aiIn(env)
-  const [listed, [enabled], usage] = await Promise.all([listSources(x, env), x.batch([ENABLED_HOOKS]), setting && readUsage(x, now)])
+  const [listed, [enabled], ai] = await Promise.all([listSources(x, env), x.batch([ENABLED_HOOKS]), readAi(x, env, now)])
   const hooks = enabled.rows as HookRow[]
   const sources = listed.sources as unknown as SourceRow[]
   const watches: WatchSpec[] = env.WATCHES ? JSON.parse(env.WATCHES) : []
@@ -130,7 +116,6 @@ export async function readSettings(exec: Executor, env: SettingsEnv, targets: Ta
     { key: "aud", present: Boolean(env.CF_ACCESS_AUD), optional: false },
     { key: "mcp", present: Boolean(env.CF_ACCESS_MCP_AUD), optional: true },
   ]
-  const ai = setting && usage && { model: setting.model, limits: setting.limits, usage, state: aiState(setting, usage, secrets.find(({ name }) => name === "AI_API_KEY")!.state) }
   const judging = hooks.filter(({ judges }) => judges === 1).map(({ id, name }) => ({ id, name }))
   return {
     missing: [

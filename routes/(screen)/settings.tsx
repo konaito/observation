@@ -1,12 +1,14 @@
 // GET /settings: 何が足りないか。どう直すか（docs/design/phase-6-dashboard.md の10章）。読むだけで、変えるのは設定ファイルと void secret put
 import type { Child, FC } from "hono/jsx"
 import { defineHandler } from "void"
+import type { AiView } from "../../src/server/screen/ai"
+import { AiStatus, stopWord } from "../../src/server/screen/ai-status"
 import { screenOf } from "../../src/server/screen/context"
 import { pathTo } from "../../src/server/screen/nav"
 import { renderScreen } from "../../src/server/screen/page"
 import { Notice, Outside, Time, Title } from "../../src/server/screen/parts"
 import type { SecretPresence, SecretState } from "../../src/server/screen/secrets"
-import { readSettings, type AccessRow, type AiState, type AiView, type HookName, type Missing, type SettingsEnv, type SettingsView, type SourceRow, type TargetRow, type TokenRow } from "../../src/server/screen/settings"
+import { readSettings, type AccessRow, type HookName, type Missing, type SettingsEnv, type SettingsView, type SourceRow, type TargetRow, type TokenRow } from "../../src/server/screen/settings"
 import type { Tone } from "../../src/server/screen/words"
 
 const Status: FC<{ tone?: Tone; children?: Child }> = ({ tone, children }) => (
@@ -45,9 +47,6 @@ const Users: FC<{ hooks: HookName[]; watches: string[] }> = ({ hooks, watches })
       ])}
     </>
   )
-
-const STOPS: Record<string, string> = { auth: "認証が通らない", config: "設定が違う" }
-const stopWord = (reason: string | null | undefined) => (reason == null ? "" : Object.hasOwn(STOPS, reason) ? `${STOPS[reason]}（${reason}）` : reason)
 
 const Failure: FC<{ error: string | null | undefined }> = ({ error }) => (error == null ? null : <Outside value={error} label="失敗の記録" />)
 
@@ -344,14 +343,6 @@ const Secrets: FC<{ secrets: SecretPresence[]; lacking: Set<string> }> = ({ secr
   </section>
 )
 
-const AI_STATES: Record<AiState, { word: string; tone?: Tone }> = {
-  ready: { word: "動いている", tone: "good" },
-  "no-key": { word: "AI_API_KEYが無いか、形が違うので動かない", tone: "bad" },
-  stopped: { word: "止まった", tone: "bad" },
-  paused: { word: "相手が混んでいるので待っている", tone: "bad" },
-  limited: { word: "1日の上限に達した", tone: "bad" },
-}
-
 /** 1回の額は0.0001ドルより小さいことがある */
 const dollars = (nusd: number) => `${Number((nusd / 1e9).toFixed(6))}ドル`
 
@@ -368,18 +359,7 @@ const AiJudge: FC<{ ai: AiView | null }> = ({ ai }) => (
             <tr>
               <th scope="row">状態</th>
               <td>
-                <Status tone={AI_STATES[ai.state].tone}>{AI_STATES[ai.state].word}</Status>
-                {ai.state === "stopped" && ai.usage.stopped !== null && (
-                  <>
-                    {" "}
-                    {stopWord(ai.usage.stopped.reason)} <Time at={ai.usage.stopped.at} />
-                  </>
-                )}
-                {ai.state === "paused" && (
-                  <>
-                    （<Time at={ai.usage.pausedUntil} />まで）
-                  </>
-                )}
+                <AiStatus ai={ai} />
               </td>
             </tr>
             <tr>
