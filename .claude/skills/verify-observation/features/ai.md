@@ -6,9 +6,9 @@ Hook の条件の1つを AI に真偽で答えさせる。決まった条件が�
 
 - 判定待ち: dispatch と `prepareWaiting` が、決まった条件の当たった組の実行を `waiting`（`due_at = expires_at`）で作り、`judgments` に `queued` の行を書く。次の tick で判定し、true ならその次の tick で送る
 - 予約と精算: 呼ぶ前に、上限を見る文と台帳 `ai_calls` に最悪の額を書く文を1つにして流す。答えの後に実額へ直す
-- 答えの扱い: true は送るか承認を待つ。false、断り、形の違う答えは `skipped`。時間切れと 5xx は2回までやり直す。429 と 529 は段ごと `retry-after` まで止める。401、403、400、404 は鍵か設定が変わるまで止める
+- 答えの扱い: true は送るか承認を待つ。false、断り、形の違う答えは `skipped`。時間切れ、408、409、5xx（501、505、529 を除く）は2回までやり直す。429 と 529 は段ごと `retry-after` まで止める。ほかの 4xx と 501、505 は鍵か設定が変わるまで止める。答えの無い1回は、予約した最悪の額のまま台帳に残す
 - 上限: 1回の額、1つの Hook の1日の回数、全体の1日の回数と額、`/test` の1日の回数。達したら呼ばずに `judge_limited` にし、`judgment.stopped` の Event を1日1回出す
-- 読み方: `GET /api/executions/:id` の `judgment` と `untrusted`、`GET /api/ai`、MCP の `get_execution`
+- 読み方: `GET /api/executions/:id` の `judgment` と `untrusted`、`GET /api/ai`（止めと待ちの時刻は ISO の文字列）、MCP の `get_execution`
 - 試し: `POST /api/hooks/:id/test` は既定で AI を呼ばない。`{"judge": true}` と MCP の `test_hook` の `judge` は1回呼び、台帳に書く
 
 ## How to get to it (user POV)

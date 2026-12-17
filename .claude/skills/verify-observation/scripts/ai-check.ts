@@ -77,6 +77,7 @@ check("retry", "503 は1分後と5分後にやり直し、3回とも失敗した
 ])
 check("retry", "答えが返らない呼び出しは15秒で切り、やり直しを待つ。費用は予約した額のまま残す【設計の3.5、5.3】", (f) => [between(f.hang.ms, f.hang.timeoutMs, f.hang.timeoutMs + 10_000), f.hang.state, f.hang.attempts, f.hang.requeued, f.hang.ledgerState, f.hang.keptReserved], [true, "queued", 1, true, "done", true])
 check("paused", "429 で判定の段を retry-after まで止め、judgment.stopped（rate_limited）を1つ出す。この組の回数は数えない【設計の3.5】", (f) => [f.job, f.busyJudgment, f.events], [{ pausedMinutes: 5, stopped: null }, { state: "queued", attempts: 0, outcome: null }, 1])
+check("paused", "GET /api/ai の pausedUntil は、呼び直す時刻を ISO の文字列で返す【設計の4.2】", (f) => f.shown.matches, true)
 check("paused", "止めている間は、ほかの Hook の組も AI に送らず待たせる【設計の3.5】", (f) => f.whilePaused, { aiCalls: 0, judgment: "queued", execution: "waiting" })
 check("paused", "時刻を過ぎると、待っていた組を判定して送る。止めた Hook の組は取り消す", (f) => f.afterPause, { status: "sent", outcome: "yes", sent: 1, busy: "cancelled" })
 check("limit", "1つの Hook の回数の上限に達した組は、AI を呼ばずに送らない（judge_limited）。ほかの Hook は動く【設計の5.4】", (f) => [f.perHook.statuses, f.perHook.outcomes, f.perHook.others, f.perHook.aiCalls], [["skipped/judge_limited", "skipped/judge_limited"], ["limited", "limited"], ["sent", "sent"], 2])
@@ -93,6 +94,7 @@ check("key", "鍵の誤り（401）で判定の段を止め、待っていた組
   { stopped: "auth", fingerprinted: true },
   1,
 ])
+check("key", "GET /api/ai の stopped は、止めた理由と、ISO の文字列の時刻を返す【設計の4.2】", (f) => f.shown.matches, true)
 check("key", "止めている間の /test の judge は、呼ばずに unavailable を返す", (f) => f.test, { http: 200, state: "unavailable" })
 check("key", "鍵を直して出し直すと、次の tick で止めが外れ、判定して送る【設計の3.5】", (f) => [f.fixed.status, f.fixed.outcome, f.fixed.sent, f.fixed.apiKeys, f.unstopped], ["sent", "yes", 1, ["match"], null])
 

@@ -187,10 +187,10 @@ AI_API_KEY=<鍵> .claude/skills/verify-observation/scripts/ai-local.sh --real [-
 | `inject` | 承認の要る宛先へ、命令を混ぜた本文。AI が true と答えても、承認を待ち、送る要求は混ぜない組と同じ形。命令の語と AI の理由は要求に入らない。`approve` と `target` のキーを足した答えは `judge_malformed` |
 | `mcp` | MCP の `test_hook` の既定と `judge`、`get_execution` の判定の記録と `untrusted` |
 | `retry` | 503 が3回続くと `judge_failed`。答えが返らない呼び出しを15秒で切る |
-| `paused` | 429 で段ごと止め、ほかの Hook の組も待たせる。時刻を過ぎると戻る |
+| `paused` | 429 で段ごと止め、ほかの Hook の組も待たせる。時刻を過ぎると戻る。`GET /api/ai` の `pausedUntil` |
 | `limit` | 1つの Hook の回数の上限と、全体の額の上限。`judgment.stopped` |
 | `overlap` | tick を4本ずつ重ね、1つの組を2回呼ばず、Hook の残りの回数を超えない |
-| `key` | 誤った鍵（401）で止め、待っていた組を `judge_unavailable` で閉じる。鍵を直して立て直すと戻る。開発サーバーを2回立て直す |
+| `key` | 誤った鍵（401）で止め、待っていた組を `judge_unavailable` で閉じる。鍵を直して立て直すと戻る。`GET /api/ai` の `stopped`。開発サーバーを2回立て直す |
 
 - `--real` は偽の AI を立てず、本物の AI を呼ぶ。流せる場面は `fire`、`inject`、`mcp` だけで、呼ぶのは6回である（判定4回、`/test` と MCP の `test_hook` の `judge` で1回ずつ）。設定の上限を1日0.03ドル、10回にするので、台本が空回りしても額はそこで止まる。`inject` は AI の真偽で判定せず、宛先、承認、送る中身で判定する。真偽は `facts.json` に残る
 - `--real` の額は、`result.txt` に台帳の回数、額、トークン数で出る。額は設定の単価から計算した値で、請求の値ではない
@@ -200,7 +200,7 @@ AI_API_KEY=<鍵> .claude/skills/verify-observation/scripts/ai-local.sh --real [-
 ### 確かめないもの
 
 - 本物の D1 で重なった tick。手元の D1 は書き込みを順に流すので、`overlap` は本物の D1 の証明にならない
-- 529、400、403、404 の止め。どれも 429 と 401 と同じ道を通る。`test/core/judgment.test.ts` と `test/judges/` が見る
+- 529、400、403、404、501、505 の止め。どれも 429 と 401 と同じ道を通る。`test/core/judgment.test.ts` と `test/judges/` が見る
 - 設定の `ai` か鍵を外した後の `judge_unavailable`（`unconfigured`）、30日で `input` を消すこと、35日で台帳を消すこと。`test/core/` が見る
 - 本物の AI の 429、529、時間切れ。本物の AI の答えの揺れ（`--real` は1回だけ流す）
 - Workers の無料プランの CPU 時間に、SDK の初期化と2件の判定が収まるか
