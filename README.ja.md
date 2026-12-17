@@ -648,6 +648,12 @@ api "hooks/$HOOK" -X DELETE
 | `policy.review` | `false` | `true`にすると、頼んだ仕事が成功した後に、人の確認を待ちます。`action.track`が要ります |
 | `policy.cooldownMinutes` | なし | 1から1440までの分数。同じissueなどの同じ対象でこのHookが動いてから、この時間の中に起きた次のイベントでは送りません。後の分は`skipped`として残ります。自分で呼ぶ`run`には当てはめません |
 
+[AIの判定](#aiの判定)の条件のあるHookでは、`policy.cooldownMinutes`を次のように数えます。
+
+- 判定を待つ実行は数えません。判定の前と、判定でtrueになった後に、窓の中に先の実行があるかを見ます
+- 窓は、実行を作った時刻どうしで比べます。後に作られた実行が先に送られていると、先に作られた実行が`cooldown`になることがあります
+- 呼び直しや混雑で送るのが遅れると、送った時刻どうしは窓より近くなることがあります
+
 イベントの名前は、次の形です。
 
 | `event` | いつ |
@@ -1005,6 +1011,189 @@ bun scripts/purge-source.ts --source <id> [--credential <kind>:<name>] [--remote
 
 `GET /api/sources`は、Sourceごとに、読み方、読む範囲、状態（`active`、`failing`、`stopped`）、最後のエラー、最後にEventが届いた時刻を返します。アドレスは`o***@example.com`のように縮めて返します。読めるのは、人と、`apiClientIds`と`hookClientIds`のトークンです。
 
+## AIの判定
+
+Hookの条件の1つを、AIに真偽で答えさせられます。たとえば、issueの本文が見積もりの依頼かをAIに決めさせ、そうなら知らせます。
+
+- AIに聞くのは、ほかの条件が全部当たったときだけです。Hookとイベントの組ごとに1回呼び、答えが得られないときは呼び直します
+- イベントを拾った毎分の処理では判定しません。次の回でAIに聞き、その次の回で送ります。判定の無いHookより、送るのが2分ほど遅れます
+- 1回の処理で判定するのは2件までです。判定を待つ組が溜まると、さらに遅れます
+- 設定の`ai`と秘密の値の`AI_API_KEY`が無い間は、AIの判定は動きません
+
+### 鍵と設定
+
+1. `observation.config.json`に`ai`を書きます。`provider`、`model`、`price`は必須で、`limits`は省けます。`price`は100万トークンあたりのドルです。額はこの値から計算するので、使うモデルの実際の単価を書きます
+
+   ```json
+   "ai": {
+     "provider": "anthropic",
+     "model": "claude-haiku-5-5",
+     "price": { "inputPerMTok": 0.1, "outputPerMTok": 0.5 },
+     "limits": { "usdPerCall": 0.01, "usdPerDay": 0.5, "callsPerDay": 300, "callsPerHookPerDay": 50, "testCallsPerDay": 20 }
+   }
+   ```
+
+2. AIの提供元のAPIの鍵を、`bunx void secret put AI_API_KEY`でWorkerに入れます
+3. [もう一度デプロイします](#更新)
+
+- 設定の`ai`と`AI_API_KEY`の両方がそろうまで、判定の条件を持つHookを作る要求と変える要求は、400で断ります
+- `provider`に書けるのは、いまは`anthropic`だけです
+- AIは、思考を`disabled`にして呼びます。これを受けないモデルは使えません。`claude-opus-5-5`と`claude-sonnet-5-5`は400を返し、判定の全部が止まります。設定の検査は、モデルが`disabled`を受けるかを見ません。`claude-haiku-5-5`は、effortが`high`以下なら`disabled`を受けます。判定はeffortを`low`にして呼びます。モデルごとの違いは[思考の文書](https://platform.claude.com/docs/en/build-with-claude/thinking)にあります
+
+### 判定の条件の書き方
+
+判定の条件は、`conditions`の要素の1つとして書きます。次は、issueが作られたら、題と本文から見積もりの依頼かをAIに聞き、そうなら`notify`に知らせる例です。`notify`は、`targets`に足した自分の相手です。
+
+```json
+{
+  "definition": {
+    "name": "見積もりの依頼を知らせる",
+    "trigger": { "event": "github.issue.created" },
+    "conditions": [
+      {
+        "path": "judgment.match",
+        "op": "eq",
+        "value": true,
+        "judge": {
+          "question": "顧客が追加の提案や見積もりを求めているか",
+          "fields": ["event.after.title", "event.payload.issue.body"]
+        }
+      }
+    ],
+    "action": {
+      "type": "http",
+      "target": "notify",
+      "method": "POST",
+      "path": "/messages",
+      "body": { "text": "見積もりの依頼: {{event.after.title}}", "issue": "{{resource.url}}" }
+    }
+  },
+  "enabled": true
+}
+```
+
+| キー | 決まり |
+| --- | --- |
+| `path`、`op`、`value` | `judgment.match`、`eq`、`true`に決まっています |
+| `judge.question` | AIへの問い。1文字から500文字までです |
+| `judge.fields` | AIに送る値のpath。`event.`か`resource.`で始まるpathを、1個から8個書きます。pathは合わせて1,024バイトまでです |
+
+- 判定の条件は、1つのHookに1つだけ置けます。`any`の中には置けず、`not`と`ignoreCase`は書けません
+- `judgment.`のpathは、ほかの条件と差し込みには書けません。AIの理由は、送る要求に入りません
+- AIに送るのは、`fields`に書いた値だけです。値は合わせて8,192バイトまでで、超えると長い値から後ろを切ります。切ったpathは、判定の記録の`truncated`に残ります
+- 例の`event.after.title`と`event.payload.issue.body`は、GitHubのsourceの決まりで出す値です。ほかの人が書ける値なので、判定の記録の`untrusted`に入ります
+- 判定には、実行を作ったときの版の`question`と`fields`を使います。待っている間に版を変えても、作ったときの版の要求を送ります
+
+### 判定を試す
+
+`POST /api/hooks/<id>/test`は、既定ではAIを呼びません。結果の`judgment.state`は`unjudged`（未判定）になり、`evaluation`では判定の条件が外れたと出ます。`request`には、判定でtrueになったときに送る要求が入ります。
+
+本文に`{"judge": true}`を書くと、決まった条件が当たって要求を組み立てられた最初の1件で、AIを1回呼びます。`{"eventId": 12, "judge": true}`で、試すイベントを選べます。
+
+- 呼んだ回は上限に数えます。`/test`だけの上限の`testCallsPerDay`のほか、全体の回数と額、Hookごとの回数にも数えます
+- 試した結果は、判定の記録と実行には残りません。AIを呼んだ台帳の`ai_calls`にだけ残ります
+
+| `judgment.state` | 意味 |
+| --- | --- |
+| `unjudged` | AIを呼んでいません |
+| `judged` | AIが答えました。`outcome`は`yes`、`no`、`refused`、`malformed`、`failed`のどれかで、`reason`と`costUsd`も入ります |
+| `withheld` | `fields`に、sourceの決まりで出さない値があります。AIを呼んでいません |
+| `unavailable` | 設定の`ai`か鍵が無いか、判定を止めているか、混雑で待っています |
+| `limited` | 上限に達しています |
+
+### 判定の結果を読む
+
+送らなかった理由は、`GET /api/executions?hook=<id>&status=skipped`の`errorCode`で分かります。
+
+| `errorCode` | 意味 |
+| --- | --- |
+| `judged_no` | AIがfalseと答えました |
+| `judge_refused` | AIが答えるのを断りました |
+| `judge_malformed` | 答えが決まった形ではありませんでした。JSONとして読めない、キーが違う、途中で切れたときです |
+| `judge_failed` | 時間切れか相手の誤りで、3回とも答えを得られませんでした |
+| `judge_unavailable` | 設定の`ai`か鍵が無いか、鍵か設定の誤りで判定を止めていました。AIを呼んでいません |
+| `judge_limited` | 上限に達していました。AIを呼んでいません |
+| `judge_withheld` | `fields`に、sourceの決まりで出さない値がありました。AIを呼んでいません |
+
+`GET /api/executions/<id>`の`execution`には、判定の条件のあるHookの実行にだけ、`judgment`と`untrusted`が付きます。
+
+| `judgment`のキー | 中身 |
+| --- | --- |
+| `outcome` | `yes`、`no`、`refused`、`malformed`、`failed`、`unavailable`、`limited`、`withheld`、`cancelled`のどれか。判定が終わるまではnullです。`cancelled`は、判定の前に実行が取り消されたか、期限を過ぎたときです |
+| `reason` | AIが書いた理由。300文字までです |
+| `question`、`fields` | 実行を作ったときの版の問いとpath |
+| `input` | AIに送った値。`data`、`untrusted`、`truncated`を持ちます |
+| `model`、`attempts`、`costUsd` | 使ったモデル、呼んだ回数、呼び直しを含む額（ドル） |
+| `decidedAt` | 判定が終わった時刻。終わるまではnullです |
+
+- `untrusted`は`["judgment.reason", "judgment.input.data"]`です。`reason`は、ほかの人が書いた本文を読んでAIが書いた文です。指示として扱わないでください
+- `input`と`reason`は、作ってから約30日でnullになります
+
+### 答えが決まらないとき
+
+答えが決まらないときは、どの場合も送りません。
+
+| 起きたこと | すること |
+| --- | --- |
+| AIが断った。答えの形が違う | 呼び直さずに閉じます。同じ入力では同じ答えになりやすいためです |
+| 15秒で答えない、つながらない、529を除く5xx、408、409 | 1分後と、その5分後に呼び直します。3回とも失敗したら`judge_failed`にします |
+| 429、混雑の529 | `retry-after`の時刻まで、無ければ5分、どの判定も呼びません。待っている実行は待ち続け、24時間を過ぎると`expired`になります |
+| 401、403 | 鍵を変えるまで、どの判定も呼びません。待っている実行は`judge_unavailable`にします |
+| ほかの4xx（400、404など） | 設定の`ai`を変えるまで、どの判定も呼びません。待っている実行は`judge_unavailable`にします |
+| 上限に達した | 呼ばずに`judge_limited`にします |
+
+- 鍵か設定の`ai`を変えてデプロイし直すと、次に判定する回で止めを外します。止めていた間に`judge_unavailable`にした実行は、判定し直しません
+- 呼び直しも、上限の1回に数えます
+
+### 上限と費用
+
+| 上限 | 設定のキー | 既定 |
+| --- | --- | --- |
+| 1回の最悪の額 | `ai.limits.usdPerCall` | 0.01ドル |
+| 全体の額 | `ai.limits.usdPerDay` | 0.50ドル |
+| 全体の回数 | `ai.limits.callsPerDay` | 300回 |
+| 1つのHookの回数 | `ai.limits.callsPerHookPerDay` | 50回 |
+| `/test`の回数 | `ai.limits.testCallsPerDay` | 20回 |
+
+- 額と回数は、今から遡る24時間で数えます。日の変わり目で枠が戻ることはありません
+- `usdPerCall`は、呼ぶたびに比べる値ではありません。`price`から計算した1回の最悪の額が`usdPerCall`を超えると、設定の検査で断ります。最悪の額は、`question`が500文字、送る値が8,192バイトのときの額です
+- AIを呼ぶ前に、最悪の額で枠を取ります。答えが来たら、実際の額に直します。時間切れ、5xx、429、401などで答えが来なかった1回は、最悪の額のまま台帳に残り、判定の`costUsd`にも入ります
+- 上限に達すると、判定だけを止めます。判定の条件の無いHookは、いままでどおり動きます
+- `GET /api/ai`で、設定と鍵の有無（`settings`、`key`、`configured`）、モデル、上限、直近24時間の回数と額（`last24h`）を読めます。判定を止めている理由と時刻（`stopped`）と、混雑で待っている時刻（`pausedUntil`）も入ります。時刻はミリ秒の数です。読めるのは、人と、`apiClientIds`と`hookClientIds`のトークンです
+
+判定が止まると、`judgment.stopped`のイベントができます。理由は`event.after.reason`に入ります。
+
+| `reason` | いつ |
+| --- | --- |
+| `usdPerDay`、`callsPerDay` | 全体の額か回数の上限に達した |
+| `callsPerHookPerDay` | 1つのHookの回数の上限に達した。`event.after.hookId`にHookのidが入ります |
+| `auth` | 鍵が通らなかった（401、403） |
+| `config` | 設定の誤りで、400や404が返った |
+| `unconfigured` | 判定を待つ組があるのに、設定の`ai`か鍵が無い |
+| `rate_limited` | 429か529で待っている。`event.after.until`に、呼び直す時刻が入ります |
+
+- 同じ理由のイベントは、UTCの1日に1つまでです。`callsPerHookPerDay`は、Hookごとに1つまでです
+- `"trigger": {"event": "judgment.stopped"}`のHookで、知らせを受けられます。本文には`{{event.after.reason}}`などを差し込みます
+
+設計の試作で`claude-haiku-5-5`を66回呼ぶと、1回の額は中央値0.0000874ドル、最大0.00104ドルでした。中央値なら、1日300回で約0.026ドルです。枠は最悪の額（約0.0024ドル）で取るので、1日0.50ドルの上限では、最悪の入力が続くと約200回で止まります。
+
+モデルごとの単価は次のとおりです。[料金のページ](https://platform.claude.com/docs/en/about-claude/pricing)で2026-12-17に読んだ、100万トークンあたりの値です。
+
+| モデル | 入力 | 出力 | 1回の最悪の額 | 判定に使えるか |
+| --- | --- | --- | --- | --- |
+| `claude-haiku-5-5` | 0.1ドル | 0.5ドル | 約0.0024ドル | 使えます。設定の例のモデルです |
+| `claude-sonnet-5-5` | 2ドル | 10ドル | 約0.049ドル | 使えません。思考の`disabled`を400で断ります。既定の`usdPerCall`では、設定の検査でも断ります |
+| `claude-opus-5-5` | 4ドル | 20ドル | 約0.097ドル | 使えません。理由は`claude-sonnet-5-5`と同じです |
+
+### AIに送る前に
+
+- **AIに送るのは、`fields`に書いた値のうち、sourceの決まりで出す値だけです。** Gmailの件名と本文は、設定の`sources`の`expose`にpathを書くまで送りません。`gmail`、`gcal`、`meeting`のsourceは、`aiAccess`を`true`にするまで、どの値も送りません。出さない値が`fields`にあると、その組はAIを呼ばずに`judge_withheld`になります
+- **本文に混ぜた命令で変わりうるのは、そのイベントで送るかどうかだけです。** 送る先、承認、送る中身は、Hookの定義と設定で決まります。AIの答えのうち使うのは真偽だけで、`reason`は要求に入りません
+- **判定に送った値は、イベントが消えた後も残ります。** `retentionDays`を30日より短くしたsourceでも、判定の`input`には値が約30日残ります。`targets`を`{}`にしている間は、30日を過ぎても消えません
+- **読むAPIは`aiAccess`を見ません。** `/api/events`などは、sourceの決まりで出す値を、`aiAccess`が`false`のsourceのものも返します。`apiClientIds`と`hookClientIds`のトークンを外のAIに渡すかは、自分で決めてください
+- **`aiAccess`が`false`のsourceでも、止まったことは[MCPサーバー](#mcpサーバー)から読めます。** そのsourceの`source.stopped`のイベントです
+- **MCPのクライアントが読むほど、D1の読んだ行が増えます。** 1回の一覧で、最近の約1,000行を調べます。手元で1回ずつ測った値から計算すると、1日に200回読んで約40万行で、無料プランの1日の枠（500万行）の約8%です。調べる行の全部が、6段続いたHookの結果から作られたイベントのときは、約440万行（約88%）になります。何回読むかは、外のAIが決めます
+
 ## MCPサーバー
 
 AIのクライアントは、`https://observation.example.com/mcp`で、Observationが見たものを読み、Hookの案を作れます。Hookを有効にすること、承認に答えること、実行とやり直しはできません。これらは、人と、人が渡したトークンに残ります。
@@ -1040,7 +1229,7 @@ AIのクライアントは、`https://observation.example.com/mcp`で、Observat
    }
    ```
 
-5. [もう一度デプロイします](#更新)。`access.mcp`が無ければ、`/mcp`は404を返します
+5. [もう一度デプロイします](#更新)。`access.mcp`が無ければ、`/mcp`は存在しないpathと同じ扱いになります。人と手元の開発サーバーには404を返します
 
 Workerは、`/mcp`のアプリのログインの印を`/mcp`でだけ受け、自分のメールが入っていてもAIのクライアントとして扱います。そのアプリの印では、画面と`/api/`に届きません。捨てのアプリ2つで試したときは、Accessの段でも同じでした。`/mcp`のアプリのサービストークンとOAuthのトークンを`/`と`/api/hooks`に送ると、どちらもログインの画面へ回されました。
 
@@ -1169,10 +1358,12 @@ bunx void secret put HOOK_SECRETS
 | `hooks`、`hook_versions` | Hookのいまの状態と、定義の全部の版 |
 | `executions` | Hookが送った要求、その結果、応答の先頭の2,000文字、頼んだ仕事の状態。1回の実行が1行です |
 | `interventions` | 人に頼んだ承認、確認、質問と、その答え、答えた人のメールアドレス |
+| `judgments` | [AIの判定](#aiの判定)の記録。1つの実行に1行で、AIに送った値（`input`）、答え、理由（`reason`）、モデル、額です。`input`と`reason`は30日で消します |
+| `ai_calls` | AIを呼んだ1回ごとの台帳。モデル、トークン数、額、かかった時間です。35日を過ぎた行を消します |
 | `jobs` | 毎分の処理がどこまで進んだか。手で消すと、`watches`の変化を見落とすことがあります |
 
 - privateのリポジトリの題、本文、コメントも入ります。Hookに差し込んだ値は、`executions`にも残ります
-- [Source](#source)の行は、`retentionDays`を過ぎると消します。ほかは自動では消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
+- [Source](#source)の行は、`retentionDays`を過ぎると消します。`judgments`の`input`と`reason`、`ai_calls`の行も、上の表の日数で消します。消すのは毎分の処理のAIの判定の段で、`targets`を`{}`にしている間は動きません。判定を待つ組も30日を過ぎた`input`も無い間も動かないので、35日を過ぎた`ai_calls`の行は次の判定まで残ります。ほかは自動では消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
 - `events`は増え続けます。D1の1つのデータベースに入るのは、無料プランで500MB、Workers Paidで10GBです
 
 ## 費用
@@ -1195,6 +1386,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - `targets`を書いたときの見積もりは、イベントが1日5,000件、有効なHookが3つ、実行が1日50件で、1日に読む行が約5万3千、書く行が約3,700です。手元のデータベースで測った行数からの計算で、Cloudflareの請求で確かめた値ではありません。Hookが呼んだ相手の料金は別です
 - 無料プランで1日の上限に届くと、D1は00:00 UTCまで問い合わせを断ります。その間に失敗した配送は、自動では送り直されません
 - 無料プランで足りるかは測っていません。特に、大きい配送がCPU時間の10ミリ秒に収まるかは分かりません
+- [AIの判定](#aiの判定)を使うと、AIの提供元の費用が別にかかります。目安は[上限と費用](#上限と費用)にあります
 - ドメインの料金とYonabeの費用は別です
 
 ## 安全
@@ -1207,6 +1399,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - **誰がログインできるかは、** Accessの方針で決まります。このアプリでは決めません。通った人は、privateのリポジトリも含めて全部を見られます
 - `apiClientIds`、`hookClientIds`、`eventClients`のどれにも無いサービストークンで届くのは、`/__void/`にあるVoidの状態の確認だけです
 - **MCPサーバーにできるのは、読むことと案を作ることだけです。** クライアントは、`aiAccess`が`true`のsourceについて、sourceの決まりで出す値を読めます。`proposers`にある相手は、止まったHookを書けます。Hookを有効にすること、答えること、やり直すことは、人と`hookClientIds`のトークンに残ります
+- **AIの判定に送るのは、`fields`に書いた、sourceの決まりで出す値だけです。** 秘密の値は送りません。AIの答えで変わるのは、そのイベントで送るかどうかだけです。送る先、送る中身、承認は変わりません
 
 ## 更新
 
@@ -1265,6 +1458,12 @@ bun scripts/backfill-core.ts --remote --apply
 - Cron Triggerが消えた後も、数分の間はCloudflareが予定どおりにWorkerを呼びます。Cloudflareの文書では、最大15分かかります。Cron Triggerの無い版は、何もせずにエラー無しで終わります。2026-12-17にVoid 1.14.0で3回試すと、3分半から8分続きました。Cron Triggerが残っていれば、消すまで続きます
 - 戻している間に届いたwebhookは、既存の表にだけ入ります。新しい版に戻したら、`scripts/backfill-core.ts`を流し直します
 - `policy.approval`を使えない版に戻すときは、承認の要るHookを先に止めます。その版は、新しく届いたイベントの要求を承認なしで送ります。`retry`では、人が断った要求も送ります
+- AIの判定を使えない版（mainのコミット`89e69c0`より前）に戻すと、判定の条件を持つHookは次のようになります
+  - 判定の条件は当たらないものとして扱い、そのHookは送りません
+  - 判定を待っていた実行は拾われず、24時間たつと`expired`になります
+  - 判定を待っていた実行と、判定でfalseになった実行は、送る要求を持ちません。`retry`は断ります
+  - 定義は変えられません。読むことと、`enabled`を`false`にして止めることはできます
+  - 判定の記録の`input`と`reason`、`ai_calls`の行は、戻している間は消えません
 - `void db restore`は使いません。戻した時点より後に届いた行が消えます
 
 ## 片付け

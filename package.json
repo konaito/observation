@@ -23,5 +23,8 @@
     "typescript": "5",
     "vite": "^8.3.8",
     "void": "1.14.0"
+  },
+  "overrides": {
+    "@opentelemetry/api": "1.9.1"
   }
 }

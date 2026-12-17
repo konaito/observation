@@ -355,7 +355,7 @@ export type Judge = { model: string; judge(input: JudgeInput, signal: AbortSigna
 | 設定のキー | Workerに渡す名前 | 無いとき |
 | --- | --- | --- |
 | `ai` | varsの`AI_SETTINGS`（JSON） | AIの判定を使わない |
-| `access.mcp.aud` | varsの`CF_ACCESS_MCP_AUD` | `/mcp`が404を返す |
+| `access.mcp.aud` | varsの`CF_ACCESS_MCP_AUD` | `/mcp`はrouteの無いpathと同じ扱いになる。人と手元の開発サーバーには404を返す |
 | `access.mcp.proposers` | varsの`ACCESS_MCP_PROPOSERS`（カンマ区切り） | MCPは読むだけ |
 | `sources[].aiAccess` | varsの`SOURCES`（いまのJSONに足す） | 種類の既定（7.4） |
 | （secret） | `AI_API_KEY` | AIの判定を使わない |
@@ -570,7 +570,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 - `Origin`があって、自分のホストでなければ403を返す。仕様のMUSTで、9.5のライブラリは見ないので、前に置く。`Origin`の無い要求（CLIのクライアント）は通す
 - 道具の一覧が変わったことを知らせる機能（`listChanged`）は持たない。持つと、2026-07-28の`subscriptions/listen`が開いたままになり、Workerの要求が閉じない（付録BのB-6）
 - `/mcp`はAccessの裏に置く。GitHubのwebhookのような例外にしない
-- 設定の`access.mcp`が無い導入先では、`/mcp`は404を返す。設定を変えずに更新した導入先では何も変わらない
+- 設定の`access.mcp`が無い導入先では、`/mcp`はrouteの無いpathと同じ扱いになる。人と手元の開発サーバーには404を返す。設定を変えずに更新した導入先では、人が`/mcp`へ送る書き込みが403でなく404になるほかは何も変わらない
 
 ### 9.2 認証
 

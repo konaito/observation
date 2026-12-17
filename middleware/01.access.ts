@@ -40,11 +40,13 @@ export default defineMiddleware(async (c, next) => {
     c.set("caller", verdict.caller)
     return next()
   }
-  // 設定に access.mcp が無ければ、/mcp もほかの path と同じに扱う。route が 404 を返す
   const toMcp = Boolean(env.CF_ACCESS_MCP_AUD) && isMcpRequest(request)
+  // MCP のクライアントは JSON の POST で始めるので、access.mcp が無いときの 404（docs/design/phase-5-ai.md の6.4）は、
+  // 人の書き込みの決まり（docs/design/phase-6-dashboard.md の6.2）より先に返す。後に置くと 403 になる
+  const asPerson = (email: string | null) => (!env.CF_ACCESS_MCP_AUD && isMcpRequest(request) ? c.notFound() : settle(authorizePerson(request, email)))
   // 手元の開発サーバーだけ。.env に DEV_NO_AUTH=1 を書いたときに Access の確認を飛ばし、人として扱う。/mcp では提案の権限を持つ agent にする
   if (env.DEV_NO_AUTH === "1" && (url.hostname === "localhost" || url.hostname === "127.0.0.1"))
-    return settle(toMcp ? { ok: true, caller: { kind: "agent", id: null, source: null, role: "propose" } } : authorizePerson(request, null))
+    return toMcp ? settle({ ok: true, caller: { kind: "agent", id: null, source: null, role: "propose" } }) : asPerson(null)
 
   const teamDomain = env.CF_ACCESS_TEAM_DOMAIN
   const audience = toMcp ? env.CF_ACCESS_MCP_AUD : env.CF_ACCESS_AUD
@@ -61,6 +63,6 @@ export default defineMiddleware(async (c, next) => {
   if (toMcp) return settle(authorizeAgent(request, payload, env))
   // deploy の readiness 確認はサービストークン（email なし）で来る
   if (url.pathname.startsWith("/__void/")) return next()
-  if (typeof payload.email === "string" && payload.email) return settle(authorizePerson(request, payload.email))
+  if (typeof payload.email === "string" && payload.email) return asPerson(payload.email)
   return settle(authorizeToken(request, payload.common_name, env))
 })
