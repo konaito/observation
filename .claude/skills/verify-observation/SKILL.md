@@ -1,6 +1,6 @@
 ---
 name: verify-observation
-description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。仕事の結果の読み取り（track）、人の答え、yonabe.hook、README の JSON の例を変えたときは executions-local.sh を流す。`/inbox`、`/hooks`、`/executions`、`/overview` の画面、画面からの POST の断り方、トークンの権限を変えたときは screens-local.sh を流す。受け入れ条件の10個は acceptance-local.sh で判定する。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。仕事の結果の読み取り（track）、人の答え、yonabe.hook、README の JSON の例を変えたときは executions-local.sh を流す。`/inbox`、`/hooks`、`/executions`、`/overview`、`/settings` の画面、画面からの POST の断り方、トークンの権限を変えたときは screens-local.sh を流す。受け入れ条件の10個は acceptance-local.sh で判定する。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
 # verify-observation
@@ -183,14 +183,14 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `approve` | 承認、却下、2人が同時に答えたとき。画面で見せた要求と、宛先が受けた要求が同じ |
 | `question` | 空の答えは 400。打った文が `/messages` へそのまま1回届く |
 | `forge` | ほかのサイト、同じサイトの別の origin、送り主の分からない POST を、4つの画面で断る。断る要求と通る要求は、送り主の header だけが違う |
-| `hostile` | 題、URL、本文、相手の応答、Hook の定義に敵対的な値を入れ、同じ形のふつうの値の画面と要素と属性の並びを比べる |
+| `hostile` | 題、URL、本文、相手の応答、Hook の定義に敵対的な値を入れ、同じ形のふつうの値の画面と要素と属性の並びを比べる。読み取りの失敗の文は、`jobs.last_error` に SQL で書いて作る。`/settings` に、秘密の値の続いた6文字が出ない |
 | `phone` | 390 の幅の本物のブラウザで、`/` の入口から承認まで進む。どの画面も横にはみ出さない。画像は証拠の `phone/` に残す |
 | `token` | `.env` から `DEV_NO_AUTH` を外して立て直し、人の JWT とサービストークンの JWT で、画面と API を呼ぶ |
 
 - `relate`（関連を画面で足して外す）はまだ無い。その画面 `/resources/:id` が無いためである。`--only relate` は終了コード2で止まる
 - 画面を足したら、`screens-drive.ts` の `PAGES` に足す。`hostile`、`phone`、`token` は `PAGES` の全部を開く。ナビにあるのに `PAGES` に無い画面があれば、「全体」の判定が落ちる
 - 偽の宛先の応え方は、path の最後の区切りで選ぶ。`s201` は 201、`s401-thrice` は3回まで 401 でその後 202、`echo` は受けた本文をそのまま返す
-- 1回にかかる時間は、手元の Mac で、`phone` を除く7つの場面を2回に分けて流して14秒と17秒、`phone` だけで18秒だった（2026-12-17 にそれぞれ1回流した値。bun install はキャッシュが効いた状態だった）
+- 1回にかかる時間は、手元の Mac で、8つの場面を全部流して25秒だった（2026-12-17 に1回流した値。bun install はキャッシュが効いた状態だった）
 
 ### 確かめないもの
 

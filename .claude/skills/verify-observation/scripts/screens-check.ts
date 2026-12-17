@@ -64,16 +64,17 @@ check("token", "人が画面で承認すると、その人のメールが介入�
 
 const SAFE = { scripts: 0, handlers: [], schemes: [], hidden: [] }
 check("hostile", "敵対的な値の Event から、承認した要求が1回ずつ届き、残りは承認待ちのまま", (f) => [values(f.worlds).length, values(f.worlds)], [4, times(4, { calls: 1, sent: "sent", waiting: "pending" })])
-check("hostile", "どの画面も 200 で開き、敵対的な値が実際に出ている", (f) => [values(f.pages).length >= 20, values(f.pages).filter((p: F) => p.codes.join() !== "200,200" || !p.elements).length, Object.entries(f.pages).filter(([, p]: [string, any]) => !p.carried).map(([name]) => name.split("（")[0])], [true, 0, times(2, "概要")])
+check("hostile", "どの画面も 200 で開き、敵対的な値が実際に出ている", (f) => [values(f.pages).length >= 22, values(f.pages).filter((p: F) => p.codes.join() !== "200,200" || !p.elements).length, Object.entries(f.pages).filter(([, p]: [string, any]) => !p.carried).map(([name]) => name)], [true, 0, []])
 check("hostile", "ふつうの値の画面と、要素と属性の並びが同じ", (f) => Object.entries(f.pages).flatMap(([name, p]: [string, any]) => (p.difference === null ? [] : [[name, p.difference]])), [])
 check("hostile", "script、外の画像、on の属性、http と https のほかの URL、向きを変える文字が、どの画面にも無い", (f) => values(f.pages).map((p: F) => p.dangers), (f: F) => times(values(f.pages).length, SAFE))
+check("hostile", "設定の画面は秘密の値をある、無いだけで出し、値の続いた6文字も出さない", (f) => f.secrets, { state: ["present"], used: times(2, ["token", "present"]), windows: 22, shown: [] })
 check("hostile", "相手の応答に返ってきた値も、実行に残っている", (f) => all(f.echoed, true), [true, []])
 check("hostile", "打った定義に入れた値は、入力欄の中の文字のまま返る", (f) => f.typed, { status: 400, dangers: SAFE, textareas: 1 })
 
 check("phone", "/ のナビは、いまの3つの後に「自分の番」の入口がある", (f) => [f.entry.width, f.entry.nav], [390, [["/?state=open", null], ["/?state=all", null], ["/stats", null], ["/inbox", "inbox-entry"]]])
 check("phone", "入口を押して /inbox へ移り、1件を開いて承認すると、答えた結果が出る", (f) => [f.arrived, f.opened, f.done, f.kept], (f: F) => ["/inbox", true, [f.id, "approve"], "approve"])
 check("phone", "本物のブラウザの承認で、1回だけ送る", (f) => f.calls, [{ method: "POST", path: "/phone/ok", authorized: true }])
-check("phone", "390 の幅で、どの画面も横にはみ出さない", (f) => [f.measured.length >= 13, f.measured.filter((m: F) => m.width !== 390 || m.scrollWidth > m.width || m.screen === null).map((m: F) => [m.name, m.width, m.scrollWidth])], [true, []])
+check("phone", "390 の幅で、どの画面も横にはみ出さない", (f) => [f.measured.length >= 14, f.measured.filter((m: F) => m.width !== 390 || m.scrollWidth > m.width || m.screen === null).map((m: F) => [m.name, m.width, m.scrollWidth])], [true, []])
 check("phone", "どの画面のボタンも、横に画面の中にある", (f) => [f.measured.filter((m: F) => m.buttons > 0).length >= 6, f.measured.filter((m: F) => m.outside.length > 0).map((m: F) => [m.name, m.outside])], [true, []])
 check("phone", "1件を開いたとき、答える2つのボタンが画面の中にあり、高さが 44px 以上", (f) => { const item = f.measured.find((m: F) => m.name === "inbox-item"); return item.sticky.map((b: F) => [b.top >= 0, b.bottom <= item.height, b.height >= 44]) }, times(2, [true, true, true]))
 

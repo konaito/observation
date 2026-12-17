@@ -1,6 +1,6 @@
 # 画面で答え、Hook を動かす
 
-`/inbox`、`/overview`、`/hooks`、`/executions` の画面。人の番のものに答え、Hook を作って動かし、失敗を見てやり直す。決まりは `docs/design/phase-6-dashboard.md`。画面は `routes/(screen)/`、部品は `src/server/screen/`、POST の守りは `src/server/access.ts` の `screenWriteRefusal`。ブラウザの JavaScript は使わず、フォームの POST だけで動く。
+`/inbox`、`/overview`、`/hooks`、`/executions`、`/settings` の画面。人の番のものに答え、Hook を作って動かし、失敗を見てやり直す。決まりは `docs/design/phase-6-dashboard.md`。画面は `routes/(screen)/`、部品は `src/server/screen/`、POST の守りは `src/server/access.ts` の `screenWriteRefusal`。ブラウザの JavaScript は使わず、フォームの POST だけで動く。
 
 ## Sub-features
 
@@ -11,6 +11,7 @@
 | `/overview` | 止まっている Hook と Source、直近の失敗、状態ごとの数 | `[data-testid=stopped-hooks]` の `data-hook` と `data-reason`、`[data-testid=failures]`、`[data-testid=calm]` |
 | `/hooks`、`/hooks/new`、`/hooks/:id` | 作る、確かめる、試す、有効にする、止める、直す、消す | `[data-testid=hook-state]` の `data-state`、`[data-testid=stopped]` の `data-reason`、`[data-testid=try-result]` の `data-sends` |
 | `/executions`、`/executions/:id` | 絞り込み、送った要求と相手の応答、やり直し | `data-status`、`data-run-state`、`[data-testid=reason]` の `data-error-code` |
+| `/settings` | 足りない設定と秘密の値、Source、宛先、Access。読むだけ | `[data-testid=missing]` の `data-count`、`tr[data-secret]` の `data-state`、`tr[data-source]` の `data-state` |
 
 - POST の答えは、通れば 303 で画面へ移る。先に答えた人がいる、Hook が止まっているなどで断ったときは、409 で同じ画面を開き直す。入力の誤りは 400 で、打った値を残す
 - POST は、`Sec-Fetch-Site: same-origin` か、その header が無ければ `Origin` が自分の origin と同じときだけ通る。ほかは 403

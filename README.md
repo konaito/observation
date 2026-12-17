@@ -235,10 +235,11 @@ bun scripts/backfill-core.ts --remote --apply
 | `/overview` | Hooks and sources that have stopped, recent failures, and how many requests are in each state |
 | `/hooks` | Your [hooks](#hooks). Create one from a sample, check it against past events, and turn it on. You can also stop, change and delete hooks |
 | `/executions` | The requests your hooks sent. Open one to see the request and the answer. You can retry one that failed |
+| `/settings` | Which settings and secrets are missing, and how to fix that. It also shows your sources, targets and Access settings. It only reads, and for a secret it shows only whether it is there |
 
 Times on the pages are in Japan time (UTC+9).
 
-These rules apply to the four pages from `/inbox` down:
+These rules apply to the pages from `/inbox` down:
 
 - **Whatever holds your login cookie can do what you can do.** If you give a logged-in browser to an AI or a script, it can read everything on the pages and press approve. Give an AI a token in `apiClientIds` instead, which can only read
 - They accept writes only from themselves. A form on another site gets 403, and so does a request that does not say where it came from, even from a browser where you are logged in. They do not open inside a frame on another site

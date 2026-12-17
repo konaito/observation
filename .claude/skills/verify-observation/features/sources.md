@@ -16,7 +16,7 @@
 
 ## How to get to it (user POV)
 
-`observation.config.json` の `sources` に実体を書き、secret の `SOURCE_GOOGLE`、`SOURCE_SLACK`、`SOURCE_FREEE` に認証の値を入れて出し直す。Polling の Source は次の tick から動く。Slack はアプリの Event Subscriptions の Request URL を `https://<導入先>/webhook/<id>` にする。動いているかは `GET /api/sources` で読む。画面は無い。
+`observation.config.json` の `sources` に実体を書き、secret の `SOURCE_GOOGLE`、`SOURCE_SLACK`、`SOURCE_FREEE` に認証の値を入れて出し直す。Polling の Source は次の tick から動く。Slack はアプリの Event Subscriptions の Request URL を `https://<導入先>/webhook/<id>` にする。動いているかは `GET /api/sources` か `/settings` で読む。止まったものと失敗が続くものは `/overview` にも出る（[screens.md](screens.md)）。
 
 ## Driving it
 
