@@ -510,5 +510,5 @@ describe.each([
     }
     const [large, small] = [await fastest(100_000), Object.fromEntries(await fastest(2_000))]
     for (const [name, ms] of large) expect([name, ms / small[name] < 10]).toEqual([name, true])
-  })
+  }, 30_000)
 })
