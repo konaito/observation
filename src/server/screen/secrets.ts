@@ -58,7 +58,7 @@ function sourceSecrets(env: Env): SecretPresence[] {
       name,
       state: wrong ? "malformed" : stateIn(env, name),
       use: users.length > 0 ? "needed" : "unused",
-      uses: users.map(({ id }) => `Sourceの${id}`),
+      uses: users.map(({ id }) => `Source「${id}」`),
       error: wrong ? [...new Set(errors)].join("。") : null,
     }
   })

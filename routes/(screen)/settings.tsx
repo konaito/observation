@@ -29,16 +29,17 @@ const Users: FC<{ hooks: HookName[]; watches: string[] }> = ({ hooks, watches })
       {separated([
         ...hooks.map(({ id, name }) => (
           <span data-hook={id}>
-            Hookの
+            Hook「
             <a href={pathTo.hook(id)}>
               <Title text={name} />
             </a>
+            」
           </span>
         )),
         ...watches.map((id) => (
           <span data-watch={id}>
-            watchesの
-            <Title text={id} />
+            watches「
+            <Title text={id} />」
           </span>
         )),
       ])}
@@ -65,8 +66,8 @@ function cellsOf(missing: Missing): MissingCells {
         state: "stopped",
         what: (
           <>
-            Sourceの
-            <Title text={sourceName(source)} />
+            Source「
+            <Title text={sourceName(source)} />」
           </>
         ),
         word: "止まった",
@@ -86,8 +87,8 @@ function cellsOf(missing: Missing): MissingCells {
         state: "absent",
         what: (
           <>
-            宛先の
-            <Title text={target.name} />
+            宛先「
+            <Title text={target.name} />」
           </>
         ),
         word: "無い",
@@ -102,7 +103,10 @@ function cellsOf(missing: Missing): MissingCells {
         state: "absent",
         what: (
           <>
-            宛先<Title text={secret.target} />の秘密の値<Title text={secret.name} />
+            宛先「
+            <Title text={secret.target} />
+            」の秘密の値「
+            <Title text={secret.name} />」
           </>
         ),
         word: "無い",
@@ -226,7 +230,7 @@ const Sources: FC<{ sources: SourceRow[]; observing: boolean }> = ({ sources, ob
             </td>
             <td>{source.scope === undefined || Object.keys(source.scope).length === 0 ? null : <Title text={scopeText(source.scope)} />}</td>
             <td class="nowrap">{source.retentionDays === undefined ? "消さない" : `${source.retentionDays}日残す`}</td>
-            <td class="nowrap">{source.lastEventAt === null ? <span class="absent">まだ届いていない</span> : <Time at={source.lastEventAt} />}</td>
+            <td class="nowrap">{source.lastEventAt === null ? <span class="absent">まだ届いていない</span> : <><Time at={source.lastEventAt} />に届いた</>}</td>
             <td>{source.lastError == null ? null : <Failure error={source.lastError} />}</td>
           </tr>
         ))}
@@ -318,7 +322,7 @@ const Secrets: FC<{ secrets: SecretPresence[]; lacking: Set<string> }> = ({ secr
   </section>
 )
 
-const TOKEN_WORDS: Record<TokenRow["key"], string> = { apiClientIds: "/api/を読むトークン", hookClientIds: "Hookと実行を読み書きするトークン", eventClients: "Eventを送るトークン" }
+const TOKEN_WORDS: Record<TokenRow["key"], string> = { apiClientIds: "/api/を読むトークン", hookClientIds: "Hookと実行のトークン", eventClients: "Eventを送るトークン" }
 
 const Access: FC<Pick<SettingsView, "access" | "tokens">> = ({ access, tokens }) => (
   <section data-testid="access">
@@ -354,8 +358,10 @@ export const GET = defineHandler(async (c) => {
     <>
       <div class="lead">
         <h2>設定</h2>
+        <span class="sub">
+          この画面は読むだけ。変えるのは、手元の<code>observation.config.json</code>と<code>bunx void secret put</code>
+        </span>
       </div>
-      <p class="note">この画面は読むだけ。変えるのは、手元のobservation.config.jsonとbunx void secret put</p>
       <MissingTable missing={view.missing} />
       <Sources sources={view.sources} observing={view.observing} />
       <Targets targets={view.targets} />
