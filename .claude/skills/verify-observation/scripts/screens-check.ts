@@ -2,7 +2,7 @@
 // 使い方: bun screens-check.ts [--self-test] <facts.json> <場面…>
 import { check, judge, times, wanted, type F } from "./check-lib"
 
-const PARTS: Record<string, string[]> = { token: ["token:before", "token:after"] }
+const PARTS: Record<string, string[]> = { ai: ["ai:on", "ai:off"], token: ["token:before", "token:after"] }
 for (const scene of wanted) check(scene, "最後まで流れた", (f) => ({ parts: f.parts, errors: f.errors }), { parts: PARTS[scene] ?? [scene], errors: [] })
 
 const values = (record: F) => Object.values(record)
@@ -48,6 +48,17 @@ check("forge", "【受け入れ条件10】ほかのサイトと、送り主の�
 check("forge", "断った POST で、D1 のどの表も変わらず、何も送らない", (f) => [f.wrote, f.waiting, f.calls], [false, "pending", 0])
 check("forge", "送り主の header だけを自分の画面の物に替えると、同じ要求が通る", (f) => f.allowed, { create: 303, answer: 303, made: 1, decision: "approve", stop: 303, enabled: 0, relate: [303, 303], related: ["related"] })
 
+const NUSD = 70_000
+const shown = (over: F) => ({ settings: "ready", overview: [], calm: true, testCalls: [1, 2], missing: [], mcp: ["absent"], ...over })
+check("ai", "設定した直後は、動いていて、0回と出る。概要には出ない", (f) => f.on.ready, shown({ calls: [0, 4], testCalls: [0, 2], cost: [0, 0.5] }))
+check("ai", "Event で1回、試して1回呼ぶと、回数と額に出る。当たった Event は送る", (f) => f.on.called, shown({ calls: [2, 4], cost: [2 * NUSD, 0.5], sent: 1, tried: "yes", asked: 2 }))
+check("ai", "相手が混んでいて待つ間は、設定と概要に出る", (f) => { const { cost, ...rest } = f.on.paused; return rest }, shown({ settings: "paused", overview: ["paused"], calm: false, calls: [3, 4], asked: 3 }))
+check("ai", "鍵の誤りで止まると、設定と概要と、足りないものに出る", (f) => { const { cost, ...rest } = f.on.stopped; return rest }, shown({ settings: "stopped", overview: ["stopped"], calm: false, calls: [4, 4], missing: [["ai-stopped", "ai", "stopped"]], asked: 4 }))
+check("ai", "1日の上限に達すると、設定と概要に出て、次の Event では呼ばず、送らない", (f) => [f.on.limited, f.on.after], (f: F) => [shown({ settings: "limited", overview: ["limited"], calm: false, calls: [4, 4], cost: [f.cost, 0.5] }), { asked: 4, sent: 1 }])
+const unconfigured = { settings: "unconfigured", overview: [], calm: true, missing: [], mcp: ["present"] }
+check("ai", "設定が無ければ、概要に出ない。判定を使う Hook が有効なときだけ、足りないものに出る", (f) => [f.off, f.unused], [{ ...unconfigured, missing: [["ai-settings", "ai", "absent"]] }, unconfigured])
+
+check("token", "鍵の無い AI の設定は、設定と概要と、足りないものに出る", (f) => { const { calls, cost, testCalls, ...rest } = f.ai; return rest }, { settings: "no-key", overview: ["no-key"], calm: false, missing: [["secret", "AI_API_KEY", "absent"]], mcp: ["present"] })
 check("token", "JWT の無い要求には、どの画面も開かない", (f) => all(f.screens.nobody, 403), [true, []])
 check("token", "人の JWT では、どの画面も開く", (f) => all(f.screens.person, 200), [true, []])
 for (const [name, label] of [["read", "読むトークン"], ["hook", "Hook のトークン"], ["event", "Event のトークン"], ["other", "一覧に無いトークン"]]) {
@@ -84,6 +95,7 @@ check("hostile", "敵対的な値の Event から、承認した要求が1回ず
 check("hostile", "どの画面も 200 で開き、敵対的な値が実際に出ている", (f) => [values(f.pages).length >= 30, values(f.pages).filter((p: F) => p.codes.join() !== "200,200" || !p.elements).length, Object.entries(f.pages).filter(([, p]: [string, any]) => !p.carried).map(([name]) => name)], [true, 0, []])
 check("hostile", "ふつうの値の画面と、要素と属性の並びが同じ", (f) => Object.entries(f.pages).flatMap(([name, p]: [string, any]) => (p.difference === null ? [] : [[name, p.difference]])), [])
 check("hostile", "script、外の画像、on の属性、http と https のほかの URL、向きを変える文字が、どの画面にも無い", (f) => values(f.pages).map((p: F) => p.dangers), (f: F) => times(values(f.pages).length, SAFE))
+check("hostile", "AI の判定の節のある概要と設定も調べている", (f) => f.ai, ["概要（issue）", "概要（pushed）", "設定（issue）", "設定（pushed）"])
 check("hostile", "住所に書いた敵対的な値も、文字のまま出る", (f) => f.queried, each(["to", "unknown", "q", "type", "source"], { carried: true, dangers: SAFE }))
 check("hostile", "見えない文字を含む id の関連も、外すボタンでその1つだけが外れる", (f) => f.unrelated, { status: 303, gone: [true], left: 3 })
 check("hostile", "設定の画面は秘密の値をある、無いだけで出し、値の続いた6文字も出さない", (f) => f.secrets, { state: ["present"], used: times(2, ["token", "present"]), windows: 22, shown: [] })
@@ -95,6 +107,7 @@ check("phone", "入口を押して /inbox へ移り、1件を開いて承認す�
 check("phone", "本物のブラウザの承認で、1回だけ送る", (f) => f.calls, [{ method: "POST", path: "/phone/ok", authorized: true }])
 check("phone", "390 の幅で、どの画面も横にはみ出さない", (f) => [f.measured.length >= 18, f.measured.filter((m: F) => m.width !== 390 || m.scrollWidth > m.width || m.screen === null).map((m: F) => [m.name, m.width, m.scrollWidth])], [true, []])
 check("phone", "どの画面のボタンも、横に画面の中にある", (f) => [f.measured.filter((m: F) => m.buttons > 0).length >= 6, f.measured.filter((m: F) => m.outside.length > 0).map((m: F) => [m.name, m.outside])], [true, []])
+check("phone", "AI の判定の節のある概要と設定も測っている", (f) => f.ai, [["/overview", "paused"], ["/settings", "paused"]])
 check("phone", "関連を外すボタンのある画面も測っている", (f) => f.removable.filter((n: number) => n > 0), [1])
 check("phone", "1件を開いたとき、答える2つのボタンが画面の中にあり、高さが 44px 以上", (f) => { const item = f.measured.find((m: F) => m.name === "inbox-item"); return item.sticky.map((b: F) => [b.top >= 0, b.bottom <= item.height, b.height >= 44]) }, times(2, [true, true, true]))
 

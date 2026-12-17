@@ -232,12 +232,12 @@ bun scripts/backfill-core.ts --remote --apply
 | `/item?repo=example/app&number=12` | One issue or pull request, with its last 500 events |
 | `/stats` | The last 30 days. Counts of events cover the last 7 days. `/stats?repo=example/app` limits it to one repository |
 | `/inbox` | Your turn: what is [waiting for a person](#waiting-for-a-person). Open one to see the request it is about to send and what your answer will do, then answer |
-| `/overview` | Hooks and sources that have stopped, recent failures, and how many requests are in each state |
+| `/overview` | Hooks and sources that have stopped, recent failures, and how many requests are in each state. If you set up the AI judgment and it is not running, it shows why |
 | `/hooks` | Your [hooks](#hooks). Create one from a sample, check it against past events, and turn it on. You can also stop, change and delete hooks |
 | `/executions` | The requests your hooks sent. Open one to see the request and the answer. You can retry one that failed |
 | `/events` | The events that arrived. You can filter them by `source` and `type`. Open one to see its contents and the hooks it set off. You can also start a new hook from it |
 | `/resources` | The things you observe (issues, mail, calendar events and so on) in their current state. You can search them by title. Open one to see what it is linked to and its recent events. You can add and remove links yourself |
-| `/settings` | Which settings and secrets are missing, and how to fix that. It also shows your sources, targets and Access settings. It only reads, and for a secret it shows only whether it is there |
+| `/settings` | Which settings and secrets are missing, and how to fix that. It also shows your sources, targets, AI judgment and Access settings. For the AI judgment, it shows whether it is running, and the calls and cost of the last 24 hours. It only reads, and for a secret it shows only whether it is there |
 
 Times on the pages are in Japan time (UTC+9).
 

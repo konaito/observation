@@ -8,12 +8,12 @@
 | --- | --- | --- |
 | `/inbox` | 答えを待つ介入の一覧。ナビの「自分の番」に数が出る | `[data-testid=waiting]`、行の `data-kind` と `data-status` |
 | `/inbox/:id` | 送るもの、答えるとどうなるか、答えるボタン | `data-open`、`[data-testid=request]`、`[data-testid=closed]` の `data-decision` |
-| `/overview` | 止まっている Hook と Source、直近の失敗、状態ごとの数 | `[data-testid=stopped-hooks]` の `data-hook` と `data-reason`、`[data-testid=failures]`、`[data-testid=calm]` |
+| `/overview` | 止まっている Hook と Source、動いていない AI の判定、直近の失敗、状態ごとの数 | `[data-testid=stopped-hooks]` の `data-hook` と `data-reason`、`[data-testid=ai]` の `data-state`（動いているときと、設定が無いときは出ない）、`[data-testid=failures]`、`[data-testid=calm]` |
 | `/hooks`、`/hooks/new`、`/hooks/:id` | 作る、確かめる、試す、有効にする、止める、直す、消す | `[data-testid=hook-state]` の `data-state`、`[data-testid=stopped]` の `data-reason`、`[data-testid=try-result]` の `data-sends` |
 | `/executions`、`/executions/:id` | 絞り込み、送った要求と相手の応答、やり直し | `data-status`、`data-run-state`、`[data-testid=reason]` の `data-error-code` |
 | `/events`、`/events/:id` | `source` と `type` で絞る。届いた値の全部と、その Event で作られた実行 | `[data-testid=events]` の行の `data-id`、`[data-testid=made]` の `data-count` |
 | `/resources`、`/resources/:id` | 題で探す。いまの状態、関連、直近の Event。人が関連を足し、外す | `[data-testid=relation]` の `data-other`、`data-type`、`data-origin`、`data-direction`、`[data-testid=candidate]` の `data-known` と `data-filled` |
-| `/settings` | 足りない設定と秘密の値、Source、宛先、Access。読むだけ | `[data-testid=missing]` の `data-count`、`tr[data-secret]` の `data-state`、`tr[data-source]` の `data-state` |
+| `/settings` | 足りない設定と秘密の値、Source、宛先、AI の判定、Access。読むだけ | `[data-testid=missing]` の `data-count`、`tr[data-secret]` の `data-state`、`tr[data-source]` の `data-state`、`[data-testid=ai]` の `data-state`、`tr[data-ai]` の `data-count` と `data-limit`、`tr[data-access=mcp]` の `data-state` |
 
 - POST の答えは、通れば 303 で画面へ移る。先に答えた人がいる、Hook が止まっているなどで断ったときは、409 で同じ画面を開き直す。入力の誤りは 400 で、打った値を残す
 - POST は、`Sec-Fetch-Site: same-origin` か、その header が無ければ `Origin` が自分の origin と同じときだけ通る。ほかは 403

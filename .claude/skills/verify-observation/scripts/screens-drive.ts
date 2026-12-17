@@ -1,11 +1,11 @@
 // screens-local.sh が場面ごとに呼ぶ。画面を開いてフォームを送り、起きたこと（応答の番号、data-testid と data- の値、D1 の行、偽の相手が受けた要求）を facts.json に書く。良し悪しは screens-check.ts が決める。
-// 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> DEV_PID=<開発サーバーの pid> BROWSER=<agent-browser のセッション> bun screens-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
+// 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> AI_AT=<偽の AI> AI_KEY=<偽の AI の鍵> DEV_PID=<開発サーバーの pid> BROWSER=<agent-browser のセッション> bun screens-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
 import { mkdirSync, readFileSync } from "node:fs"
 import { accessHeaders, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, must, one, out, person, play, rest, rows, run, scene, settle, tick, ticks, token, unread, webhook, WEBHOOK_SECRET, type Facts, type Row } from "./drive-lib"
 import { readmeHook } from "./readme-json"
 import { actAs, dangersIn, elementsIn, has, land, open, press, pressed, SAME_ORIGIN, shapeOf, shownRequest, submit, testid, the, type Page, type Pressed } from "./screen-lib"
 
-const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "", DEV_PID = "", BROWSER = "" } = process.env
+const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "", AI_AT = "", AI_KEY = "", DEV_PID = "", BROWSER = "" } = process.env
 const AUD = "a".repeat(64)
 const MCP_AUD = "b".repeat(64)
 const ME = "one@example.com"
@@ -18,6 +18,8 @@ const SECRETS = {
   guarded: { token: "hc5ylp8sdf3gun6w" },
 }
 const WATCHES = ["plain", "evil"].map((id) => ({ id, target: "notify", path: `/watch-${id}/ok`, everyMinutes: 1440, headers: { authorization: "Bearer {{secret.token}}" } }))
+/** 偽の AI は1回に入力500、出力40トークンと答えるので、1回は70,000ナノドル */
+const AI = { provider: "anthropic", model: "judge-example", baseUrl: AI_AT, price: { inputPerMTok: 0.1, outputPerMTok: 0.5 }, limits: { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 4, callsPerHookPerDay: 4, testCallsPerDay: 2 } }
 const ISSUE = "github.issue.created"
 
 const enc = encodeURIComponent
@@ -80,6 +82,25 @@ const relations = () => ({
   events: rows("SELECT type, resource_id, actor, after, depth FROM observation_events WHERE type LIKE 'manual.relation.%' ORDER BY id"),
 })
 const relate = async (from: string, to: string, type = "related"): Promise<Page> => press(await open(resourceAt(from)), { name: "do", value: "add" }, { to, type })
+
+/** AI の判定が待っている状態にして、概要にも AI の節を出す */
+const pauseAi = () =>
+  run("INSERT INTO jobs (name, next_at, failures, last_error, updated_at) VALUES ('judge', ?1, 0, ?2, ?3) ON CONFLICT (name) DO UPDATE SET next_at = ?1, last_error = ?2", Date.now() + 3_600_000, EVIL, Date.now())
+/** 設定と概要に出る、AI の判定の状態 */
+async function aiShown() {
+  const [settings, overview] = [await open("/settings"), await open("/overview")]
+  const numbers = (name: string) => elementsIn(settings.html, `${testid("ai")} tr[data-ai="${name}"]`).map(({ attributes: a }) => [a["data-count"] ?? a["data-nusd"], a["data-limit"]].map(Number))[0]
+  return {
+    settings: the(settings, "ai")?.["data-state"],
+    overview: elementsIn(overview.html, testid("ai")).map((e) => e.attributes["data-state"]),
+    calm: has(overview, "calm"),
+    calls: numbers("calls"),
+    testCalls: numbers("test-calls"),
+    cost: numbers("cost"),
+    missing: elementsIn(settings.html, `${testid("missing")} tr[data-kind]`).map(({ attributes: a }) => [a["data-kind"], a["data-name"], a["data-state"]]).filter(([kind, name]) => kind.startsWith("ai") || name === "AI_API_KEY" || name === "mcp"),
+    mcp: elementsIn(settings.html, 'tr[data-access="mcp"]').map((e) => e.attributes["data-state"]),
+  }
+}
 
 const { SCREENS } = (await import(`${app}/src/server/screen/nav.ts`)) as { SCREENS: { name: string; ready: boolean }[] }
 /** 1つの場面の物が出る画面を開くための id */
@@ -471,7 +492,9 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     }
     // 相手の失敗の文は、応答の一部を含むことがある。偽の相手からは作れないので、読み取りの記録に書く
     for (const [name, { text }] of Object.entries(WORLDS)) run("UPDATE jobs SET failures = 3, last_error = ? WHERE name = ?", text, `poll:watch:${name}`)
+    pauseAi()
     f.pages = {}
+    f.ai = []
     for (const { name, path, rows } of PAGES)
       for (const kind of KINDS) {
         const [plain, evil] = [worlds[`plain-${kind}`], worlds[`evil-${kind}`]]
@@ -479,6 +502,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
         const parts = (w: World) => rows?.(w) ?? ["main"]
         const [from, to] = [parts(plain).flatMap((part) => shapeOf(a.html, part)), parts(evil).flatMap((part) => shapeOf(b.html, part))]
         const at = from.findIndex((element, i) => element !== to[i])
+        if (elementsIn(b.html, testid("ai")).length > 0) f.ai.push(`${name}（${kind}）`)
         f.pages[`${name}（${kind}）`] = {
           codes: [a.status, b.status],
           elements: from.length > 0,
@@ -559,13 +583,60 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const resource = resourceOf(waiting.event)
     await land(await relate(resource, resourceOf(left.event)))
     f.removable = []
+    f.ai = []
+    pauseAi()
     for (const [i, { screen, path }] of PAGES.entries()) {
       browse("open", `${base}${path({ hook: id, event: waiting.event, intervention: left.id, execution: waiting.execution, resource })}`)
       measure(`${String(i + 1).padStart(2, "0")}-${screen}`)
       f.removable.push(evaluate(`document.querySelectorAll('${testid("remove-relation")} button').length`))
+      f.ai.push(...(evaluate(`[...document.querySelectorAll('main ${testid("ai")}')].map((e) => [location.pathname, e.dataset.state])`) as string[][]))
     }
     browse("close")
     clear(id)
+  },
+
+  // ai を設定して立て直した後。答え方は、問いに書いた印で偽の AI が選ぶ（scripts/fake-ai.ts）
+  async "ai:on"(f) {
+    const judging = (name: string, mark: string) =>
+      makeHook({ sample: "event", type: ISSUE, target: "notify" }, (d) => {
+        const hook = issueHook(name, `/${name}/ok`)(d)
+        return { ...hook, conditions: [...hook.conditions, { path: "judgment.match", op: "eq", value: true, judge: { question: `急ぎの依頼か ${mark}`, fields: ["event.after.title"] } }] }
+      })
+    const asked = () => callsOf("ai", "/v1/messages").length
+    await tick()
+    f.on = { ready: await aiShown() }
+    const yes = await judging("ai-yes", "[fake:yes]")
+    await webhook({ repo: "example/ai-yes", title: "急ぎの依頼" })
+    await ticks(3)
+    const tried = await api("POST", `/api/hooks/${yes}/test`, { judge: true })
+    f.on.called = { ...(await aiShown()), sent: received("/ai-yes").length, tried: tried.body.results?.[0]?.judgment?.outcome, asked: asked() }
+
+    const busy = await judging("ai-busy", "[fake:status=429][fake:retry-after=600]")
+    await webhook({ repo: "example/ai-busy" })
+    await ticks(3)
+    f.on.paused = { ...(await aiShown()), asked: asked() }
+    clear(busy)
+    run("UPDATE jobs SET next_at = NULL WHERE name = 'judge'")
+
+    const broken = await judging("ai-broken", "[fake:status=401]")
+    await webhook({ repo: "example/ai-broken" })
+    await ticks(3)
+    f.on.stopped = { ...(await aiShown()), asked: asked() }
+    clear(broken)
+    run("UPDATE jobs SET stopped_reason = NULL, stopped_at = NULL, stopped_fingerprint = NULL WHERE name = 'judge'")
+
+    f.on.limited = await aiShown()
+    await webhook({ repo: "example/ai-yes", title: "上限の後" })
+    await ticks(3)
+    f.on.after = { asked: asked(), sent: received("/ai-yes").length }
+    f.hook = yes
+    f.cost = one("SELECT sum(cost_nusd) AS n FROM ai_calls").n
+  },
+  // ai の無い設定に戻した後。判定を使う Hook は有効なまま残っている
+  async "ai:off"(f) {
+    f.off = await aiShown()
+    clear(f.hook)
+    f.unused = await aiShown()
   },
 
   async "token:before"(f) {
@@ -589,6 +660,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.screens.nobody = await codes()
     actAs(me)
     f.screens.person = await codes()
+    f.ai = await aiShown()
     const answer = pressed(await open(inbox(f.approve)), { name: "decision", value: "approve" })
     const filled = await press(await open("/hooks/new"), { form: "sample-form" }, { sample: "event", type: ISSUE, target: "notify" })
     const create = pressed(filled, { name: "do", value: "create" }, { definition: typed({ ...definitionIn(filled), name: "トークンが作る Hook" }) })
@@ -704,7 +776,10 @@ function environment(mode: string): string {
     `GITHUB_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
     `CF_ACCESS_TEAM_DOMAIN=${ACCESS_AT}`,
     `CF_ACCESS_AUD=${AUD}`,
-    `CF_ACCESS_MCP_AUD=${MCP_AUD}`,
+    ...(mode === "ai" ? [] : [`CF_ACCESS_MCP_AUD=${MCP_AUD}`]),
+    // access では鍵を入れない。鍵の無い ai の設定が、どう出るかを見る
+    ...(mode === "person" ? [] : [`AI_SETTINGS='${JSON.stringify(AI)}'`]),
+    ...(mode === "ai" ? [`AI_API_KEY=${AI_KEY}`] : []),
     `ACCESS_MCP_PROPOSERS=${PROPOSERS.join(",")}`,
     `ACCESS_API_CLIENT_IDS=${CLIENTS.read}`,
     `ACCESS_HOOK_CLIENT_IDS=${CLIENTS.hook}`,
@@ -723,7 +798,7 @@ function environment(mode: string): string {
 
 if (scene === "env") console.log(environment(rest[0] ?? ""))
 else if (scene === "finish") {
-  finish([...Object.values(SECRETS).flatMap((s) => Object.values(s)), WEBHOOK_SECRET])
+  finish([...Object.values(SECRETS).flatMap((s) => Object.values(s)), WEBHOOK_SECRET, ...(AI_KEY ? [AI_KEY] : [])])
   // 画面を足した人が PAGES に足し忘れると、hostile、token、phone がその画面を見ないまま通る
   facts.end.unvisited = SCREENS.filter((s) => s.ready && !PAGES.some((p) => p.screen === s.name)).map((s) => s.name)
 } else await play(scenes)
