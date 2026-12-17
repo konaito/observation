@@ -387,7 +387,7 @@ Phase 6で作るもの。
 | 質問の答えを相手に送る（`answer`） | Phase 3の10章の後ろの例 |
 | 人の番を知らせる（`notify`） | Phase 3の10章。きっかけは`intervention.requested`だけにし、本文に`https://observation.example.com/inbox/{{event.after.interventionId}}`を入れる |
 
-AIの判定を含む見本「AIが当てはまると答えたら送る」は、`samples.ts`の`JUDGE_SAMPLE`に置き、7つの見本とは分ける。設定の`ai`と`AI_API_KEY`がそろうときだけ`select`に出す。そろわない導入で`?sample=judge`を開くと、1つ目の見本を入れる。判定の条件の`fields`は`event.type`と`resource.title`にした。Resourceの無いEventでも組み立てられる。問いと`fields`は、導入する人が直して使う。
+AIの判定を含む見本「AIが当てはまると答えたら送る」は、`samples.ts`の`JUDGE_SAMPLE`に置き、7つの見本とは分ける。設定の`ai`と`AI_API_KEY`がそろうときだけ`select`に出す。そろわない導入で`?sample=judge`を開くと、1つ目の見本を入れる。判定の条件の`fields`は`event.type`と`resource.title`にし、本文にResourceの題とURLを入れた。Resourceの無いEventでは要求を組み立てず、試すと「resource.title の値が無い」と出る。問い、`fields`、本文は、導入する人が直して使う。
 
 ### 8.3 確かめる
 
@@ -530,7 +530,7 @@ AIが作れるのは、止めたHookだけである（Phase 5の9.4）。有効�
 - 読む行は、付録Bの計画と件数からの見積もりである。1画面を2,500行として、1日に300回開くと75万行で、枠の15%になる
 - 画面を開いても、D1に1行も書かない
 - `/hooks/:id`の「試す」（`do=test`）だけ、最悪で`batch`が7回になる。ナビの数の1回、Hookと画面の読み取りの1回、`tryHook`の5回（Event、Resource、detail、payloadを10件ずつ2回）である。`tryHook`はHookの定義を読み終えるまで始められないので、6回にまとめられない。人が押すPOSTで、開くたびには読まないので、上限を7とする。payloadもdetailも使わない定義では4回である。Hookの3行の`batch`と文の数は、`test/screen/hooks.test.ts`で`bun:sqlite`を使って1回だけ測った値である。読む行は見積もりのままである
-- `/hooks/:id`の「AIの判定も試す」（チェックを付けた`do=test`）は、`batch`が10回、文が21である。チェックの無い試すの7回に、3回足す。`judgeOnce`が台帳に予約する1回と、AIの答えを精算する1回は、AIを呼ぶ前と後に分かれるのでまとめられない。残りの回数を呼んだ後に読み直す1回も要る（8.4）。AIを呼ぶのは人が押したときだけで、開くたびには読まないので、上限を10回とする。相手が429を返したときは、精算の`batch`に待ちの2文が入り、文は23になる
+- `/hooks/:id`の「AIの判定も試す」（チェックを付けた`do=test`）は、`batch`が10回、文が21である。チェックの無い試すの7回に、3回足す。`judgeOnce`が台帳に予約する1回と、AIの答えを精算する1回は、AIを呼ぶ前と後に分かれるのでまとめられない。残りの回数を呼んだ後に読み直す1回も要る（8.4）。AIを呼ぶのは人が押したときだけで、開くたびには読まないので、上限を10回とする。相手が429を返したときは、精算の`batch`に待ちの2文が入り、文は23になる。この行だけ、文の上限を23とする
 - 設定に`ai`と鍵があると、`/hooks/:id`を開く、確かめる、チェックの無い試すは、AIの状態と、このHookの回数を読む3文が、Hookの読み取りと同じ`batch`に入る。`batch`の数は変わらない。判定の条件の無いHookでも読む。読むかを決めるのにHookの定義が要り、定義を読んでから読むと`batch`が1回増えるためである
 - `/hooks/:id`の数は、`test/screen/hooks.test.ts`で`bun:sqlite`を使って1回だけ測った値である
 - `/executions/:id`の8文は、ナビの2文、実行と判定の記録を読む2文、きっかけのEventなどを読む4文である。判定の記録を読む文は、判定の条件の無いHookの実行でも流れ、主キーで1行を探すだけで終わる

@@ -713,7 +713,11 @@ describe("無料プランの枠（11.1）", () => {
     const before = aiCalls(a.db)
     const judged = await measure("1件でAIも試す", () => a.post(`/hooks/${id}`, { do: "test", version: "1", judge: "on" }))
     expect([aiCalls(a.db) - before, byTestId(judged, "try-judgment").filter(({ attributes }) => attributes["data-judgment"] === "yes").length]).toEqual([1, 1])
+    const busy = await created(a, { ...reading, name: "429", conditions: [...reading.conditions, judgeCondition("[fake:status=429] 急ぎか", ["resource.title"])] })
+    const paused = await measure("1件でAIも試す（429）", () => a.post(`/hooks/${busy}`, { do: "test", version: "1", judge: "on" }))
+    expect(attribute(paused, "judge-trial", "data-refused")).toBe("paused")
     expect(seen).toEqual({
+      "1件でAIも試す（429）": { batches: 10, statements: 23 },
       "1件": { batches: 2, statements: 10 },
       "1件で確かめる": { batches: 6, statements: 15 },
       "1件で試す": { batches: 7, statements: 17 },
