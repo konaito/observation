@@ -607,6 +607,9 @@ describe("付録BのB-3: 10万行で表を全部読まない", () => {
     return { db, exec }
   })()
 
+  // SQLite 3.53（CI の Linux の bun）は、行の値で比べる索引の範囲を先頭の列だけで書く。3.54（macOS の bun）は2つの列で書く。どちらも索引の範囲で探す
+  const [major, minor] = (big.db.query("SELECT sqlite_version() AS v").get() as { v: string }).v.split(".").map(Number)
+  const before = (column: string) => (major > 3 || minor >= 54 ? `(${column},rowid)<(?,?)` : `${column}<?`)
   // 窓で読む口は、索引で範囲を決めた内側の LIMIT の行だけを、外側で並べたまま読む
   const windowed = (inner: string) => `CO-ROUTINE (subquery-1) / ${inner} / SCAN (subquery-1)`
   // MCP は、決まりのある source の一覧を json_each で1つの引数にして当てる
@@ -659,14 +662,14 @@ describe("付録BのB-3: 10万行で表を全部読まない", () => {
     [
       "Event を resource で、続き",
       (exec, deps) => next(exec, (e, c) => listEvents(e, deps, { resource: "chat:r4", limit: "2", ...c })),
-      ["SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=? AND (occurred_at,rowid)<(?,?))"],
-      [hidingEvents("SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=? AND (occurred_at,rowid)<(?,?))")],
+      [`SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=? AND ${before("occurred_at")})`],
+      [hidingEvents(`SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=? AND ${before("occurred_at")})`)],
     ],
     [
       "Event を source で、続き",
       (exec, deps) => next(exec, (e, c) => listEvents(e, deps, { source: "chat", since: "10", limit: "2", ...c })),
-      ["SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND (received_at,rowid)<(?,?))"],
-      [causedEvents("SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND (received_at,rowid)<(?,?))")],
+      [`SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND ${before("received_at")})`],
+      [causedEvents(`SEARCH observation_events USING INDEX observation_events_source_received_idx (source=? AND received_at>? AND ${before("received_at")})`)],
     ],
     [
       "Event を絞らずに、続き",
@@ -677,13 +680,13 @@ describe("付録BのB-3: 10万行で表を全部読まない", () => {
     [
       "Resource を source で、続き",
       (exec, deps) => next(exec, (e, c) => listResources(e, deps, { source: "chat", limit: "2", ...c })),
-      ...twice(["SEARCH resources USING INDEX resources_source_observed_idx (source=? AND (observed_at,rowid)<(?,?))"]),
+      ...twice([`SEARCH resources USING INDEX resources_source_observed_idx (source=? AND ${before("observed_at")})`]),
     ],
     [
       "Resource を絞らずに、続き",
       (exec, deps) => next(exec, (e, c) => listResources(e, deps, { limit: "2", ...c })),
-      ["SEARCH resources USING INDEX resources_observed_idx ((observed_at,rowid)<(?,?))"],
-      [hiding("SEARCH resources USING INDEX resources_observed_idx ((observed_at,rowid)<(?,?))")],
+      [`SEARCH resources USING INDEX resources_observed_idx (${before("observed_at")})`],
+      [hiding(`SEARCH resources USING INDEX resources_observed_idx (${before("observed_at")})`)],
     ],
   ]
 
