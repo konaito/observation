@@ -2,7 +2,8 @@
 import type { Context } from "hono"
 import { d1Executor } from "../core/d1"
 import { parseDefinition } from "../core/hooks/definition"
-import { createHook, deleteHook, readExecution, readExecutions, readHook, readHooks, retryExecution, runHook, updateHook, type ExecutionSummary, type Refusal } from "../core/hooks/store"
+import { splitJudge } from "../core/hooks/conditions"
+import { createHook, deleteHook, readExecution, readExecutions, readHook, readHooks, retryExecution, runHook, updateHook, type ExecutionJudgment, type ExecutionSummary, type Refusal } from "../core/hooks/store"
 import { tryHook } from "../core/hooks/try"
 import type { ExecutionStatus, Hook, HookDefinition, HookDeps, RunState } from "../core/hooks/types"
 import type { Executor } from "../core/types"
@@ -49,9 +50,15 @@ const executionView = <T extends ExecutionSummary>(execution: T) => ({
   runFinishedAt: isoOrNull(execution.runFinishedAt),
 })
 
-const fullExecutionView = <T extends ExecutionSummary & { request: string | null }>(execution: T) => ({
+const judgmentView = ({ costNusd, decidedAt, ...judgment }: ExecutionJudgment) => ({ ...judgment, costUsd: costNusd === null ? null : costNusd / 1e9, decidedAt: isoOrNull(decidedAt) })
+
+// AI の理由と、AI に送った本文は、外の人が書いた文から作られる（docs/design/phase-5-ai.md の4.2）
+const JUDGMENT_UNTRUSTED = ["judgment.reason", "judgment.input.data"]
+
+const fullExecutionView = <T extends ExecutionSummary & { request: string | null; judgment?: ExecutionJudgment }>({ judgment, ...execution }: T) => ({
   ...executionView(execution),
   request: execution.request === null ? null : JSON.parse(execution.request),
+  ...(judgment && { judgment: judgmentView(judgment), untrusted: JUDGMENT_UNTRUSTED }),
 })
 
 export const isPositive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1
@@ -75,9 +82,15 @@ export function problemsIn(body: unknown, checks: Record<string, Check>): Proble
   ]
 }
 
+export const JUDGE_UNCONFIGURED = "AI の判定は、設定の ai と secret の AI_API_KEY の両方がそろうまで使えない"
+
 function definitionIn(input: unknown, deps: HookDeps): { definition?: HookDefinition; problems: Problem[] } {
   const parsed = parseDefinition(input, deps.targets)
-  if (parsed.ok) return { definition: parsed.value, problems: [] }
+  if (parsed.ok) {
+    const at = parsed.value.conditions.findIndex((group) => splitJudge([group]).judge !== null)
+    if (at >= 0 && !deps.judge) return { problems: [{ path: `definition.conditions.${at}.judge`, message: JUDGE_UNCONFIGURED }] }
+    return { definition: parsed.value, problems: [] }
+  }
   return { problems: parsed.errors.map(({ path, message }) => ({ path: path === "" ? "definition" : `definition.${path}`, message })) }
 }
 
@@ -121,13 +134,14 @@ export async function removeHook(exec: Executor, id: string, now: number): Promi
   return (await deleteHook(exec, id, now)) ? ok({ ok: true }) : missing(" Hook ")
 }
 
+/** judge が true なら、決まった条件の当たった最初の1件で AI を呼ぶ。台帳に書き、上限に数える */
 export async function testHook(exec: Executor, deps: HookDeps, id: string, body: unknown): Promise<Reply> {
-  const problems = problemsIn(body, { eventId: optional(positive) })
+  const problems = problemsIn(body, { eventId: optional(positive), judge: optional(flag) })
   if (problems.length > 0) return invalid(problems)
   const found = await readHook(exec, id)
   if (!found) return missing(" Hook ")
-  const { eventId } = body as { eventId?: number }
-  const results = await tryHook(exec, deps, found.hook, eventId ?? null)
+  const { eventId, judge } = body as { eventId?: number; judge?: boolean }
+  const results = await tryHook(exec, deps, found.hook, eventId ?? null, { judge })
   return eventId !== undefined && results.length === 0 ? missing(" Event ") : ok({ results })
 }
 

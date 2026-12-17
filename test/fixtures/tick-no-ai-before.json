@@ -1,0 +1,1426 @@
+{
+  "perTick": [
+    21,
+    22,
+    13
+  ],
+  "written": [
+    [
+      [
+        1797465600000
+      ],
+      [],
+      [
+        1797465600000
+      ]
+    ],
+    [
+      [
+        "catchup:github"
+      ],
+      [
+        1797465480000
+      ]
+    ],
+    [
+      [
+        "catchup:github",
+        "0",
+        1797465900000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465600000
+      ]
+    ],
+    [
+      [
+        "[\"poll:watch:w0\"]"
+      ]
+    ],
+    [
+      [
+        "poll:watch:w0",
+        1797465600000,
+        86400000,
+        60000,
+        1797465660000,
+        null
+      ]
+    ],
+    [
+      [
+        "{\"hash\":\"<sha256>\",\"changes\":0}",
+        1797465660000,
+        1797465600000,
+        1797465600000,
+        "poll:watch:w0",
+        1797465660000
+      ]
+    ],
+    [
+      [],
+      [],
+      []
+    ],
+    [
+      [
+        "github:example/app#1"
+      ]
+    ],
+    [
+      [
+        "h_now:1",
+        "h_now",
+        1,
+        1,
+        0,
+        "pending",
+        3,
+        1797465600000,
+        1797552000000,
+        "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/now\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        null,
+        null,
+        1797465600000,
+        1797465600000,
+        null,
+        null
+      ],
+      [
+        1797465600000,
+        "h_now:1",
+        "h_now",
+        1797465000000,
+        "github:example/app#1"
+      ],
+      [
+        "h_wait:1",
+        "h_wait",
+        1,
+        1,
+        0,
+        "waiting",
+        3,
+        1797465660000,
+        1797552060000,
+        null,
+        null,
+        null,
+        1797465600000,
+        1797465600000,
+        null,
+        null
+      ],
+      [
+        "h_track:1",
+        "h_track",
+        1,
+        1,
+        0,
+        "pending",
+        3,
+        1797465600000,
+        1797552000000,
+        "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/jobs\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":null,\"acceptStatus\":[]}",
+        null,
+        null,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        null
+      ],
+      [
+        "h_gate:1",
+        "h_gate",
+        1,
+        1,
+        0,
+        "waiting",
+        3,
+        1798070400000,
+        1798070400000,
+        "{\"target\":\"gate\",\"method\":\"POST\",\"path\":\"/gate\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        null,
+        null,
+        1797465600000,
+        1797465600000,
+        null,
+        "pending"
+      ],
+      [
+        "h_gate:1",
+        1797465600000
+      ],
+      [
+        "h_gate:1:approval"
+      ],
+      [
+        "h_now:2",
+        "h_now",
+        1,
+        2,
+        0,
+        "pending",
+        3,
+        1797465600000,
+        1797552000000,
+        "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/now\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        null,
+        null,
+        1797465600000,
+        1797465600000,
+        null,
+        null
+      ],
+      [
+        1797465600000,
+        "h_now:2",
+        "h_now",
+        1797465000000,
+        null
+      ],
+      [
+        "h_wait:2",
+        "h_wait",
+        1,
+        2,
+        0,
+        "waiting",
+        3,
+        1797465660000,
+        1797552060000,
+        null,
+        null,
+        null,
+        1797465600000,
+        1797465600000,
+        null,
+        null
+      ],
+      [
+        "h_gate:2",
+        "h_gate",
+        1,
+        2,
+        0,
+        "waiting",
+        3,
+        1798070400000,
+        1798070400000,
+        "{\"target\":\"gate\",\"method\":\"POST\",\"path\":\"/gate\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        null,
+        null,
+        1797465600000,
+        1797465600000,
+        null,
+        "pending"
+      ],
+      [
+        "h_gate:2",
+        1797465600000
+      ],
+      [
+        "h_gate:2:approval"
+      ],
+      [
+        "2",
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465600000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ],
+      [
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ],
+      [
+        1797462000000
+      ],
+      []
+    ],
+    [
+      [
+        1797465630000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465630000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465630000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        "sent",
+        200,
+        "ok",
+        null,
+        null,
+        null,
+        1,
+        1797465600000,
+        1797465600000,
+        "h_now:1",
+        1,
+        1797465630000
+      ],
+      [
+        "sent",
+        0,
+        null,
+        1797465600000,
+        "h_now",
+        "h_now:1",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "sent",
+        202,
+        "{\"id\":\"r1\",\"state\":\"running\"}",
+        null,
+        null,
+        null,
+        1,
+        1797465600000,
+        1797465600000,
+        "h_track:1",
+        1,
+        1797465630000,
+        "r1",
+        "queued",
+        "{\"url\":null,\"artifactUrls\":[],\"error\":null,\"checkError\":null}",
+        1797465660000
+      ],
+      [
+        "sent",
+        0,
+        null,
+        1797465600000,
+        "h_track",
+        "h_track:1",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        1797465630000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465630000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        "sent",
+        200,
+        "ok",
+        null,
+        null,
+        null,
+        1,
+        1797465600000,
+        1797465600000,
+        "h_now:2",
+        1,
+        1797465630000
+      ],
+      [
+        "sent",
+        0,
+        null,
+        1797465600000,
+        "h_now",
+        "h_now:2",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        1797465630000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000,
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465660000
+      ],
+      [],
+      [
+        1797465660000
+      ]
+    ],
+    [
+      [
+        "catchup:github"
+      ],
+      [
+        1797465540000
+      ]
+    ],
+    [
+      [
+        1797465660000
+      ]
+    ],
+    [
+      [
+        "schedule",
+        "schedule.triggered",
+        "h_clock:1797465660000",
+        1797465660000,
+        1797465660000,
+        "{\"hookId\":\"h_clock\",\"scheduledAt\":\"2026-12-17T00:01:00.000Z\"}",
+        "h_clock",
+        1797465660000
+      ],
+      [
+        1797465900000,
+        "h_clock",
+        1797465660000
+      ]
+    ],
+    [
+      [
+        "[\"poll:watch:w0\"]"
+      ]
+    ],
+    [
+      [
+        "poll:watch:w0",
+        1797465660000,
+        86400000,
+        60000,
+        1797465720000,
+        null
+      ]
+    ],
+    [
+      [
+        "{\"hash\":\"<sha256>\",\"changes\":0}",
+        1797465720000,
+        1797465660000,
+        1797465660000,
+        "poll:watch:w0",
+        1797465720000
+      ]
+    ],
+    [
+      [
+        1797465660000,
+        1797465780000
+      ],
+      [
+        1797465660000
+      ],
+      [
+        1797465660000
+      ]
+    ],
+    [
+      [
+        "succeeded",
+        "{\"url\":null,\"artifactUrls\":[],\"error\":null,\"checkError\":null}",
+        null,
+        1797465660000,
+        1797465660000,
+        "h_track:1",
+        1797465780000
+      ],
+      [
+        "execution.succeeded",
+        "notify:/jobs/r1:succeeded",
+        1797465660000,
+        "{\"id\":\"r1\",\"state\":\"done\"}",
+        "h_track:1",
+        "succeeded"
+      ]
+    ],
+    [
+      [],
+      [],
+      []
+    ],
+    [
+      [
+        "h_clock:5",
+        "h_clock",
+        1,
+        5,
+        0,
+        "pending",
+        3,
+        1797465660000,
+        1797552060000,
+        "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/clock\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":null,\"acceptStatus\":[]}",
+        null,
+        null,
+        1797465660000,
+        1797465660000,
+        null,
+        null
+      ],
+      [
+        "6",
+        1797465660000
+      ]
+    ],
+    [
+      [
+        1797465660000,
+        1797465660000
+      ]
+    ],
+    [
+      [
+        "github:example/app#1"
+      ]
+    ],
+    [
+      [
+        "pending",
+        0,
+        "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/wait\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        null,
+        null,
+        null,
+        1797465660000,
+        "h_wait:1"
+      ],
+      [
+        "skipped",
+        0,
+        null,
+        "condition",
+        null,
+        1797465660000,
+        1797465660000,
+        "h_wait:2"
+      ]
+    ],
+    [
+      [
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000
+      ],
+      [
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000
+      ],
+      [
+        1797462060000
+      ],
+      []
+    ],
+    [
+      [
+        1797465690000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000
+      ]
+    ],
+    [
+      [
+        1797465690000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000
+      ]
+    ],
+    [
+      [
+        1797465690000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000
+      ]
+    ],
+    [
+      [
+        "sent",
+        200,
+        "ok",
+        null,
+        null,
+        null,
+        1,
+        1797465660000,
+        1797465660000,
+        "h_wait:1",
+        1,
+        1797465690000
+      ],
+      [
+        "sent",
+        0,
+        null,
+        1797465660000,
+        "h_wait",
+        "h_wait:1",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "sent",
+        200,
+        "ok",
+        null,
+        null,
+        null,
+        1,
+        1797465660000,
+        1797465660000,
+        "h_clock:5",
+        1,
+        1797465690000
+      ],
+      [
+        "sent",
+        0,
+        null,
+        1797465660000,
+        "h_clock",
+        "h_clock:5",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        1797465690000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000
+      ]
+    ],
+    [
+      [
+        1797465690000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000,
+        1797465660000
+      ]
+    ],
+    [
+      [
+        1797465720000
+      ],
+      [],
+      [
+        1797465720000
+      ]
+    ],
+    [
+      [
+        "catchup:github"
+      ],
+      [
+        1797465600000
+      ]
+    ],
+    [
+      [
+        1797465720000
+      ]
+    ],
+    [
+      [
+        "[\"poll:watch:w0\"]"
+      ]
+    ],
+    [
+      [
+        "poll:watch:w0",
+        1797465720000,
+        86400000,
+        60000,
+        1797465780000,
+        null
+      ]
+    ],
+    [
+      [
+        "{\"hash\":\"<sha256>\",\"changes\":0}",
+        1797465780000,
+        1797465720000,
+        1797465720000,
+        "poll:watch:w0",
+        1797465780000
+      ]
+    ],
+    [
+      [],
+      [],
+      []
+    ],
+    [
+      [
+        "6",
+        1797465720000
+      ]
+    ],
+    [
+      [
+        1797465720000,
+        1797465720000
+      ]
+    ],
+    [
+      [
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000
+      ],
+      [
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000
+      ],
+      [
+        1797462120000
+      ],
+      []
+    ],
+    [
+      [
+        1797465750000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000
+      ]
+    ],
+    [
+      [
+        1797465750000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000
+      ]
+    ],
+    [
+      [
+        1797465750000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000,
+        1797465720000
+      ]
+    ]
+  ],
+  "sent": [
+    {
+      "tick": 0,
+      "url": "https://notify.example.com/w0.json",
+      "method": "GET",
+      "body": null
+    },
+    {
+      "tick": 0,
+      "url": "https://notify.example.com/now",
+      "method": "POST",
+      "body": "{\"text\":\"題\"}"
+    },
+    {
+      "tick": 0,
+      "url": "https://notify.example.com/jobs",
+      "method": "POST",
+      "body": null
+    },
+    {
+      "tick": 0,
+      "url": "https://notify.example.com/now",
+      "method": "POST",
+      "body": "{\"text\":\"題\"}"
+    },
+    {
+      "tick": 1,
+      "url": "https://notify.example.com/w0.json",
+      "method": "GET",
+      "body": null
+    },
+    {
+      "tick": 1,
+      "url": "https://notify.example.com/jobs/r1",
+      "method": "GET",
+      "body": null
+    },
+    {
+      "tick": 1,
+      "url": "https://notify.example.com/wait",
+      "method": "POST",
+      "body": "{\"text\":\"題\"}"
+    },
+    {
+      "tick": 1,
+      "url": "https://notify.example.com/clock",
+      "method": "POST",
+      "body": null
+    },
+    {
+      "tick": 2,
+      "url": "https://notify.example.com/w0.json",
+      "method": "GET",
+      "body": null
+    }
+  ],
+  "rows": {
+    "ai_calls": [],
+    "events": [],
+    "executions": [
+      {
+        "id": "h_now:1",
+        "hook_id": "h_now",
+        "hook_version": 1,
+        "event_id": 1,
+        "depth": 0,
+        "status": "sent",
+        "attempts": 1,
+        "max_attempts": 3,
+        "due_at": 1797465600000,
+        "expires_at": 1797552000000,
+        "lease_until": null,
+        "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/now\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        "response_status": 200,
+        "response_excerpt": "ok",
+        "error_code": null,
+        "error": null,
+        "created_at": 1797465600000,
+        "updated_at": 1797465600000,
+        "started_at": 1797465600000,
+        "finished_at": 1797465600000,
+        "approval": null,
+        "check_at": null,
+        "run_id": null,
+        "run_state": null,
+        "run_finished_at": null,
+        "result": null
+      },
+      {
+        "id": "h_wait:1",
+        "hook_id": "h_wait",
+        "hook_version": 1,
+        "event_id": 1,
+        "depth": 0,
+        "status": "sent",
+        "attempts": 1,
+        "max_attempts": 3,
+        "due_at": 1797465660000,
+        "expires_at": 1797552060000,
+        "lease_until": null,
+        "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/wait\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        "response_status": 200,
+        "response_excerpt": "ok",
+        "error_code": null,
+        "error": null,
+        "created_at": 1797465600000,
+        "updated_at": 1797465660000,
+        "started_at": 1797465660000,
+        "finished_at": 1797465660000,
+        "approval": null,
+        "check_at": null,
+        "run_id": null,
+        "run_state": null,
+        "run_finished_at": null,
+        "result": null
+      },
+      {
+        "id": "h_track:1",
+        "hook_id": "h_track",
+        "hook_version": 1,
+        "event_id": 1,
+        "depth": 0,
+        "status": "sent",
+        "attempts": 1,
+        "max_attempts": 3,
+        "due_at": 1797465600000,
+        "expires_at": 1797552000000,
+        "lease_until": null,
+        "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/jobs\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":null,\"acceptStatus\":[]}",
+        "response_status": 202,
+        "response_excerpt": "{\"id\":\"r1\",\"state\":\"running\"}",
+        "error_code": null,
+        "error": null,
+        "created_at": 1797465600000,
+        "updated_at": 1797465660000,
+        "started_at": 1797465600000,
+        "finished_at": 1797465600000,
+        "approval": null,
+        "check_at": null,
+        "run_id": "r1",
+        "run_state": "succeeded",
+        "run_finished_at": 1797465660000,
+        "result": "{\"url\":null,\"artifactUrls\":[],\"error\":null,\"checkError\":null}"
+      },
+      {
+        "id": "h_gate:1",
+        "hook_id": "h_gate",
+        "hook_version": 1,
+        "event_id": 1,
+        "depth": 0,
+        "status": "waiting",
+        "attempts": 0,
+        "max_attempts": 3,
+        "due_at": 1798070400000,
+        "expires_at": 1798070400000,
+        "lease_until": null,
+        "request": "{\"target\":\"gate\",\"method\":\"POST\",\"path\":\"/gate\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        "response_status": null,
+        "response_excerpt": null,
+        "error_code": null,
+        "error": null,
+        "created_at": 1797465600000,
+        "updated_at": 1797465600000,
+        "started_at": null,
+        "finished_at": null,
+        "approval": "pending",
+        "check_at": null,
+        "run_id": null,
+        "run_state": null,
+        "run_finished_at": null,
+        "result": null
+      },
+      {
+        "id": "h_now:2",
+        "hook_id": "h_now",
+        "hook_version": 1,
+        "event_id": 2,
+        "depth": 0,
+        "status": "sent",
+        "attempts": 1,
+        "max_attempts": 3,
+        "due_at": 1797465600000,
+        "expires_at": 1797552000000,
+        "lease_until": null,
+        "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/now\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        "response_status": 200,
+        "response_excerpt": "ok",
+        "error_code": null,
+        "error": null,
+        "created_at": 1797465600000,
+        "updated_at": 1797465600000,
+        "started_at": 1797465600000,
+        "finished_at": 1797465600000,
+        "approval": null,
+        "check_at": null,
+        "run_id": null,
+        "run_state": null,
+        "run_finished_at": null,
+        "result": null
+      },
+      {
+        "id": "h_wait:2",
+        "hook_id": "h_wait",
+        "hook_version": 1,
+        "event_id": 2,
+        "depth": 0,
+        "status": "skipped",
+        "attempts": 0,
+        "max_attempts": 3,
+        "due_at": 1797465660000,
+        "expires_at": 1797552060000,
+        "lease_until": null,
+        "request": null,
+        "response_status": null,
+        "response_excerpt": null,
+        "error_code": "condition",
+        "error": null,
+        "created_at": 1797465600000,
+        "updated_at": 1797465660000,
+        "started_at": null,
+        "finished_at": 1797465660000,
+        "approval": null,
+        "check_at": null,
+        "run_id": null,
+        "run_state": null,
+        "run_finished_at": null,
+        "result": null
+      },
+      {
+        "id": "h_gate:2",
+        "hook_id": "h_gate",
+        "hook_version": 1,
+        "event_id": 2,
+        "depth": 0,
+        "status": "waiting",
+        "attempts": 0,
+        "max_attempts": 3,
+        "due_at": 1798070400000,
+        "expires_at": 1798070400000,
+        "lease_until": null,
+        "request": "{\"target\":\"gate\",\"method\":\"POST\",\"path\":\"/gate\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"題\"},\"acceptStatus\":[],\"untrusted\":[\"/text\"]}",
+        "response_status": null,
+        "response_excerpt": null,
+        "error_code": null,
+        "error": null,
+        "created_at": 1797465600000,
+        "updated_at": 1797465600000,
+        "started_at": null,
+        "finished_at": null,
+        "approval": "pending",
+        "check_at": null,
+        "run_id": null,
+        "run_state": null,
+        "run_finished_at": null,
+        "result": null
+      },
+      {
+        "id": "h_clock:5",
+        "hook_id": "h_clock",
+        "hook_version": 1,
+        "event_id": 5,
+        "depth": 0,
+        "status": "sent",
+        "attempts": 1,
+        "max_attempts": 3,
+        "due_at": 1797465660000,
+        "expires_at": 1797552060000,
+        "lease_until": null,
+        "request": "{\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/clock\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":null,\"acceptStatus\":[]}",
+        "response_status": 200,
+        "response_excerpt": "ok",
+        "error_code": null,
+        "error": null,
+        "created_at": 1797465660000,
+        "updated_at": 1797465660000,
+        "started_at": 1797465660000,
+        "finished_at": 1797465660000,
+        "approval": null,
+        "check_at": null,
+        "run_id": null,
+        "run_state": null,
+        "run_finished_at": null,
+        "result": null
+      }
+    ],
+    "foreign_installations": [],
+    "hook_versions": [
+      {
+        "hook_id": "h_now",
+        "version": 1,
+        "definition": "{\"name\":\"すぐ\",\"trigger\":{\"event\":\"github.issue.created\"},\"conditions\":[{\"path\":\"event.after.title\",\"op\":\"exists\"}],\"action\":{\"type\":\"http\",\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/now\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"{{event.after.title}}\"}},\"policy\":{\"cooldownMinutes\":10}}",
+        "created_at": 0,
+        "created_by": null
+      },
+      {
+        "hook_id": "h_wait",
+        "version": 1,
+        "definition": "{\"name\":\"待つ\",\"trigger\":{\"event\":\"github.issue.created\",\"delayMinutes\":1},\"conditions\":[{\"path\":\"resource.state\",\"op\":\"eq\",\"value\":\"open\"}],\"action\":{\"type\":\"http\",\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/wait\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"{{event.after.title}}\"}}}",
+        "created_at": 0,
+        "created_by": null
+      },
+      {
+        "hook_id": "h_track",
+        "version": 1,
+        "definition": "{\"name\":\"頼む\",\"trigger\":{\"event\":\"github.issue.created\"},\"conditions\":[{\"path\":\"resource.state\",\"op\":\"exists\"}],\"action\":{\"type\":\"http\",\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/jobs\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":null,\"track\":{\"id\":\"id\",\"path\":\"/jobs/{{run.id}}\",\"state\":\"state\",\"states\":{\"running\":[\"running\"],\"succeeded\":[\"done\"],\"failed\":[\"failed\"]}}}}",
+        "created_at": 0,
+        "created_by": null
+      },
+      {
+        "hook_id": "h_gate",
+        "version": 1,
+        "definition": "{\"name\":\"聞く\",\"trigger\":{\"event\":\"github.issue.created\"},\"conditions\":[],\"action\":{\"type\":\"http\",\"target\":\"gate\",\"method\":\"POST\",\"path\":\"/gate\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":{\"text\":\"{{event.after.title}}\"}}}",
+        "created_at": 0,
+        "created_by": null
+      },
+      {
+        "hook_id": "h_clock",
+        "version": 1,
+        "definition": "{\"name\":\"時刻\",\"trigger\":{\"schedule\":{\"cron\":\"*/5 * * * *\",\"timezone\":\"UTC\"}},\"conditions\":[],\"action\":{\"type\":\"http\",\"target\":\"notify\",\"method\":\"POST\",\"path\":\"/clock\",\"headers\":{\"authorization\":\"Bearer {{secret.token}}\"},\"body\":null}}",
+        "created_at": 0,
+        "created_by": null
+      }
+    ],
+    "hooks": [
+      {
+        "id": "h_now",
+        "version": 1,
+        "enabled": 1,
+        "after_event_id": 0,
+        "active_since": 0,
+        "next_run_at": null,
+        "consecutive_failures": 0,
+        "paused_until": null,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "created_at": 0,
+        "updated_at": 0
+      },
+      {
+        "id": "h_wait",
+        "version": 1,
+        "enabled": 1,
+        "after_event_id": 0,
+        "active_since": 0,
+        "next_run_at": null,
+        "consecutive_failures": 0,
+        "paused_until": null,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "created_at": 0,
+        "updated_at": 0
+      },
+      {
+        "id": "h_track",
+        "version": 1,
+        "enabled": 1,
+        "after_event_id": 0,
+        "active_since": 0,
+        "next_run_at": null,
+        "consecutive_failures": 0,
+        "paused_until": null,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "created_at": 0,
+        "updated_at": 0
+      },
+      {
+        "id": "h_gate",
+        "version": 1,
+        "enabled": 1,
+        "after_event_id": 0,
+        "active_since": 0,
+        "next_run_at": null,
+        "consecutive_failures": 0,
+        "paused_until": null,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "created_at": 0,
+        "updated_at": 0
+      },
+      {
+        "id": "h_clock",
+        "version": 1,
+        "enabled": 1,
+        "after_event_id": 0,
+        "active_since": 0,
+        "next_run_at": 1797465900000,
+        "consecutive_failures": 0,
+        "paused_until": null,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "created_at": 0,
+        "updated_at": 0
+      }
+    ],
+    "interventions": [
+      {
+        "id": "h_gate:1:approval",
+        "execution_id": "h_gate:1",
+        "kind": "approval",
+        "status": "pending",
+        "question": null,
+        "decision": null,
+        "text": null,
+        "responded_by": null,
+        "responded_at": null,
+        "created_at": 1797465600000,
+        "expires_at": 1798070400000
+      },
+      {
+        "id": "h_gate:2:approval",
+        "execution_id": "h_gate:2",
+        "kind": "approval",
+        "status": "pending",
+        "question": null,
+        "decision": null,
+        "text": null,
+        "responded_by": null,
+        "responded_at": null,
+        "created_at": 1797465600000,
+        "expires_at": 1798070400000
+      }
+    ],
+    "item_meta": [],
+    "items": [],
+    "jobs": [
+      {
+        "name": "tick",
+        "position": null,
+        "next_at": null,
+        "lease_until": null,
+        "failures": 0,
+        "last_error": null,
+        "updated_at": 1797465720000,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "stopped_fingerprint": null,
+        "last_success_at": null
+      },
+      {
+        "name": "catchup:github",
+        "position": "0",
+        "next_at": 1797465900000,
+        "lease_until": null,
+        "failures": 0,
+        "last_error": null,
+        "updated_at": 1797465600000,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "stopped_fingerprint": null,
+        "last_success_at": null
+      },
+      {
+        "name": "poll:watch:w0",
+        "position": "{\"hash\":\"<sha256>\",\"changes\":0}",
+        "next_at": 1797465780000,
+        "lease_until": null,
+        "failures": 0,
+        "last_error": null,
+        "updated_at": 1797465720000,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "stopped_fingerprint": null,
+        "last_success_at": 1797465720000
+      },
+      {
+        "name": "dispatch",
+        "position": "6",
+        "next_at": null,
+        "lease_until": null,
+        "failures": 0,
+        "last_error": null,
+        "updated_at": 1797465660000,
+        "stopped_reason": null,
+        "stopped_at": null,
+        "stopped_fingerprint": null,
+        "last_success_at": null
+      }
+    ],
+    "judgments": [],
+    "links": [],
+    "observation_events": [
+      {
+        "id": 1,
+        "source": "github",
+        "type": "github.issue.created",
+        "dedup_key": "d1",
+        "resource_id": "github:example/app#1",
+        "actor": null,
+        "occurred_at": 1797465600000,
+        "received_at": 1797465600000,
+        "before": null,
+        "after": "{\"title\":\"題\"}",
+        "payload": null,
+        "cause_execution_id": null,
+        "depth": null
+      },
+      {
+        "id": 2,
+        "source": "github",
+        "type": "github.issue.created",
+        "dedup_key": "d2",
+        "resource_id": null,
+        "actor": null,
+        "occurred_at": 1797465600000,
+        "received_at": 1797465600000,
+        "before": null,
+        "after": "{\"title\":\"題\"}",
+        "payload": null,
+        "cause_execution_id": null,
+        "depth": null
+      },
+      {
+        "id": 3,
+        "source": "intervention",
+        "type": "intervention.requested",
+        "dedup_key": "h_gate:1:approval:requested:1797465600000",
+        "resource_id": "github:example/app#1",
+        "actor": null,
+        "occurred_at": 1797465600000,
+        "received_at": 1797465600000,
+        "before": null,
+        "after": "{\"interventionId\":\"h_gate:1:approval\",\"kind\":\"approval\",\"question\":null,\"expiresAt\":\"2026-12-24T00:00:00.000Z\",\"executionId\":\"h_gate:1\",\"hookId\":\"h_gate\",\"hookName\":\"聞く\",\"runId\":null,\"url\":null,\"artifactUrls\":[]}",
+        "payload": null,
+        "cause_execution_id": "h_gate:1",
+        "depth": 1
+      },
+      {
+        "id": 4,
+        "source": "intervention",
+        "type": "intervention.requested",
+        "dedup_key": "h_gate:2:approval:requested:1797465600000",
+        "resource_id": null,
+        "actor": null,
+        "occurred_at": 1797465600000,
+        "received_at": 1797465600000,
+        "before": null,
+        "after": "{\"interventionId\":\"h_gate:2:approval\",\"kind\":\"approval\",\"question\":null,\"expiresAt\":\"2026-12-24T00:00:00.000Z\",\"executionId\":\"h_gate:2\",\"hookId\":\"h_gate\",\"hookName\":\"聞く\",\"runId\":null,\"url\":null,\"artifactUrls\":[]}",
+        "payload": null,
+        "cause_execution_id": "h_gate:2",
+        "depth": 1
+      },
+      {
+        "id": 5,
+        "source": "schedule",
+        "type": "schedule.triggered",
+        "dedup_key": "h_clock:1797465660000",
+        "resource_id": null,
+        "actor": null,
+        "occurred_at": 1797465660000,
+        "received_at": 1797465660000,
+        "before": null,
+        "after": null,
+        "payload": "{\"hookId\":\"h_clock\",\"scheduledAt\":\"2026-12-17T00:01:00.000Z\"}",
+        "cause_execution_id": null,
+        "depth": null
+      },
+      {
+        "id": 6,
+        "source": "execution",
+        "type": "execution.succeeded",
+        "dedup_key": "notify:/jobs/r1:succeeded",
+        "resource_id": "github:example/app#1",
+        "actor": null,
+        "occurred_at": 1797465660000,
+        "received_at": 1797465660000,
+        "before": null,
+        "after": "{\"executionId\":\"h_track:1\",\"hookId\":\"h_track\",\"hookName\":\"頼む\",\"status\":\"sent\",\"runState\":\"succeeded\",\"runId\":\"r1\",\"url\":null,\"artifactUrls\":[],\"error\":null,\"responseStatus\":202}",
+        "payload": "{\"id\":\"r1\",\"state\":\"done\"}",
+        "cause_execution_id": "h_track:1",
+        "depth": 1
+      }
+    ],
+    "resource_relations": [],
+    "resources": [
+      {
+        "id": "github:example/app#1",
+        "source": "github",
+        "type": "issue",
+        "external_id": "example/app#1",
+        "title": "t",
+        "url": "u",
+        "state": "open",
+        "data": "{}",
+        "created_at": 1,
+        "updated_at": 1,
+        "observed_at": 1
+      }
+    ],
+    "source_credentials": [],
+    "yonabe_requests": []
+  }
+}

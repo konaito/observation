@@ -164,7 +164,6 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     })
     if (count > CONDITIONS_MAX) fail(at, `条件は ${CONDITIONS_MAX} 個までにする`)
     for (const where of judged.slice(1)) fail(under(where, "judge"), "judge を書く条件は、1つの Hook に1つだけにする")
-    if (judged.length > 0) fail(under(judged[0], "judge"), "まだ使えない: #75")
   }
 
   const template = (text: string, at: string, secrets: boolean) => {

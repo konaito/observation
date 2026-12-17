@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { Hono, type Handler } from "hono"
 import * as execution from "../routes/api/executions/[id]"
 import * as executionRetry from "../routes/api/executions/[id]/retry"
@@ -9,6 +9,8 @@ import * as hookRun from "../routes/api/hooks/[id]/run"
 import * as hookTest from "../routes/api/hooks/[id]/test"
 import * as hooks from "../routes/api/hooks/index"
 import type { HookDefinition } from "../src/core/hooks/types"
+import { JUDGE_UNCONFIGURED } from "../src/server/hook-api"
+import { AI_LIMITS } from "../src/judges/settings"
 import { migratedDatabase, sqliteD1 } from "./helpers/sqlite"
 
 const SECRET = "s3cr3t-value"
@@ -209,4 +211,88 @@ test("試すときも明示して動かすときも、設定の sources と even
   const shown = await make(["event.payload.subject"])
   expect(shown.tried.request).toMatchObject({ body: { text: "ひみつの件名" }, untrusted: ["/text"] })
   expect(shown.ran).toMatchObject({ status: 201, body: { execution: { request: { untrusted: ["/text"] } } } })
+})
+
+describe("AI の判定（Phase 5）", () => {
+  const AI_ORIGIN = "https://ai.example.com"
+  const AI_KEY = "sk-ai-0123456789"
+  const AI_ENV = {
+    AI_SETTINGS: JSON.stringify({ provider: "anthropic", model: "claude-haiku-5-5", baseUrl: AI_ORIGIN, price: { inputPerMTok: 0.1, outputPerMTok: 0.5 }, limits: AI_LIMITS }),
+    AI_API_KEY: AI_KEY,
+  }
+  const judged: HookDefinition = { ...definition, conditions: [...definition.conditions, { path: "judgment.match", op: "eq", value: true, judge: { question: "急ぎか", fields: ["event.after.title"] } }] }
+  const spies: { mockRestore: () => void }[] = []
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore()
+  })
+  function fakeAi(match: boolean) {
+    const asked: string[] = []
+    spies.push(
+      spyOn(globalThis, "fetch").mockImplementation((async (input: string, init: RequestInit) => {
+        asked.push(String(init.body))
+        if (!input.startsWith(AI_ORIGIN)) throw new Error(`AI のほかに送った: ${input}`)
+        return Response.json({ id: "msg_1", type: "message", role: "assistant", content: [{ type: "text", text: JSON.stringify({ match, reason: "急いでいる" }) }], stop_reason: "end_turn", usage: { input_tokens: 500, output_tokens: 40 } })
+      }) as unknown as typeof fetch),
+    )
+    return asked
+  }
+  const counts = (db: Database) => ["hooks", "executions", "judgments", "ai_calls"].map((t) => (db.query(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n)
+
+  test("設定の ai か鍵の無い導入先では、判定の条件のある定義を、作るときも変えるときも400で断り、何も書かない", async () => {
+    for (const env of [{}, { AI_SETTINGS: AI_ENV.AI_SETTINGS }, { AI_API_KEY: AI_KEY }] as Record<string, string>[]) {
+      const { db, call } = api(env)
+      const problem = { status: 400, body: { details: [{ path: "definition.conditions.1.judge", message: JUDGE_UNCONFIGURED }] } }
+      expect(await call("POST", "/hooks", { definition: judged })).toMatchObject(problem)
+      const { id } = (await call("POST", "/hooks", { definition })).body.hook
+      expect(await call("PATCH", `/hooks/${id}`, { version: 1, definition: judged })).toMatchObject(problem)
+      expect(counts(db)).toEqual([1, 0, 0, 0])
+    }
+  })
+
+  test("/test は既定で AI を呼ばずに未判定を返し、judge: true なら当たった最初の1件で1回だけ呼ぶ。実行と判定の行は書かない", async () => {
+    const asked = fakeAi(true)
+    const { db, call } = api(AI_ENV)
+    addEvent(db, "合わない")
+    const event = addEvent(db)
+    const { id } = (await call("POST", "/hooks", { definition: judged })).body.hook
+    const tried = await call("POST", `/hooks/${id}/test`)
+    expect(tried.body.results.map((r: { eventId: number; judgment: unknown }) => [r.eventId, r.judgment])).toEqual([
+      [event, { state: "unjudged" }],
+      [event - 1, { state: "unjudged" }],
+    ])
+    expect(asked).toEqual([])
+    const judgedOnce = await call("POST", `/hooks/${id}/test`, { judge: true })
+    expect(judgedOnce.body.results[0]).toMatchObject({ eventId: event, evaluation: { matched: true }, judgment: { state: "judged", outcome: "yes", reason: "急いでいる", error: null, costUsd: (500 * 0.1 + 40 * 0.5) / 1e6 } })
+    expect(judgedOnce.body.results[1].judgment).toEqual({ state: "unjudged" })
+    expect(asked).toHaveLength(1)
+    expect(counts(db)).toEqual([1, 0, 0, 1])
+    expect(await call("POST", `/hooks/${id}/test`, { judge: "yes" })).toMatchObject({ status: 400, body: { details: [{ path: "judge" }] } })
+  })
+
+  test("実行の1件は、判定の条件のある Hook の実行にだけ judgment と、外の人の書いた値の印を足す。日時は ISO の文字列", async () => {
+    fakeAi(true)
+    const { db, call } = api(AI_ENV)
+    const event = addEvent(db)
+    const { id } = (await call("POST", "/hooks", { definition: judged, enabled: true })).body.hook
+    const executionId = `${id}:${event}`
+    const data = { "event.after.title": "合う" }
+    db.prepare(
+      "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, error_code, created_at, updated_at, finished_at) VALUES (?1, ?2, 1, ?3, 0, 'skipped', 0, 3, 0, 0, 'judged_no', 0, 0, 0)",
+    ).run(executionId, id, event)
+    db.prepare(
+      "INSERT INTO judgments (execution_id, hook_id, hook_version, event_id, state, outcome, input, reason, model, attempts, cost_nusd, due_at, created_at, updated_at, finished_at) VALUES (?1, ?2, 1, ?3, 'done', 'no', ?4, '急いでいない', 'claude-haiku-5-5', 1, 70000, 0, 0, 0, 1000)",
+    ).run(executionId, id, event, JSON.stringify({ question: "急ぎか", data, untrusted: [], truncated: [], bytes: 30, prompt: "v1" }))
+    const read = await call("GET", `/executions/${encodeURIComponent(executionId)}`)
+    expect(read.body.execution).toMatchObject({
+      status: "skipped",
+      errorCode: "judged_no",
+      judgment: { outcome: "no", reason: "急いでいない", question: "急ぎか", fields: ["event.after.title"], input: { data, untrusted: [], truncated: [] }, model: "claude-haiku-5-5", attempts: 1, costUsd: 0.00007, decidedAt: "1970-01-01T00:00:01.000Z" },
+      untrusted: ["judgment.reason", "judgment.input.data"],
+    })
+    const plain = (await call("POST", "/hooks", { definition, enabled: true })).body.hook
+    const ran = await call("POST", `/hooks/${plain.id}/run`, { eventId: event })
+    const again = await call("GET", `/executions/${encodeURIComponent(ran.body.execution.id)}`)
+    expect(Object.keys(again.body.execution)).not.toContain("judgment")
+    expect(Object.keys(again.body.execution)).not.toContain("untrusted")
+  })
 })

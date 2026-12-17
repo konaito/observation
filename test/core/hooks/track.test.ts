@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { dispatch } from "../../../src/core/hooks/dispatch"
 import { LIMITED_DEFAULT_MS, LIMITED_MAX_MS, LIMITED_MIN_MS } from "../../../src/core/hooks/classify"
-import { SENDS_PER_TICK, sendDue } from "../../../src/core/hooks/send"
+import { PARALLEL_SENDS, SENDS_PER_TICK, sendDue } from "../../../src/core/hooks/send"
 import { createHook, deleteHook, retryExecution } from "../../../src/core/hooks/store"
 import {
   acceptedRun,
@@ -141,6 +141,12 @@ function deferred<T>() {
   const promise = new Promise<T>((r) => (resolve = r))
   return { promise, resolve }
 }
+// 1つの Hook の実行は1件ずつ送る。ほかの送り手が空振りした取る文も、1回の tick の数に入る
+const SENT_PER_TICK_FOR_ONE_HOOK = SENDS_PER_TICK - (PARALLEL_SENDS - 1)
+async function sendAll(w: { send: () => Promise<void> }, count: number): Promise<void> {
+  for (let i = 0; i < Math.ceil(count / SENT_PER_TICK_FOR_ONE_HOOK); i++) await w.send()
+}
+
 async function until(condition: () => boolean): Promise<void> {
   for (let i = 0; i < 1000 && !condition(); i++) await new Promise((r) => setTimeout(r, 0))
   if (!condition()) throw new Error("待った条件にならなかった")
@@ -652,7 +658,7 @@ describe("相手の応答がおかしいとき", () => {
     })
     await w.hook()
     for (let i = 0; i <= ODD.length; i++) w.event()
-    for (let i = 0; i < 2; i++) await w.send()
+    await sendAll(w, ODD.length + 1)
     expect(w.executions().map((e) => e.run_id)).toEqual([...ODD.map(([name]) => name), "good"])
     w.clock.t += MINUTE
     await w.track()
@@ -679,7 +685,7 @@ describe("相手の応答がおかしいとき", () => {
     const w = world({ accept: () => json(runOf({ id: ids[n++] })), read: () => json(runOf({ state: "done" })) })
     await w.hook()
     for (const _ of ids) w.event()
-    for (let i = 0; i < 2; i++) await w.send()
+    await sendAll(w, ids.length)
     w.clock.t += MINUTE
     await w.track()
     const pathnames = w.calls.filter((c) => c.method === "GET").map((c) => new URL(c.url))
@@ -711,7 +717,7 @@ describe("相手の応答がおかしいとき", () => {
     })
     await w.hook()
     for (let i = 0; i < CHECKS_PER_TICK + 1; i++) w.event()
-    for (let i = 0; i < 2; i++) await w.send()
+    await sendAll(w, CHECKS_PER_TICK + 1)
     w.clock.t += MINUTE
     const reading = w.track()
     await until(() => w.gets().length === CHECKS_PER_TICK)

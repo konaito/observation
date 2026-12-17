@@ -8,6 +8,10 @@ import { createHook, deleteHook, updateHook } from "../src/core/hooks/store"
 import { CHECKS_PER_TICK } from "../src/core/hooks/track"
 import type { HookDefinition, Track } from "../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../src/core/interventions"
+import { promptBytes } from "../src/core/judge"
+import { JUDGMENTS_PER_TICK } from "../src/core/judgment"
+import { JUDGMENT_INPUT_KEPT_MS } from "../src/core/retention"
+import { AI_LIMITS } from "../src/judges/settings"
 import type { HookEnv } from "../src/server/hook-env"
 import { tick } from "../src/server/tick"
 import { CATCH_UP_EVERY_MS } from "../src/sources/github/catch-up"
@@ -100,6 +104,7 @@ const STAGES: [name: string, sql: string][] = [
   ["dispatch", "SELECT max(id) AS m FROM observation_events"],
   ["waiting", "e.status = 'waiting' AND e.due_at <= ?"],
   ["send", "RETURNING id, hook_id"],
+  ["judge", "AND e.status <> 'waiting' LIMIT"],
 ]
 const SQL_OF = Object.fromEntries(STAGES)
 /** 送り終わり、読む時刻の来た実行 */
@@ -110,6 +115,30 @@ const addDueRun = (db: Database, id: string, hook: string, now: number, event = 
     )
     .run(id, hook, event, now, '{"target":"notify","method":"POST","path":"/jobs","headers":{},"body":null,"acceptStatus":[]}')
 const hasSql = (sql: string) => (statements: Statement[]) => statements.some((s) => s.sql.includes(sql))
+
+const AI_ORIGIN = "https://ai.example.com"
+const AI_KEY = "sk-ai-0123456789"
+const AI_ENV = {
+  AI_SETTINGS: JSON.stringify({ provider: "anthropic", model: "claude-haiku-5-5", baseUrl: AI_ORIGIN, price: { inputPerMTok: 0.1, outputPerMTok: 0.5 }, limits: AI_LIMITS }),
+  AI_API_KEY: AI_KEY,
+}
+const aiAnswer = (match: boolean) =>
+  Response.json({ id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: JSON.stringify({ match, reason: "理由" }) }], stop_reason: "end_turn", usage: { input_tokens: 500, output_tokens: 40 } })
+/** 判定を待つ実行と、その判定の行 */
+function addJudging(db: Database, id: string, hook: string, now: number, createdAt = now) {
+  const data = { "event.after.title": TITLE }
+  db.prepare(
+    "INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, created_at, updated_at) VALUES (?1, ?2, 1, 1, 0, 'waiting', 0, 3, ?3, ?3, ?4, ?4)",
+  ).run(id, hook, now + DAY, createdAt)
+  db.prepare("INSERT INTO judgments (execution_id, hook_id, hook_version, event_id, state, input, request, attempts, due_at, created_at, updated_at) VALUES (?1, ?2, 1, 1, 'queued', ?3, ?4, 0, ?5, ?5, ?5)").run(
+    id,
+    hook,
+    JSON.stringify({ question: "急ぎか", data, untrusted: [], truncated: [], bytes: promptBytes(data), prompt: "v1" }),
+    '{"target":"notify","method":"POST","path":"/m","headers":{},"body":null,"acceptStatus":[]}',
+    createdAt,
+  )
+}
+const judged = definitionOf({ name: "判定", conditions: [{ path: "judgment.match", op: "eq", value: true, judge: { question: "急ぎか", fields: ["event.after.title"] } }] })
 
 test("Cron は毎分で、ファイルの既定の export が tick を呼ぶ", async () => {
   const { db, env, clock } = world()
@@ -237,7 +266,7 @@ describe("頼んだ仕事の結果（Phase 3）", () => {
 describe("段の失敗", () => {
   test.each(STAGES)("%s が例外を投げても、ほかの段は動き、ログと last_error に段の名前と理由を残す", async (name, sql) => {
     const { db, env, clock, binding, batches, logs } = world(() => new Response("{}"))
-    await addHook(db, clock.now, definitionOf())
+    addJudging(db, "judging", await addHook(db, clock.now, definitionOf()), clock.now)
     addDueRun(db, "due", await addHook(db, clock.now, tracked, false), clock.now)
     const DB = failing(binding, hasSql(sql), () => new Error(`D1_ERROR: 落ちた ${SECRET}`))
     await tick(env({ DB, WATCHES: watchesOf(1) }), clock.now)
@@ -288,9 +317,12 @@ describe("段の失敗", () => {
   })
 })
 
-// 設計8.2の表の、どの段も最も多く読み書きする1回の tick
-test("1回の tick の batch は、全部の段が上限まで動き、失敗も書くときに48回で、外への要求も50回に収まる", async () => {
-  const { db, env, clock, binding, sent } = world((url) => (url.includes("/w") ? new Response(`{"n":${Math.random()}}`) : url.includes("/jobs/") ? Response.json({ state: "asking", ask: "どちら" }) : new Response("ok")))
+// 設計8.2の表の、どの段も最も多く読み書きする1回の tick。判定の段の数は docs/design/phase-5-ai.md の12章
+test("1回の tick の batch は、全部の段が上限まで動き、失敗も書くときに46回で、外への要求も50回に収まる", async () => {
+  const { db, env: envOf, clock, binding, sent, logs } = world((url) =>
+    url.startsWith(AI_ORIGIN) ? aiAnswer(true) : url.includes("/w") ? new Response(`{"n":${Math.random()}}`) : url.includes("/jobs/") ? Response.json({ state: "asking", ask: "どちら" }) : new Response("ok"),
+  )
+  const env = (over: Partial<HookEnv> = {}) => envOf({ ...AI_ENV, ...over })
   const start = clock.now
   const needsAll = { conditions: [{ path: "event.payload.issue.number", op: "exists" }, { path: "resource.state", op: "exists" }, { path: "resource.detail.labels", op: "contains", value: "bug" }] satisfies HookDefinition["conditions"] }
   await addHook(db, start, definitionOf(needsAll))
@@ -331,6 +363,8 @@ test("1回の tick の batch は、全部の段が上限まで動き、失敗も
   for (let i = 0; i <= CHECKS_PER_TICK; i++) addDueRun(db, `run${i}`, asks, start, 1)
   db.prepare("INSERT INTO interventions (id, execution_id, kind, status, created_at, expires_at) VALUES ('run0:review', 'run0', 'review', 'pending', ?1, ?1)").run(start)
   db.exec(`UPDATE hooks SET next_run_at = ${start} WHERE next_run_at IS NOT NULL`)
+  const judging = await addHook(db, start, { ...judged, trigger: { event: "none" } })
+  for (let i = 0; i <= JUDGMENTS_PER_TICK; i++) addJudging(db, `judging${i}`, judging, start)
 
   let results = 0
   const ran: Statement[][] = []
@@ -340,22 +374,75 @@ test("1回の tick の batch は、全部の段が上限まで動き、失敗も
     binding,
     (statements) => {
       ran.push(statements)
-      return hasSql("UPDATE jobs SET position = ?")(statements) || (hasSql("response_excerpt = ?3")(statements) && ++results === 8)
+      return hasSql("UPDATE jobs SET position = ?")(statements) || (hasSql("response_excerpt = ?3")(statements) && ++results === SENDS_PER_TICK)
     },
     () => new Error("落ちた"),
   )
   await tick(env({ DB, WATCHES: watchesOf(3) }), clock.now)
 
-  expect(sent.filter((s) => s.url.endsWith("/m")).length).toBe(8)
+  expect(sent.filter((s) => s.url.endsWith("/m")).length).toBe(SENDS_PER_TICK)
   const starts = [...STAGES.map(([name, sql]) => [name, ran.findIndex(hasSql(sql))] as const), ["失敗", ran.findIndex(hasSql("last_error = excluded.last_error"))] as const]
   const counts = starts.map(([name, at], i) => [name, (starts[i + 1]?.[1] ?? ran.length) - at])
-  expect(Object.fromEntries([["印", starts[0][1]], ...counts])).toEqual({ 印: 1, "catch-up": 2, schedule: 2, poll: 8, track: 2, dispatch: 9, waiting: 5, send: 18, 失敗: 1 })
-  expect(ran.length).toBe(48)
+  expect(Object.fromEntries([["印", starts[0][1]], ...counts])).toEqual({ 印: 1, "catch-up": 2, schedule: 2, poll: 8, track: 2, dispatch: 9, waiting: 5, send: 14, judge: 2, 失敗: 1 })
+  expect(ran.length).toBe(46)
+  expect(sent.filter((s) => s.url.startsWith(AI_ORIGIN)).length).toBe(JUDGMENTS_PER_TICK)
+  expect(statuses(db).filter((status) => status === "waiting").length).toBeGreaterThan(0)
+  expect(logs.join()).not.toContain(AI_KEY)
 
   expect(sent.filter((s) => s.url.includes("/jobs/")).length).toBe(CHECKS_PER_TICK)
   expect(typesOf(db, "execution").length).toBe(CHECKS_PER_TICK)
   expect(typesOf(db, "intervention").filter((t) => t === "intervention.expired").length).toBe(1)
-  expect(sent.length - sentBefore).toBe(3 + CHECKS_PER_TICK + SENDS_PER_TICK)
+  expect(sent.length - sentBefore).toBe(3 + CHECKS_PER_TICK + SENDS_PER_TICK + JUDGMENTS_PER_TICK)
   // Polling の上限は、1回の tick で Poller が宣言できる要求の数の合計
-  expect(POLL_REQUESTS_PER_TICK + CHECKS_PER_TICK + SENDS_PER_TICK).toBe(48)
+  expect(POLL_REQUESTS_PER_TICK + CHECKS_PER_TICK + SENDS_PER_TICK + JUDGMENTS_PER_TICK).toBe(48)
+})
+
+describe("AI の判定（Phase 5）", () => {
+  test("Event の届いた tick で判定待ちを作り、次の tick で AI に聞き、true ならその次の tick で送る。鍵は AI にだけ送り、ログと D1 に残さない", async () => {
+    const { db, env, clock, sent, logs } = world((url) => (url.startsWith(AI_ORIGIN) ? aiAnswer(true) : new Response("ok")))
+    await addHook(db, clock.now, judged)
+    addEvent(db, clock.now)
+    const urls: string[][] = []
+    for (let i = 0; i < 3; i++) {
+      const from = sent.length
+      await tick(env(AI_ENV), clock.now)
+      urls.push(sent.slice(from).map((s) => new URL(s.url).origin + new URL(s.url).pathname))
+      clock.now += MINUTE
+    }
+    expect(urls).toEqual([[], [`${AI_ORIGIN}/v1/messages`], ["https://notify.example.com/m"]])
+    const ai = sent.find((s) => s.url.startsWith(AI_ORIGIN))
+    expect(ai?.headers.get("authorization") ?? ai?.headers.get("x-api-key")).toContain(AI_KEY)
+    expect(JSON.parse(ai?.body ?? "{}").messages[0].content).toContain(TITLE)
+    expect(sent.filter((s) => !s.url.startsWith(AI_ORIGIN)).some((s) => JSON.stringify(Object.fromEntries(s.headers as unknown as Iterable<[string, string]>)).includes(AI_KEY))).toBe(false)
+    expect(db.query("SELECT state, outcome, model FROM judgments").all()).toEqual([{ state: "done", outcome: "yes", model: "claude-haiku-5-5" }])
+    const everything = (db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(({ name }) => JSON.stringify(db.query(`SELECT * FROM "${name}"`).all()))
+    expect(everything.join() + logs.join()).not.toContain(AI_KEY)
+  })
+
+  test("唯一の Hook を止めた次の tick で、判定待ちを AI に聞かずに cancelled で閉じ、送る要求を消す", async () => {
+    const { db, env, clock, sent } = world((url) => (url.startsWith(AI_ORIGIN) ? aiAnswer(true) : new Response("ok")))
+    const hook = await addHook(db, clock.now, judged)
+    addEvent(db, clock.now)
+    await tick(env(AI_ENV), clock.now)
+    expect(db.query("SELECT state FROM judgments").all()).toEqual([{ state: "queued" }])
+    expect(await updateHook(sqliteExecutor(db), hook, { version: 1, enabled: false, createdBy: null }, clock.now)).toMatchObject({ ok: true })
+    clock.now += MINUTE
+    await tick(env(AI_ENV), clock.now)
+    expect(db.query("SELECT state, outcome, request, cost_nusd FROM judgments").all()).toEqual([{ state: "done", outcome: "cancelled", request: null, cost_nusd: null }])
+    expect(statuses(db)).toEqual(["cancelled"])
+    expect(sent.filter((s) => s.url.startsWith(AI_ORIGIN))).toEqual([])
+  })
+
+  test("判定の記録の input と reason は30日で消える。AI の設定を外した導入先でも、30日と1時間を過ぎた次の tick で消し、その後の tick では判定の段は何も読まない", async () => {
+    const { db, env, clock, batches } = world()
+    const hook = await addHook(db, clock.now, definitionOf())
+    addJudging(db, "old", hook, clock.now, clock.now - JUDGMENT_INPUT_KEPT_MS - 60 * MINUTE - 1)
+    db.exec("UPDATE judgments SET state = 'done', outcome = 'no', reason = '理由', finished_at = created_at")
+    db.exec("UPDATE executions SET status = 'skipped', error_code = 'judged_no'")
+    await tick(env(), clock.now)
+    expect(db.query("SELECT input, reason, outcome FROM judgments").all()).toEqual([{ input: null, reason: null, outcome: "no" }])
+    const from = batches.length
+    await tick(env(), clock.now + MINUTE)
+    expect(batches.slice(from).some(hasSql(SQL_OF.judge))).toBe(false)
+  })
 })
