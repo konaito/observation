@@ -6,7 +6,7 @@ import { pathTo } from "../../src/server/screen/nav"
 import { renderScreen } from "../../src/server/screen/page"
 import { Notice, Outside, Time, Title } from "../../src/server/screen/parts"
 import type { SecretPresence, SecretState } from "../../src/server/screen/secrets"
-import { readSettings, type AccessRow, type HookName, type Missing, type SettingsEnv, type SettingsView, type SourceRow, type TargetRow, type TokenRow } from "../../src/server/screen/settings"
+import { readSettings, type AccessRow, type AiState, type AiView, type HookName, type Missing, type SettingsEnv, type SettingsView, type SourceRow, type TargetRow, type TokenRow } from "../../src/server/screen/settings"
 import type { Tone } from "../../src/server/screen/words"
 
 const Status: FC<{ tone?: Tone; children?: Child }> = ({ tone, children }) => (
@@ -53,7 +53,7 @@ const Failure: FC<{ error: string | null | undefined }> = ({ error }) => (error 
 
 const sourceName = ({ id, name }: SourceRow) => (name === undefined ? id : `${id}:${name}`)
 
-const ACCESS_WORDS: Record<AccessRow["key"], string> = { teamDomain: "チームのドメイン", aud: "aud" }
+const ACCESS_WORDS: Record<AccessRow["key"], string> = { teamDomain: "チームのドメイン", aud: "aud", mcp: "/mcpのaud" }
 
 type MissingCells = { name: string; state: string; what: Child; word: string; detail: Child; fix: Child }
 
@@ -135,6 +135,28 @@ function cellsOf(missing: Missing): MissingCells {
         fix: <PutSecret name={secret.name} />,
       }
     }
+    case "ai-stopped":
+      return {
+        name: "ai",
+        state: "stopped",
+        what: "AIの判定",
+        word: "止まった",
+        detail: (
+          <>
+            {stopWord(missing.reason)} <Time at={missing.at} />
+          </>
+        ),
+        fix: "設定のaiかAI_API_KEYを直してデプロイすると、次の処理で動き直す",
+      }
+    case "ai-settings":
+      return {
+        name: "ai",
+        state: "absent",
+        what: "AIの判定の設定",
+        word: "無い",
+        detail: <Users hooks={missing.hooks} watches={[]} />,
+        fix: "設定にaiを書いてデプロイするか、Hookを止める",
+      }
     case "access":
       return {
         name: missing.access.key,
@@ -322,6 +344,75 @@ const Secrets: FC<{ secrets: SecretPresence[]; lacking: Set<string> }> = ({ secr
   </section>
 )
 
+const AI_STATES: Record<AiState, { word: string; tone?: Tone }> = {
+  ready: { word: "動いている", tone: "good" },
+  "no-key": { word: "AI_API_KEYが無いか、形が違うので動かない", tone: "bad" },
+  stopped: { word: "止まった", tone: "bad" },
+  paused: { word: "相手が混んでいるので待っている", tone: "bad" },
+  limited: { word: "1日の上限に達した", tone: "bad" },
+}
+
+/** 1回の額は0.0001ドルより小さいことがある */
+const dollars = (nusd: number) => `${Number((nusd / 1e9).toFixed(6))}ドル`
+
+const AiJudge: FC<{ ai: AiView | null }> = ({ ai }) => (
+  <section data-testid="ai" data-state={ai?.state ?? "unconfigured"}>
+    <h3>AIの判定</h3>
+    {ai === null ? (
+      <p class="note">設定していない。使うときは、設定のaiとAI_API_KEYの両方を入れる</p>
+    ) : (
+      <>
+        <p class="note">変えるのは、設定のaiとAI_API_KEY。回数と額は、直近24時間で数える</p>
+        <table class="kv">
+          <tbody>
+            <tr>
+              <th scope="row">状態</th>
+              <td>
+                <Status tone={AI_STATES[ai.state].tone}>{AI_STATES[ai.state].word}</Status>
+                {ai.state === "stopped" && ai.usage.stopped !== null && (
+                  <>
+                    {" "}
+                    {stopWord(ai.usage.stopped.reason)} <Time at={ai.usage.stopped.at} />
+                  </>
+                )}
+                {ai.state === "paused" && (
+                  <>
+                    （<Time at={ai.usage.pausedUntil} />まで）
+                  </>
+                )}
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">モデル</th>
+              <td>
+                <Title text={ai.model} />
+              </td>
+            </tr>
+            <tr data-ai="calls" data-count={ai.usage.calls} data-limit={ai.limits.callsPerDay}>
+              <th scope="row">回数</th>
+              <td>
+                {ai.usage.calls}回。上限は{ai.limits.callsPerDay}回、1つのHookは{ai.limits.callsPerHookPerDay}回
+              </td>
+            </tr>
+            <tr data-ai="test-calls" data-count={ai.usage.testCalls} data-limit={ai.limits.testCallsPerDay}>
+              <th scope="row">そのうち試した回数</th>
+              <td>
+                {ai.usage.testCalls}回。上限は{ai.limits.testCallsPerDay}回
+              </td>
+            </tr>
+            <tr data-ai="cost" data-nusd={ai.usage.costNusd} data-limit={ai.limits.usdPerDay}>
+              <th scope="row">額</th>
+              <td>
+                {dollars(ai.usage.costNusd)}。上限は{ai.limits.usdPerDay}ドル
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </>
+    )}
+  </section>
+)
+
 const TOKEN_WORDS: Record<TokenRow["key"], string> = { apiClientIds: "/api/を読むトークン", hookClientIds: "Hookと実行のトークン", eventClients: "Eventを送るトークン" }
 
 const Access: FC<Pick<SettingsView, "access" | "tokens">> = ({ access, tokens }) => (
@@ -330,11 +421,12 @@ const Access: FC<Pick<SettingsView, "access" | "tokens">> = ({ access, tokens })
     <p class="note">変えるのは、設定のaccess</p>
     <table class="kv">
       <tbody>
-        {access.map(({ key, present }) => (
+        {access.map(({ key, present, optional }) => (
           <tr data-access={key} data-state={present ? "present" : "absent"}>
             <th scope="row">{ACCESS_WORDS[key]}</th>
             <td>
-              <Status tone={present ? undefined : "bad"}>{present ? "ある" : "無い"}</Status>
+              <Status tone={present || optional ? undefined : "bad"}>{present ? "ある" : "無い"}</Status>
+              {key === "mcp" && !present && "。/mcpは使えない。使うときは、設定のaccess.mcpに書く"}
             </td>
           </tr>
         ))}
@@ -350,8 +442,8 @@ const Access: FC<Pick<SettingsView, "access" | "tokens">> = ({ access, tokens })
 )
 
 export const GET = defineHandler(async (c) => {
-  const { exec, deps } = screenOf(c)
-  const view = await readSettings(exec, c.env as SettingsEnv, deps.targets)
+  const { exec, deps, now } = screenOf(c)
+  const view = await readSettings(exec, c.env as SettingsEnv, deps.targets, now)
   return renderScreen(
     c,
     { title: "設定", screen: "settings" },
@@ -366,6 +458,7 @@ export const GET = defineHandler(async (c) => {
       <Sources sources={view.sources} observing={view.observing} />
       <Targets targets={view.targets} />
       <Secrets secrets={view.secrets} lacking={new Set(view.missing.flatMap((item) => (item.kind === "secret" ? [item.secret.name] : [])))} />
+      <AiJudge ai={view.ai} />
       <Access access={view.access} tokens={view.tokens} />
     </>,
   )
