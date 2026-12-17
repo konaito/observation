@@ -8,7 +8,7 @@ import { filterOf, listPath, readExecutionList, RUN_STATES, STATUSES, type Execu
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen } from "../../../src/server/screen/page"
 import { Problems, Time, Title, visibleText } from "../../../src/server/screen/parts"
-import { errorWord, executionTone, executionWord, isJudging, runTone, runWord } from "../../../src/server/screen/words"
+import { errorWord, executionTone, executionWord, filterWord, isJudging, runTone, runWord } from "../../../src/server/screen/words"
 
 const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }> = ({ filter, hooks, problems }) => (
   <form method="get" action="/executions" class="inline-form" data-testid="filters">
@@ -40,7 +40,7 @@ const Filters: FC<{ filter: ListFilter; hooks: HookName[]; problems: Problem[] }
         <option value="">すべて</option>
         {STATUSES.map((status) => (
           <option value={status} selected={status === filter.status}>
-            {executionWord({ status, approval: null, judging: false })}
+            {filterWord(status)}
           </option>
         ))}
       </select>

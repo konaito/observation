@@ -57,6 +57,9 @@ export const isJudging = (state: ExecutionState): boolean => ("judging" in state
 export const executionWord = (state: ExecutionState): string =>
   isJudging(state) ? "AIの判定待ち" : state.status === "waiting" && state.approval === "pending" ? "承認待ち" : EXECUTION[state.status]
 
+/** /executions の絞り込みは status の値で引くので、waiting を選ぶと承認待ちと判定待ちの実行も出る */
+export const filterWord = (status: ExecutionStatus): string => (status === "waiting" ? "待っている（時刻、承認、AIの判定）" : EXECUTION[status])
+
 export const executionTone = (status: ExecutionStatus): Tone | undefined => (status === "sent" ? "good" : status === "failed" ? "bad" : undefined)
 
 export const runWord = (state: RunState): string => RUN[state]

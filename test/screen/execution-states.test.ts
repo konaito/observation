@@ -8,7 +8,7 @@ import * as overview from "../../routes/(screen)/overview"
 import { startFakeAi } from "../../scripts/fake-ai"
 import { dispatch, prepareWaiting } from "../../src/core/hooks/dispatch"
 import { sendDue } from "../../src/core/hooks/send"
-import { createHook, readExecution, updateHook } from "../../src/core/hooks/store"
+import { createHook, readExecution, retryExecution, updateHook } from "../../src/core/hooks/store"
 import type { ExecutionStatus, HookDefinition } from "../../src/core/hooks/types"
 import { respond } from "../../src/core/interventions"
 import { runJudgments } from "../../src/core/judgment"
@@ -78,6 +78,11 @@ function world(aiUrl = "http://127.0.0.1:9") {
     async stop(hookId: string) {
       const stopped = await updateHook(exec, hookId, { version: 1, enabled: false, createdBy: null }, at)
       if (!stopped.ok) throw new Error(stopped.error)
+    },
+    /** 承認の要る宛先に変えた後のやり直しは approval を true にした targets で渡す */
+    async retry(executionId: string, targets = deps.targets) {
+      const retried = await retryExecution(exec, executionId, at, targets)
+      if (!retried.ok) throw new Error(retried.error)
     },
     async reject(executionId: string) {
       const answered = await respond(exec, `${executionId}:approval`, { decision: "reject", text: null, respondedBy: null }, at)
@@ -258,4 +263,56 @@ test("1度でも送り始めた実行には、後で取り消しても期限が�
     }
     expect(await sentOf(w, id)).toEqual({ status, started: true, unsent: null, text: "", request: true, link: false })
   }
+})
+
+test("「時刻を待っている」の選択肢は、承認待ちと判定待ちも出ると読める。3つの待ちの行は、それぞれの言葉のまま", async () => {
+  const w = world()
+  const ids = [await w.fire(await w.hook({ delayMinutes: 60 })), await w.fire(await w.hook({ target: "guarded" })), await w.fire(await w.hook({ question: QUESTION }))]
+  const html = await w.html("/executions?status=waiting")
+  expect(ids.map((id) => wordIn(html, id))).toEqual(["時刻を待っている", "承認待ち", "AIの判定待ち"])
+  expect(textsIn(html, "#filter-status option[selected]")).toEqual(["待っている（時刻、承認、AIの判定）"])
+  expect(textsIn(await w.html("/executions"), "#filter-status option")).toEqual(["すべて", "待っている（時刻、承認、AIの判定）", "次の処理で送る", "送っている", "送った", "失敗", "送らなかった", "取り消した", "期限切れ"])
+})
+
+const attemptsIn = async (w: World, id: string) => textsIn(await w.html(pathOf(id)), '[data-testid="response"] td')[2]
+
+test("組み立てられなかった要求は、失敗になる前から送らないと書く。失敗した後も、送った回数は0回", async () => {
+  const w = world()
+  const now = await w.fire(await w.hook({ body: "{{event.after.none}}" }))
+  const delayed = await w.fire(await w.hook({ delayMinutes: 60, body: "{{event.after.none}}" }))
+  w.later(HOUR)
+  await w.prepare()
+  for (const id of [now, delayed]) {
+    expect(await sentOf(w, id)).toEqual(unsent("pending", "template", "送らない。要求を組み立てられなかった（template）。次の処理で失敗にする"))
+    expect(await attemptsIn(w, id)).toBe("0回（多くて3回）")
+  }
+  await w.send()
+  for (const id of [now, delayed]) {
+    expect(await sentOf(w, id)).toEqual(unsent("failed", "template", "送らなかった。要求を組み立てられなかった（template）", { started: true }))
+    expect([(await readExecution(w.exec, id))!.attempts, await attemptsIn(w, id)]).toEqual([1, "0回（多くて3回）"])
+  }
+})
+
+const headingOf = async (w: World, id: string) => textsIn(await w.html(pathOf(id)), '[data-testid="sent"] > h3')[0]
+
+test("まだ送り始めていない実行の見出しは「送る要求」。送り始めた実行と、送らないと決まった実行は「送った要求」のまま", async () => {
+  const w = world()
+  const asked = await w.fire(await w.hook({ target: "guarded" }))
+  const timed = await w.fire(await w.hook({ delayMinutes: 60 }))
+  const judging = await w.fire(await w.hook({ question: QUESTION }))
+  const broken = await w.fire(await w.hook({ body: "{{event.after.none}}" }))
+  const flaky = await w.fire(await w.hook())
+  const shown = async (ids: string[]) => Promise.all(ids.map((id) => headingOf(w, id)))
+  expect(await shown([asked, timed, judging, flaky, broken])).toEqual(["送る要求", "送る要求", "送る要求", "送る要求", "送った要求"])
+  w.answers(503)
+  await w.send()
+  expect(await shown([flaky, asked, broken])).toEqual(["送った要求", "送る要求", "送った要求"])
+  const [refused, again] = [await w.fire(await w.hook()), await w.fire(await w.hook())]
+  w.answers(400)
+  await w.send()
+  expect(await shown([refused, again])).toEqual(["送った要求", "送った要求"])
+  await w.retry(refused)
+  await w.retry(again, { notify: { origin: "https://notify.example.com", approval: true }, guarded: { origin: "https://guarded.example.com", approval: true } })
+  expect([(await readExecution(w.exec, refused))!.status, (await readExecution(w.exec, again))!.approval]).toEqual(["pending", "pending"])
+  expect(await shown([refused, again])).toEqual(["送る要求", "送る要求"])
 })

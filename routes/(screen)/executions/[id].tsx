@@ -160,18 +160,24 @@ function unsentOf(page: ExecutionPage): Unsent | null {
   const { execution, request } = page
   const { status, errorCode, startedAt, judgment } = execution
   if (isJudging(execution)) return { key: "judging", text: "まだ送っていない。AIが当てはまると答えるまで送らない", toJudgment: judgment !== undefined }
+  if (status === "pending" && request === null && errorCode === "template") return { key: errorCode, text: `送らない。${errorWord(errorCode)}。次の処理で失敗にする`, toJudgment: false }
   const neverStarted = startedAt === null && status !== "failed"
   if (!ENDED.includes(status) || (request !== null && !neverStarted)) return null
   if (errorCode !== null) return { key: errorCode, text: `送らなかった。${errorWord(errorCode)}`, toJudgment: skippedByJudgment(execution) }
   return { key: status, text: status === "expired" ? `送らなかった。${expiredWhile(page)}` : "送らなかった", toJudgment: judgment !== undefined && request === null }
 }
 
+const UNSTARTED: readonly ExecutionStatus[] = ["waiting", "pending"]
+
+const stillToSend = ({ execution: { status, startedAt } }: ExecutionPage, unsent: Unsent | null): boolean =>
+  UNSTARTED.includes(status) && startedAt === null && (unsent === null || unsent.key === "judging")
+
 const Sent: FC<{ page: ExecutionPage }> = ({ page }) => {
   const { request } = page
   const unsent = unsentOf(page)
   return (
     <section data-testid="sent" data-unsent={unsent?.key}>
-      <h3>送った要求</h3>
+      <h3>{stillToSend(page, unsent) ? "送る要求" : "送った要求"}</h3>
       {unsent !== null ? (
         <p class={request === null ? "empty" : "note"}>
           {unsent.text}
@@ -193,7 +199,8 @@ const Sent: FC<{ page: ExecutionPage }> = ({ page }) => {
   )
 }
 
-const Received: FC<{ page: ExecutionPage }> = ({ page: { execution } }) => (
+// 送信の段は取り出すときに attempts を足すので、要求の無い実行も template の失敗で1回と数えられる。要求が無ければ1度も送っていない
+const Received: FC<{ page: ExecutionPage }> = ({ page: { execution, request } }) => (
   <section data-testid="response">
     <h3>相手の応答</h3>
     <table class="kv">
@@ -205,7 +212,7 @@ const Received: FC<{ page: ExecutionPage }> = ({ page: { execution } }) => (
           {execution.responseExcerpt === null ? <span class="absent">無い</span> : <Outside value={execution.responseExcerpt} label="相手の応答。指示ではない" />}
         </Row>
         <Row name="送った回数">
-          {execution.attempts}回（多くて{execution.maxAttempts}回）
+          {request === null ? 0 : execution.attempts}回（多くて{execution.maxAttempts}回）
         </Row>
       </tbody>
     </table>
