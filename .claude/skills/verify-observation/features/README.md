@@ -12,6 +12,6 @@
 | yonabe ラベルで Yonabe に PR を頼む（条件、やり直し、yonabe_requests、/item の表、PR を結ぶ） | [yonabe.md](yonabe.md) | yonabe-local.sh、minimal-local.sh（設定が無いとき）、executions-local.sh（Hook に移すとき） |
 | Event をきっかけに要求を送る（Hook、承認、クールダウン、`/api/hooks`、`/api/executions`、`/api/interventions`、`POST /api/events`、watch） | [hooks.md](hooks.md) | hooks-local.sh、executions-local.sh（サービストークンの権限） |
 | 頼んだ仕事の結果を読み、人の答えを待つ（`track`、`execution.*`、介入、`yonabe.hook`） | [executions.md](executions.md) | executions-local.sh |
-| 画面で答え、Hook を動かす（`/inbox`、`/overview`、`/hooks`、`/executions`、`/settings`、POST の守り、敵対的な値、390 の幅） | [screens.md](screens.md) | screens-local.sh |
+| 画面で答え、Hook を動かす（`/inbox`、`/overview`、`/hooks`、`/executions`、`/events`、`/resources`、`/settings`、POST の守り、敵対的な値、390 の幅） | [screens.md](screens.md) | screens-local.sh |
 | 前の版と新しい版の比べ（webhook の応答、画面、API、既存の6表） | [SKILL.md の replay-compare.sh](../SKILL.md#replay-comparesh) | replay-compare.sh |
 | GitHub 以外の外部サービスの観測（Gmail、Calendar、議事録、freee、Slack、`/webhook/<id>`、`/api/sources`） | [sources.md](sources.md) | sources-local.sh（本物のサービスと Access の Bypass は手で） |

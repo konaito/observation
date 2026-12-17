@@ -235,6 +235,8 @@ bun scripts/backfill-core.ts --remote --apply
 | `/overview` | Hooks and sources that have stopped, recent failures, and how many requests are in each state |
 | `/hooks` | Your [hooks](#hooks). Create one from a sample, check it against past events, and turn it on. You can also stop, change and delete hooks |
 | `/executions` | The requests your hooks sent. Open one to see the request and the answer. You can retry one that failed |
+| `/events` | The events that arrived. You can filter them by `source` and `type`. Open one to see its contents and the hooks it set off. You can also start a new hook from it |
+| `/resources` | The things you observe (issues, mail, calendar events and so on) in their current state. You can search them by title. Open one to see what it is linked to and its recent events. You can add and remove links yourself |
 | `/settings` | Which settings and secrets are missing, and how to fix that. It also shows your sources, targets and Access settings. It only reads, and for a secret it shows only whether it is there |
 
 Times on the pages are in Japan time (UTC+9).
@@ -245,6 +247,7 @@ These rules apply to the pages from `/inbox` down:
 - They accept writes only from themselves. A form on another site gets 403, and so does a request that does not say where it came from, even from a browser where you are logged in. They do not open inside a frame on another site
 - They use no JavaScript, and block all scripts and outside images. If your Cloudflare zone uses Web Analytics, the script that Cloudflare adds is blocked too, and the browser console shows one error. The pages work the same
 - A notice that it is your turn can open the page for your answer. A hook made from the sample "人の番を知らせる" (tell me when it is my turn) in `/hooks/new` sends the URL of that page in its body
+- On the page of one resource, you can link it to another. This is for links that the data itself does not hold, such as a meeting and the project it was about. Only a person on this page can add or remove a link. Service tokens and `/mcp` cannot. You can remove only the links that a person added. Each change is kept as a `manual.relation.added` or `manual.relation.removed` event with the email of the person who made it, and a hook can act on those events
 - They have been tested in Chrome only. For phones, that was Chrome at a width of 390. They have not been tested in Safari on an iPhone
 
 ## API

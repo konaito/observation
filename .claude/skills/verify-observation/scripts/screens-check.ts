@@ -43,15 +43,15 @@ check("question", "画面で打った答えが、/messages へそのまま1回�
 check("question", "相手の仕事が、答えの後に終わりまで進む", (f) => [f.resumed, f.after], [["queued", "succeeded"], { messages: 1, events: ["execution.succeeded"], run: "succeeded" }])
 
 const SENDERS = ["crossSite", "sameSite", "typed", "crossSiteOrigin", "otherOrigin", "otherPort", "nullOrigin", "nothing"]
-const refusedAll = { answer: 403, create: 403, stop: 403, retry: 403 }
+const refusedAll = { answer: 403, create: 403, stop: 403, retry: 403, relate: 403, unrelate: 403 }
 check("forge", "【受け入れ条件10】ほかのサイトと、送り主の分からない POST が、どの画面でも 403", (f) => f.refused, Object.fromEntries(SENDERS.map((s) => [s, refusedAll])))
 check("forge", "断った POST で、D1 のどの表も変わらず、何も送らない", (f) => [f.wrote, f.waiting, f.calls], [false, "pending", 0])
-check("forge", "送り主の header だけを自分の画面の物に替えると、同じ要求が通る", (f) => f.allowed, { create: 303, answer: 303, made: 1, decision: "approve", stop: 303, enabled: 0 })
+check("forge", "送り主の header だけを自分の画面の物に替えると、同じ要求が通る", (f) => f.allowed, { create: 303, answer: 303, made: 1, decision: "approve", stop: 303, enabled: 0, relate: [303, 303], related: ["related"] })
 
 check("token", "JWT の無い要求には、どの画面も開かない", (f) => all(f.screens.nobody, 403), [true, []])
 check("token", "人の JWT では、どの画面も開く", (f) => all(f.screens.person, 200), [true, []])
 for (const [name, label] of [["read", "読むトークン"], ["hook", "Hook のトークン"], ["event", "Event のトークン"], ["other", "一覧に無いトークン"]]) {
-  check("token", `【受け入れ条件10】${label}では、画面の GET も POST も 403`, (f) => [all(f.screens[name], 403), f.posts[name]], [[true, []], [403, 403]])
+  check("token", `【受け入れ条件10】${label}では、画面の GET も POST も 403`, (f) => [all(f.screens[name], 403), f.posts[name]], [[true, []], times(4, 403)])
 }
 check("token", "【受け入れ条件10】どのトークンも、API から介入に答えられない", (f) => all(f.respond, 403), [true, []])
 check("token", "【受け入れ条件10】読むトークンは Hook を作れない。Hook のトークンは作れる", (f) => [f.readCreates, f.hookCreates], [403, 201])
@@ -63,17 +63,29 @@ const ROOT = ["nobody", "person", "proposer", "read", "hook", "event", "other"]
 const AGENTS = ["reader", "otherMail", "proposer", "mail"]
 const each = (names: string[], value: unknown) => Object.fromEntries(names.map((name) => [name, value]))
 check("token", "【受け入れ条件10】/mcp は、/mcp のアプリの JWT だけで開く。画面と API のアプリの JWT では、人でも 403", (f) => [f.mcp.root, f.mcp.own], [each(ROOT, [403, null]), each(AGENTS, [200, 15])])
-check("token", "【受け入れ条件10】/mcp のアプリの JWT では、人と同じメールでも、画面も API も 403", (f) => [Object.keys(f.mcp.outside), values(f.mcp.outside).map((codes: F) => [Object.keys(codes).length >= 33, all(codes, 403)])], [AGENTS, times(4, [true, [true, []]])])
+check("token", "【受け入れ条件10】/mcp のアプリの JWT では、人と同じメールでも、画面も API も 403", (f) => [Object.keys(f.mcp.outside), values(f.mcp.outside).map((codes: F) => [Object.keys(codes).length >= 39, all(codes, 403)])], [AGENTS, times(4, [true, [true, []]])])
 check("token", "【受け入れ条件10】提案の権限の無い呼び手は、Hook を読めて、作る、直す、試す、止めることはできない", (f) => f.mcp.proposes, each(["reader", "otherMail"], { create: false, update: false, test: false, pause: false, read: true }))
 check("token", "提案の権限のある呼び手が作った Hook は止まったままで、人の画面に AI の案として出る", (f) => f.mcp.proposed, { create: true, enabled: 0, by: "mcp:mcp-proposer.access", update: true, test: true, shown: 1, pause: true, paused: 0, stillStopped: 0 })
 check("token", "断った要求で、D1 のどの表も変わらない", (f) => f.wrote, false)
+check("token", "人が画面で関連を1つ足し、前からある関連を外すと、その人のメールが Event に残る", (f) => f.relation, { codes: [303, 303], events: [["manual.relation.added", "one@example.com"], ["manual.relation.removed", "one@example.com"]], left: ["related"] })
 check("token", "人が画面で承認すると、その人のメールが介入に残り、画面に出る", (f) => f.person, { status: 303, row: { status: "resolved", decision: "approve", text: null, responded_by: "one@example.com" }, closed: { "data-testid": "closed", "data-status": "resolved", "data-decision": "approve" }, named: true, answerable: false })
+
+const edge = (f: F, over: F = {}) => Object.values({ other: f.ids.to, type: "related", origin: "manual.person", direction: "out", known: "true", ...over })
+check("relate", "相手の画面から写した id で関連を足すと、行と Event が1つずつ増え、両方の画面に出る", (f) => [f.ids.copied, f.empty, f.added], (f: F) => [f.ids.to, { edges: [], rows: 0, events: 0 }, { status: 303, edges: [edge(f)], removers: 1, fromOther: [edge(f, { other: f.ids.from, direction: "in" })], removersThere: 0, rows: 1, events: 1 }])
+check("relate", "同じ関連をもう一度足しても、行も Event も増えない", (f) => f.again, { status: 303, rows: 1, events: 1 })
+check("relate", "関連を足したことが、Hook のきっかけになる。送るのは1回だけ", (f) => f.told, (f: F) => [{ to: f.ids.to }])
+check("relate", "無い相手、自分自身、形の違う type は 400 で、打った値を残し、D1 を変えない", (f) => f.refused, { codes: [400, 400, 400], problems: [["toId"], ["toId"], ["type"]], kept: "github:example/relate#999999", wrote: false })
+check("relate", "外すと行が消え、Event が1つ増える", (f) => f.removed, { status: 303, edges: [], rows: 0, events: 2 })
+check("relate", "住所で埋めた関連は、開いただけでは書かず、人が押すと書く", (f) => [f.offered, f.taken], (f: F) => [{ known: "true", filled: "true", wrote: false }, { status: 303, edges: [edge(f, { type: "blocks" })], rows: 1, events: 3 }])
+check("relate", "Event に、どこからどこへ、どの type かが残り、/events にも出る", (f) => [f.events, f.listed], (f: F) => [[["added", "related"], ["removed", "related"], ["added", "blocks"]].map(([change, type]) => ({ type: `manual.relation.${change}`, from: true, after: { toId: f.ids.to, type }, depth: 0 })), 3])
 
 const SAFE = { scripts: 0, handlers: [], schemes: [], hidden: [] }
 check("hostile", "敵対的な値の Event から、承認した要求が1回ずつ届き、残りは承認待ちのまま", (f) => [values(f.worlds).length, values(f.worlds)], [4, times(4, { calls: 1, sent: "sent", waiting: "pending" })])
-check("hostile", "どの画面も 200 で開き、敵対的な値が実際に出ている", (f) => [values(f.pages).length >= 22, values(f.pages).filter((p: F) => p.codes.join() !== "200,200" || !p.elements).length, Object.entries(f.pages).filter(([, p]: [string, any]) => !p.carried).map(([name]) => name)], [true, 0, []])
+check("hostile", "どの画面も 200 で開き、敵対的な値が実際に出ている", (f) => [values(f.pages).length >= 30, values(f.pages).filter((p: F) => p.codes.join() !== "200,200" || !p.elements).length, Object.entries(f.pages).filter(([, p]: [string, any]) => !p.carried).map(([name]) => name)], [true, 0, []])
 check("hostile", "ふつうの値の画面と、要素と属性の並びが同じ", (f) => Object.entries(f.pages).flatMap(([name, p]: [string, any]) => (p.difference === null ? [] : [[name, p.difference]])), [])
 check("hostile", "script、外の画像、on の属性、http と https のほかの URL、向きを変える文字が、どの画面にも無い", (f) => values(f.pages).map((p: F) => p.dangers), (f: F) => times(values(f.pages).length, SAFE))
+check("hostile", "住所に書いた敵対的な値も、文字のまま出る", (f) => f.queried, each(["to", "unknown", "q", "type", "source"], { carried: true, dangers: SAFE }))
+check("hostile", "見えない文字を含む id の関連も、外すボタンでその1つだけが外れる", (f) => f.unrelated, { status: 303, gone: [true], left: 3 })
 check("hostile", "設定の画面は秘密の値をある、無いだけで出し、値の続いた6文字も出さない", (f) => f.secrets, { state: ["present"], used: times(2, ["token", "present"]), windows: 22, shown: [] })
 check("hostile", "相手の応答に返ってきた値も、実行に残っている", (f) => all(f.echoed, true), [true, []])
 check("hostile", "打った定義に入れた値は、入力欄の中の文字のまま返る", (f) => f.typed, { status: 400, dangers: SAFE, textareas: 1 })
@@ -81,7 +93,7 @@ check("hostile", "打った定義に入れた値は、入力欄の中の文字�
 check("phone", "/ のナビは、いまの3つの後に「自分の番」の入口がある", (f) => [f.entry.width, f.entry.nav], [390, [["/?state=open", null], ["/?state=all", null], ["/stats", null], ["/inbox", "inbox-entry"]]])
 check("phone", "入口を押して /inbox へ移り、1件を開いて承認すると、答えた結果が出る", (f) => [f.arrived, f.opened, f.done, f.kept], (f: F) => ["/inbox", true, [f.id, "approve"], "approve"])
 check("phone", "本物のブラウザの承認で、1回だけ送る", (f) => f.calls, [{ method: "POST", path: "/phone/ok", authorized: true }])
-check("phone", "390 の幅で、どの画面も横にはみ出さない", (f) => [f.measured.length >= 14, f.measured.filter((m: F) => m.width !== 390 || m.scrollWidth > m.width || m.screen === null).map((m: F) => [m.name, m.width, m.scrollWidth])], [true, []])
+check("phone", "390 の幅で、どの画面も横にはみ出さない", (f) => [f.measured.length >= 18, f.measured.filter((m: F) => m.width !== 390 || m.scrollWidth > m.width || m.screen === null).map((m: F) => [m.name, m.width, m.scrollWidth])], [true, []])
 check("phone", "どの画面のボタンも、横に画面の中にある", (f) => [f.measured.filter((m: F) => m.buttons > 0).length >= 6, f.measured.filter((m: F) => m.outside.length > 0).map((m: F) => [m.name, m.outside])], [true, []])
 check("phone", "1件を開いたとき、答える2つのボタンが画面の中にあり、高さが 44px 以上", (f) => { const item = f.measured.find((m: F) => m.name === "inbox-item"); return item.sticky.map((b: F) => [b.top >= 0, b.bottom <= item.height, b.height >= 44]) }, times(2, [true, true, true]))
 

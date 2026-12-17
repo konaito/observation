@@ -70,9 +70,20 @@ async function asked(hookId: string, repo: string, title: string): Promise<{ id:
 const inbox = (id: string) => `/inbox/${enc(id)}`
 const waitingIds = (page: Page) => elementsIn(page.html, testid("intervention")).map((e) => e.attributes["data-id"])
 
+const resourceOf = (eventId: number): string => one("SELECT resource_id AS id FROM observation_events WHERE id = ?", eventId).id
+const resourceAt = (id: string) => `/resources/${enc(id)}`
+/** data-id に書いた id の、セレクタに書ける頭。敵対的な id は、引用符と HTML を含む */
+const headOf = (id: string) => /^[\w:/#-]+/.exec(id)![0]
+/** 人が書いた関連の行と、それを書いた記録の数 */
+const relations = () => ({
+  rows: rows("SELECT from_id, to_id, type FROM resource_relations WHERE origin = 'manual.person' ORDER BY from_id, to_id, type"),
+  events: rows("SELECT type, resource_id, actor, after, depth FROM observation_events WHERE type LIKE 'manual.relation.%' ORDER BY id"),
+})
+const relate = async (from: string, to: string, type = "related"): Promise<Page> => press(await open(resourceAt(from)), { name: "do", value: "add" }, { to, type })
+
 const { SCREENS } = (await import(`${app}/src/server/screen/nav.ts`)) as { SCREENS: { name: string; ready: boolean }[] }
 /** 1つの場面の物が出る画面を開くための id */
-type World = { hook: string; event: number; intervention: string; execution: string; watch?: string }
+type World = { hook: string; event: number; intervention: string; execution: string; resource: string; watch?: string }
 /** rows は、同じ画面に並ぶ物のうちのその物の行。あれば行だけを、無ければ画面の全体を比べる */
 type ScreenPath = { screen: string; name: string; path(w: World): string; rows?(w: World): string[] }
 const PAGES: ScreenPath[] = [
@@ -87,6 +98,10 @@ const PAGES: ScreenPath[] = [
   { screen: "hooks", name: "Hook の1件", path: (w) => `/hooks/${w.hook}` },
   { screen: "executions", name: "実行の一覧", path: () => "/executions", rows: (w) => [`tr[data-id="${w.execution}"]`] },
   { screen: "executions", name: "実行の1件", path: (w) => `/executions/${enc(w.execution)}` },
+  { screen: "events", name: "Event の一覧", path: () => "/events", rows: (w) => [`tr[data-id="${w.event}"]`] },
+  { screen: "events", name: "Event の1件", path: (w) => `/events/${w.event}` },
+  { screen: "resources", name: "Resource の一覧", path: () => "/resources", rows: (w) => [`tr[data-id^="${headOf(w.resource)}"]`] },
+  { screen: "resources", name: "Resource の1件", path: (w) => resourceAt(w.resource) },
   { screen: "settings", name: "設定", path: () => "/settings", rows: (w) => [`[data-source="watch:${w.watch}"]`, `${testid("targets")} [data-hook="${w.hook}"]`] },
 ]
 
@@ -339,6 +354,10 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       // やり直しのボタンは失敗した実行にだけ出るので、同じ形の要求を組み立てる
       retry: { method: "POST", path: `/executions/${enc(waiting.execution)}`, fields: { do: "retry" } },
     }
+    const [from, to] = [resourceOf(waiting.event), resourceOf((await webhook({ repo: "example/forge", title: "関連の相手" })).eventId!)]
+    const related = await land(await relate(from, to, "kept"))
+    posts.relate = pressed(related, { name: "do", value: "add" }, { to })
+    posts.unrelate = pressed(related, { name: "do", value: "remove" })
     const other = "https://elsewhere.example"
     const senders: Record<string, Record<string, string>> = {
       crossSite: { ...SAME_ORIGIN, "sec-fetch-site": "cross-site" },
@@ -367,7 +386,53 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.allowed.decision = interventionOf(waiting.id).decision
     f.allowed.stop = (await submit(posts.stop)).status
     f.allowed.enabled = hookRow(id).enabled
+    f.allowed.relate = [(await submit(posts.relate)).status, (await submit(posts.unrelate, { origin: SAME_ORIGIN.origin })).status]
+    f.allowed.related = relations().rows.filter((r) => r.from_id === from).map((r) => r.type)
     clear(id)
+  },
+
+  async relate(f) {
+    const [from, to] = [resourceOf((await webhook({ repo: "example/relate", title: "会議の記録" })).eventId!), resourceOf((await webhook({ repo: "example/relate", title: "案件" })).eventId!)]
+    const start = relations().events.length
+    const state = () => ({ rows: relations().rows.filter((r) => r.from_id === from || r.to_id === from).length, events: relations().events.length - start })
+    const edges = (page: Page) => elementsIn(page.html, testid("relation")).map(({ attributes: a }) => [a["data-other"], a["data-type"], a["data-origin"], a["data-direction"], a["data-known"]])
+    const removers = (page: Page) => elementsIn(page.html, testid("remove-relation")).length
+    // 人は、相手の画面に出ている id を写して打つ
+    const copied = elementsIn((await open(resourceAt(to))).html, testid("resource-id"))[0].text
+    f.ids = { from, to, copied }
+    f.empty = { edges: edges(await open(resourceAt(from))), ...state() }
+    const hook = await makeHook({ sample: "event", type: ISSUE, target: "notify" }, (d) => ({ ...issueHook("relate", "/relate/ok")(d), trigger: { event: "manual.relation.added" }, conditions: [{ path: "event.resourceId", op: "eq", value: from }], action: { ...d.action, path: "/relate/ok", body: { to: "{{event.after.toId}}" } } }))
+
+    const added = await relate(from, copied)
+    const shown = await land(added)
+    const other = await open(resourceAt(to))
+    f.added = { status: added.status, edges: edges(shown), removers: removers(shown), fromOther: edges(other), removersThere: removers(other), ...state() }
+    f.again = { status: (await relate(from, copied)).status, ...state() }
+    await settle(hook)
+    await ticks(2)
+    f.told = received("/relate").map((r) => r.body)
+
+    const before = tables()
+    const wrong = await relate(from, "github:example/relate#999999")
+    const self = await relate(from, from)
+    const shape = await relate(from, copied, "Not A Type")
+    f.refused = { codes: [wrong.status, self.status, shape.status], problems: [wrong, self, shape].map((page) => elementsIn(page.html, `${testid("problems")} [data-path]`).map((e) => e.attributes["data-path"])), kept: pressed(wrong, { name: "do", value: "add" }).fields.to, wrote: tables() !== before }
+
+    const removed = await press(shown, { name: "do", value: "remove" })
+    f.removed = { status: removed.status, edges: edges(await land(removed)), ...state() }
+
+    const still = tables()
+    const offered = await open(`${resourceAt(from)}?to=${enc(to)}&type=blocks`)
+    const candidate = the(offered, "candidate")
+    f.offered = { known: candidate?.["data-known"], filled: candidate?.["data-filled"], wrote: tables() !== still }
+    const taken = await press(offered, { name: "do", value: "add" })
+    f.taken = { status: taken.status, edges: edges(await land(taken)), ...state() }
+
+    f.events = relations().events.slice(start).map(({ type, resource_id, after, depth }) => ({ type, from: resource_id === from, after: JSON.parse(after), depth }))
+    const listed = await open("/events?source=manual&type=manual.relation.*")
+    f.listed = elementsIn(listed.html, `${testid("events")} tbody tr`).filter((e) => e.text.includes("会議の記録")).length
+    await land(await press(await open(resourceAt(from)), { name: "do", value: "remove" }))
+    clear(hook)
   },
 
   async hostile(f) {
@@ -377,7 +442,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const hooks: string[] = []
     for (const [name, { text, url }] of Object.entries(WORLDS)) {
       const at = `hostile-${name}`
-      const event = (key: string) => ({ type: pushed, deduplicationKey: `${at}-${key}`, actor: text, resource: { type: text, externalId: `${key}/${text}`, title: text, state: text, data: { [text]: text, url } }, after: { title: text, world: name, url, deep: { [text]: [text, url] } }, payload: { [text]: text, url } })
+      const event = (key: string) => ({ type: pushed, deduplicationKey: `${at}-${key}`, actor: text, resource: { type: text, externalId: `${at}-${key}/${text}`, title: text, state: text, data: { [text]: text, url } }, after: { title: text, world: name, url, deep: { [text]: [text, url] } }, payload: { [text]: text, url } })
       const send = async (kind: (typeof KINDS)[number], key: string): Promise<number> => {
         if (kind === "issue") return (await webhook({ repo: `example/${at}`, title: text, url, delivery: `${at}-${key}` })).eventId!
         await must("POST", "/api/events", event(`pushed-${key}`))
@@ -399,7 +464,8 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
         await settle(hook)
         await press(await open(inbox(`${hook}:${sent}:approval`)), { name: "decision", value: "approve" })
         await settle(hook)
-        worlds[`${name}-${kind}`] = { hook, event: waiting, intervention: `${hook}:${waiting}:approval`, execution: `${hook}:${sent}`, watch: name }
+        worlds[`${name}-${kind}`] = { hook, event: waiting, intervention: `${hook}:${waiting}:approval`, execution: `${hook}:${sent}`, resource: resourceOf(waiting), watch: name }
+        await land(await relate(resourceOf(waiting), resourceOf(sent)))
         f.worlds[`${name}-${kind}`] = { calls: callsOf("dest", `/${at}-${kind}`).length, sent: executionOf(hook, sent).status, waiting: executionOf(hook, waiting).approval }
       }
     }
@@ -422,6 +488,24 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
           carried: parts(evil).every((part) => elementsIn(b.html, part).some((e) => e.text.includes("alert(1)") || Object.values(e.attributes).some((v) => v.includes("alert(1)")))),
         }
       }
+    // 住所に書いた値も、その画面に出る
+    const evil = worlds["evil-pushed"]
+    f.queried = {}
+    for (const [name, path] of Object.entries({
+      to: `${resourceAt(evil.resource)}?to=${enc(resourceOf(evil.event))}&type=${enc(EVIL)}`,
+      unknown: `${resourceAt(evil.resource)}?to=${enc(EVIL)}`,
+      q: `/resources?q=${enc(EVIL)}`,
+      type: `/events?type=${enc(EVIL)}`,
+      source: `/events?source=${enc(EVIL)}`,
+    })) {
+      const page = await open(path)
+      f.queried[name] = { carried: page.html.includes("alert(1)"), dangers: dangersIn(page.html) }
+    }
+    // id に見えない文字があっても、外すボタンはその関連だけを外す
+    const before = relations().rows
+    const removed = await press(await open(resourceAt(evil.resource)), { name: "do", value: "remove" })
+    const after = relations().rows
+    f.unrelated = { status: removed.status, gone: before.filter((r) => !after.some((a) => a.from_id === r.from_id)).map((r) => r.from_id === evil.resource), left: after.filter((r) => Object.values(worlds).some((w) => w.resource === r.from_id)).length }
     const settings = await open("/settings")
     const windows = [...Object.values(SECRETS.notify), ...Object.values(SECRETS.guarded)].flatMap((value) => Array.from({ length: value.length - 5 }, (_, i) => value.slice(i, i + 6)))
     f.secrets = {
@@ -473,7 +557,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.calls = received("/phone", "guarded").map(({ method, path, authorized }) => ({ method, path, authorized }))
     f.kept = interventionOf(waiting.id).decision
     for (const [i, { screen, path }] of PAGES.entries()) {
-      browse("open", `${base}${path({ hook: id, event: waiting.event, intervention: left.id, execution: waiting.execution })}`)
+      browse("open", `${base}${path({ hook: id, event: waiting.event, intervention: left.id, execution: waiting.execution, resource: resourceOf(waiting.event) })}`)
       measure(`${String(i + 1).padStart(2, "0")}-${screen}`)
     }
     browse("close")
@@ -484,7 +568,8 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const id = await makeHook({ sample: "approval", target: "guarded" }, issueHook("token", "/token/ok"))
     const first = await asked(id, "token", "人が承認する分")
     const second = await asked(id, "token", "残す分")
-    Object.assign(f, { hook: id, approve: first.id, world: { hook: id, event: second.event, intervention: second.id, execution: second.execution } })
+    Object.assign(f, { hook: id, approve: first.id, other: resourceOf(first.event), world: { hook: id, event: second.event, intervention: second.id, execution: second.execution, resource: resourceOf(second.event) } })
+    await land(await relate(resourceOf(second.event), resourceOf(first.event), "kept"))
   },
   // DEV_NO_AUTH の無い設定で立て直した後。毎分の処理の口も JWT を求めるので、tick は呼ばない
   async "token:after"(f) {
@@ -505,8 +590,12 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const create = pressed(filled, { name: "do", value: "create" }, { definition: typed({ ...definitionIn(filled), name: "トークンが作る Hook" }) })
     const definition = { ...definitionIn(filled), name: "トークンが API で作る Hook" }
 
+    const own = await open(resourceAt(world.resource))
+    const add = pressed(own, { name: "do", value: "add" }, { to: String(f.other) })
+    const remove = pressed(own, { name: "do", value: "remove" })
+
     const before = tables()
-    const resource = enc(String(one("SELECT resource_id AS id FROM observation_events WHERE id = ?", world.event).id))
+    const resource = enc(world.resource)
     const READS = {
       hooks: "/api/hooks",
       hook: `/api/hooks/${world.hook}`,
@@ -532,7 +621,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       const headers = await tokenOf(name)
       actAs(headers)
       f.screens[name] = await codes()
-      f.posts[name] = [(await submit(answer)).status, (await submit(create)).status]
+      f.posts[name] = [(await submit(answer)).status, (await submit(create)).status, (await submit(add)).status, (await submit(remove)).status]
       f.respond[name] = (await api("POST", `/api/interventions/${enc(f.approve)}/respond`, { decision: "approve" }, headers)).status
       f.reads[name] = {}
       for (const [what, path] of Object.entries(READS)) f.reads[name][what] = (await api("GET", path, undefined, headers)).status
@@ -557,6 +646,8 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       for (const [what, path] of Object.entries(READS)) outside[what] = (await api("GET", path, undefined, headers)).status
       outside.answer = (await submit(answer)).status
       outside.create = (await submit(create)).status
+      outside.relate = (await submit(add)).status
+      outside.unrelate = (await submit(remove)).status
       outside.respond = (await api("POST", `/api/interventions/${enc(f.approve)}/respond`, { decision: "approve" }, headers)).status
       outside.addHook = (await api("POST", "/api/hooks", { definition }, headers)).status
       outside.push = (await api("POST", "/api/events", pushed, headers)).status
@@ -578,6 +669,8 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const approved = await submit(answer)
     const closed = await open(inbox(f.approve))
     f.person = { status: approved.status, row: interventionOf(f.approve), closed: the(closed, "closed"), named: elementsIn(closed.html, testid("closed")).some((e) => e.text.includes("one@example.com")), answerable: has(closed, "answer") }
+    const written = relations().events.length
+    f.relation = { codes: [(await submit(add)).status, (await submit(remove)).status], events: relations().events.slice(written).map((e) => [e.type, e.actor]), left: relations().rows.filter((r) => r.from_id === world.resource).map((r) => r.type) }
 
     const proposer = await accessHeaders(AGENTS.proposer, MCP_AUD)
     const created = await tool(proposer, "create_hook", { definition: proposal })

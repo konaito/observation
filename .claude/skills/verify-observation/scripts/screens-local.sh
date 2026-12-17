@@ -3,14 +3,12 @@
 # 版を一時ディレクトリに出し、空の D1、偽の Yonabe、偽の宛先、偽の Cloudflare Access、開発サーバーを立て、画面のフォームと tick で動かす。
 # 流すのは screens-drive.ts、判定は screens-check.ts。phone だけは agent-browser で本物のブラウザを使う。
 set -euo pipefail
-SCENES="make fail approve question forge hostile phone"
+SCENES="make fail approve question forge relate hostile phone"
 TOKEN="token"
-MISSING="relate"
 usage() {
   echo "usage: screens-local.sh [--only <場面>[,<場面>…]] [版]"
   echo "  版はコミット（ref）か、git の作業ツリーのディレクトリ。既定はこの台本のある作業ツリーで、まだコミットしていない変更も写す"
   echo "  場面: $SCENES $TOKEN"
-  echo "  まだ無い場面: ${MISSING}（関連を足して外す画面 /resources/:id が無い）"
 }
 ONLY=""
 VERSION=""
@@ -24,7 +22,6 @@ while [ $# -gt 0 ]; do
 done
 WANTED="${ONLY//,/ }"
 for s in $WANTED; do
-  case " $MISSING " in *" $s "*) echo "場面 $s はまだ無い" >&2; exit 2 ;; esac
   case " $SCENES $TOKEN " in *" $s "*) ;; *) echo "場面 $s は無い" >&2; usage >&2; exit 2 ;; esac
 done
 [ -n "$WANTED" ] || WANTED="$SCENES $TOKEN"
