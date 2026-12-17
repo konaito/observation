@@ -491,6 +491,7 @@ describe("/overview", () => {
     const html = await response.text()
     const attributes = (name: string) => elementsIn(html).flatMap(({ attributes }) => (attributes[name] ? [attributes] : []))
     expect(attributes("data-hook").map((a) => a["data-hook"])).toEqual(["h_auto"])
+    expect(attributes("data-hook").map((a) => a["data-reason"])).toEqual(["consecutive_failures"])
     expect(attributes("data-source").map((a) => [a["data-source"], a["data-state"]])).toEqual([
       ["mail", "stopped"],
       ["mail2", "failing"],
