@@ -211,8 +211,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.own = { state: the(own, "hook-state")?.["data-state"], reason: the(own, "stopped")?.["data-reason"] }
     const overview = await open("/overview")
     f.overview = {
-      // 理由の元の値は data 属性に無いので、行の文の中の値で見る
-      hook: elementsIn(overview.html, `${testid("stopped-hooks")} [data-hook="${id}"]`).map((e) => e.text.includes("consecutive_failures")),
+      hook: elementsIn(overview.html, `${testid("stopped-hooks")} [data-hook="${id}"]`).map((e) => e.attributes["data-reason"]),
       failures: elementsIn(overview.html, `${testid("failures")} tbody tr[data-status="failed"]`).filter((e) => e.attributes["data-id"].startsWith(`${id}:`)).length,
       calm: has(overview, "calm"),
     }

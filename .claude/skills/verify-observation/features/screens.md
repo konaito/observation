@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `/inbox` | 答えを待つ介入の一覧。ナビの「自分の番」に数が出る | `[data-testid=waiting]`、行の `data-kind` と `data-status` |
 | `/inbox/:id` | 送るもの、答えるとどうなるか、答えるボタン | `data-open`、`[data-testid=request]`、`[data-testid=closed]` の `data-decision` |
-| `/overview` | 止まっている Hook と Source、直近の失敗、状態ごとの数 | `[data-testid=stopped-hooks]` の `data-hook`、`[data-testid=failures]`、`[data-testid=calm]` |
+| `/overview` | 止まっている Hook と Source、直近の失敗、状態ごとの数 | `[data-testid=stopped-hooks]` の `data-hook` と `data-reason`、`[data-testid=failures]`、`[data-testid=calm]` |
 | `/hooks`、`/hooks/new`、`/hooks/:id` | 作る、確かめる、試す、有効にする、止める、直す、消す | `[data-testid=hook-state]` の `data-state`、`[data-testid=stopped]` の `data-reason`、`[data-testid=try-result]` の `data-sends` |
 | `/executions`、`/executions/:id` | 絞り込み、送った要求と相手の応答、やり直し | `data-status`、`data-run-state`、`[data-testid=reason]` の `data-error-code` |
 

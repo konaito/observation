@@ -24,7 +24,7 @@ check("make", "【受け入れ条件5】始めから終わりまで、同じ開�
 
 check("fail", "401 が3回続くと、Hook が止まる", (f) => [f.stopped, f.overviewBefore], [{ enabled: 0, reason: "consecutive_failures", failures: 3, calls: 3 }, 0])
 check("fail", "Hook の1件に、止まった理由が出る", (f) => f.own, { state: "auto-stopped", reason: "consecutive_failures" })
-check("fail", "概要に、止まった Hook と理由と、失敗した実行が出る", (f) => f.overview, { hook: [true], failures: 3, calm: false })
+check("fail", "概要に、止まった Hook と理由と、失敗した実行が出る", (f) => f.overview, { hook: ["consecutive_failures"], failures: 3, calm: false })
 check("fail", "失敗した実行の画面に、HTTP の番号と理由が出る", (f) => f.failed, { state: "failed", code: "rejected", http: ["401"] })
 check("fail", "Hook が止まっている間は、やり直すボタンを出さず、送っても 409 で断る", (f) => f.whileStopped, { offered: false, status: 409, refused: true, calls: 3 })
 check("fail", "有効にしてからやり直すと、同じ鍵で1回だけ送り直し、202 で終わる", (f) => f.retried, { codes: [303, 303], early: 3, titles: ["失敗1", "失敗2", "失敗3", "失敗1"], sameKey: true, state: "sent", http: ["202"], hook: "enabled", overview: 0 })
