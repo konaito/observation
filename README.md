@@ -234,7 +234,7 @@ bun scripts/backfill-core.ts --remote --apply
 | `/inbox` | Your turn: what is [waiting for a person](#waiting-for-a-person). Open one to see the request it is about to send and what your answer will do, then answer |
 | `/overview` | Hooks and sources that have stopped, recent failures, and how many requests are in each state. If you set up the AI judgment and it is not running, it shows why |
 | `/hooks` | Your [hooks](#hooks). Create one from a sample, check it against past events, and turn it on. You can also stop, change and delete hooks |
-| `/executions` | The requests your hooks sent. Open one to see the request and the answer. You can retry one that failed |
+| `/executions` | The requests your hooks sent. Open one to see the request and the answer. The request is headed "送る要求" (request to send) or "送った要求" (request sent), and the [design](docs/design/phase-6-dashboard.md) (in Japanese, 3.3) has the rule. You can retry one that failed |
 | `/events` | The events that arrived. You can filter them by `source` and `type`. Open one to see its contents and the hooks it set off. You can also start a new hook from it |
 | `/resources` | The things you observe (issues, mail, calendar events and so on) in their current state. You can search them by title. Open one to see what it is linked to and its recent events. You can add and remove links yourself |
 | `/settings` | Which settings and secrets are missing, and how to fix that. It also shows your sources, targets, AI judgment and Access settings. For the AI judgment, it shows whether it is running, and the calls and cost of the last 24 hours. It only reads, and for a secret it shows only whether it is there |
