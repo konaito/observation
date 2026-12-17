@@ -65,6 +65,10 @@ export function formsIn(html: string): Form[] {
     .on("input", {
       element(e) {
         const type = e.getAttribute("type") ?? "text"
+        if (type === "checkbox") {
+          if (e.hasAttribute("checked") && !e.hasAttribute("disabled")) add({ form: owner(e), name: e.getAttribute("name") ?? "", value: e.hasAttribute("value") ? value(e) : "on", button: false })
+          return
+        }
         if (!["hidden", "text", "number", "search"].includes(type)) throw new Error(`type=${type} の input の送り方を決めていない`)
         add({ form: owner(e), name: e.getAttribute("name") ?? "", value: value(e), button: false })
       },

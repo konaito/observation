@@ -1,5 +1,7 @@
 // /hooks/:id: 1つの Hook を見て、有効にする、止める、試す、1回送る、直す、消す（docs/design/phase-6-dashboard.md の8.4と8.5）
 import type { Context } from "hono"
+import type { Executor } from "../../../src/core/types"
+import type { AiEnv } from "../../../src/server/screen/ai"
 import type { FC } from "hono/jsx"
 import { defineHandler } from "void"
 import type { HookVersion } from "../../../src/core/hooks/store"
@@ -14,34 +16,40 @@ import {
   definitionText,
   DefinitionField,
   Differences,
+  hasJudge,
   hookState,
   hostOf,
   proposedByAi,
   readHookPage,
+  readTrial,
   readTyped,
   RecentExecutions,
   Reading,
   State,
   together,
+  trialRefusal,
   TryResults,
   typedProblems,
   type Checked,
   type HookPage,
+  type Trial,
 } from "../../../src/server/screen/hooks"
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen, seeOther } from "../../../src/server/screen/page"
 import { Notice, Problems, Time, Title, visibleText } from "../../../src/server/screen/parts"
-import { conditionAt, differences, readDefinition } from "../../../src/server/screen/reading"
+import { differences, readDefinition } from "../../../src/server/screen/reading"
 import { executionWord } from "../../../src/server/screen/words"
 
 type Status = 200 | 400 | 404 | 409 | 413
 type Message = { tone?: "good" | "bad"; text: string; link?: { href: string; label: string } }
 type View = { typed: string; version: number; eventId: string; message: Message | null; problems: Problem[]; checked: Checked | null; tried: TryResult[] | null; conflict: HookVersion | null; status: Status }
 
+type Data = HookPage & { trial: Trial | null }
+
 const FORM_ID = "hook"
 const AI_MADE = "AIが作った版である。人はまだ有効にしていない。名前と条件の文もAIが書いた。下の『すること』と『外へ出る値』を見て決める"
 
-const viewOf = (data: HookPage, over: Partial<View> = {}): View => ({
+const viewOf = (data: Data, over: Partial<View> = {}): View => ({
   typed: definitionText(data.hook.definition),
   version: data.hook.version,
   eventId: "",
@@ -65,9 +73,9 @@ const missing = (c: Context) =>
     </div>,
   )
 
-const stoppedWhy = (data: HookPage) => (data.hook.stoppedReason === "consecutive_failures" ? `${data.hook.consecutiveFailures}回続けて失敗した` : data.hook.stoppedReason === "hourly_limit" ? "1時間の上限に達した" : (data.hook.stoppedReason ?? ""))
+const stoppedWhy = (data: Data) => (data.hook.stoppedReason === "consecutive_failures" ? `${data.hook.consecutiveFailures}回続けて失敗した` : data.hook.stoppedReason === "hourly_limit" ? "1時間の上限に達した" : (data.hook.stoppedReason ?? ""))
 
-const Stopped: FC<{ data: HookPage }> = ({ data }) => {
+const Stopped: FC<{ data: Data }> = ({ data }) => {
   const failed = data.executions.find((execution) => execution.status === "failed")
   return (
     <div data-testid="stopped" data-reason={data.hook.stoppedReason ?? undefined}>
@@ -85,7 +93,7 @@ const Stopped: FC<{ data: HookPage }> = ({ data }) => {
   )
 }
 
-const AiMade: FC<{ data: HookPage }> = ({ data }) => {
+const AiMade: FC<{ data: Data }> = ({ data }) => {
   const [current, previous] = data.versions
   const changed = previous === undefined ? [] : differences(previous.definition, current.definition)
   return (
@@ -111,7 +119,30 @@ const Conflict: FC<{ current: HookVersion; message: Message | null }> = ({ curre
   </div>
 )
 
-function HookScreen(props: { data: HookPage; view: View; screen: Screen }) {
+/** 判定の条件があり、設定の ai と鍵がそろうときだけ出す。押せないときも、理由と一緒に出す。描き直しではチェックを外す。押し直すたびに費用がかかるため */
+const JudgeCheck: FC<{ trial: Trial }> = ({ trial }) => {
+  const refusal = trialRefusal(trial)
+  return (
+    <div data-testid="judge-trial" data-state={trial.ai.state} data-left={trial.left.left} data-by={trial.left.by} data-refused={refusal?.key}>
+      <p>
+        <label>
+          <input type="checkbox" name="judge" value="on" form={FORM_ID} disabled={refusal !== null} data-testid="judge-check" /> AIの判定も試す。費用がかかり、きょうの残りは{trial.left.left}回
+        </label>
+      </p>
+      <p class="note">決まった条件が当たった最初の1件だけでAIを呼ぶ。チェックを付けなければ、AIを呼ばない</p>
+      {refusal !== null && (
+        <div data-testid="judge-refusal">
+          <Notice tone="bad">
+            押せない。{refusal.text}
+            {refusal.until !== undefined && <Time at={refusal.until} />}
+          </Notice>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function HookScreen(props: { data: Data; view: View; screen: Screen }) {
   const { data, view, screen } = props
   const { hook, versions, executions, statuses, cancellable } = data
   const current = versions[0]
@@ -201,6 +232,7 @@ function HookScreen(props: { data: HookPage; view: View; screen: Screen }) {
       <section id="try" data-testid="try">
         <h3>試す</h3>
         <p class="note">Eventの番号を空にすると、直近の20件に当てる。試すときは送らない</p>
+        {data.trial !== null && hasJudge(hook.definition) && <JudgeCheck trial={data.trial} />}
         <div class="inline-form">
           <div>
             <label class="field" for="eventId">
@@ -218,7 +250,7 @@ function HookScreen(props: { data: HookPage; view: View; screen: Screen }) {
         <p class="note" data-testid="run-target">
           「条件を見ずに1回送る」はEventの番号が要り、宛先 <Title text={target} />（{host ?? "設定に無い"}）へ本当に送る。{asks ? "承認の要るHookなので、承認待ちになる" : "送るのは次の毎分の処理"}
         </p>
-        {view.tried !== null && <TryResults results={view.tried} condition={(g, k) => conditionAt(hook.definition, g, k)} empty="当てるEventが無い。trigger.eventの綴りか、Eventが届いているかを見る" />}
+        {view.tried !== null && <TryResults results={view.tried} definition={hook.definition} empty="当てるEventが無い。trigger.eventの綴りか、Eventが届いているかを見る" />}
       </section>
       <section id="definition" data-testid="definition-section">
         <h3>定義</h3>
@@ -275,7 +307,7 @@ function HookScreen(props: { data: HookPage; view: View; screen: Screen }) {
   )
 }
 
-const draw = (c: Context, screen: Screen, data: HookPage, view: View) =>
+const draw = (c: Context, screen: Screen, data: Data, view: View) =>
   renderScreen(c, { title: data.hook.definition.name, screen: "hooks", status: view.status }, <HookScreen data={data} view={view} screen={screen} />)
 
 /** フォームの値は文字列で届く。数に直せるものだけ数にし、ほかはそのまま渡して API の検査に任せる */
@@ -285,7 +317,7 @@ const errorOf = (reply: Reply): string => (typeof reply.body.error === "string" 
 const problemsOf = (reply: Reply): Problem[] => typedProblems((reply.body.details as Problem[] | undefined) ?? [])
 const statusOf = (reply: Reply): Status => (reply.status === 404 || reply.status === 409 ? reply.status : 400)
 
-function ranMessage(c: Context, data: HookPage): Message | null {
+function ranMessage(c: Context, data: Data): Message | null {
   const ran = c.req.query("ran")
   const execution = ran === undefined ? undefined : data.executions.find(({ id }) => id === ran)
   if (!execution) return null
@@ -295,9 +327,15 @@ function ranMessage(c: Context, data: HookPage): Message | null {
     : { tone: "good", text: "1回送る実行を作った。次の毎分の処理で送る。", link }
 }
 
+/** 同じ together に載せると、Hook の読み取りと1回の batch になる */
+async function load(c: Context, screen: Screen, x: Executor, id: string, trial = true): Promise<Data | null> {
+  const [page, read] = await Promise.all([readHookPage(x, id, screen.now), trial ? readTrial(x, c.env as AiEnv, screen.deps, id, screen.now) : null])
+  return page && { ...page, trial: read }
+}
+
 export const GET = defineHandler(async (c) => {
   const screen = screenOf(c)
-  const data = await readHookPage(together(screen.exec), c.req.param("id") ?? "", screen.now)
+  const data = await load(c, screen, together(screen.exec), c.req.param("id") ?? "")
   if (!data) return missing(c)
   return draw(c, screen, data, viewOf(data, { message: ranMessage(c, data) }))
 })
@@ -308,8 +346,8 @@ async function act(c: Context, screen: Screen, id: string, form: Form): Promise<
   const typedText = form.get("definition")
   const eventId = form.get("eventId") ?? ""
   const version = numberOr(form.get("version"))
-  const reload = () => readHookPage(x, id, now)
-  const keep = (data: HookPage, over: Partial<View>) => viewOf(data, { typed: typedText ?? definitionText(data.hook.definition), eventId, version: typeof version === "number" ? version : data.hook.version, ...over })
+  const reload = () => load(c, screen, x, id)
+  const keep = (data: Data, over: Partial<View>) => viewOf(data, { typed: typedText ?? definitionText(data.hook.definition), eventId, version: typeof version === "number" ? version : data.hook.version, ...over })
   const refused = async (reply: Reply) => {
     const data = await reload()
     if (!data) return missing(c)
@@ -355,7 +393,11 @@ async function act(c: Context, screen: Screen, id: string, form: Form): Promise<
       return draw(c, screen, data, keep(data, { checked: { definition, lines: readDefinition(definition, deps.targets), results: reply.body.results as TryResult[] } }))
     }
     case "test": {
-      const [data, reply] = await Promise.all([reload(), testHook(x, deps, id, eventId === "" ? {} : { eventId: numberOr(eventId) })])
+      // チェックが付いていれば、残りの回数を AI を呼んだ後に読む。呼ぶ前に読むと、減る前の数を出す
+      const judge = form.get("judge") === "on"
+      const body = { ...(eventId === "" ? {} : { eventId: numberOr(eventId) }), ...(judge && { judge: true }) }
+      const [page, reply] = await Promise.all([load(c, screen, x, id, !judge), testHook(x, deps, id, body)])
+      const data = page && judge ? { ...page, trial: await readTrial(x, c.env as AiEnv, deps, id, deps.now()) } : page
       if (!data) return missing(c)
       if (reply.status !== 200) return draw(c, screen, data, keep(data, { status: statusOf(reply), message: { tone: "bad", text: reply.status === 400 ? "Eventの番号は1以上の整数にする" : errorOf(reply) } }))
       return draw(c, screen, data, keep(data, { tried: reply.body.results as TryResult[] }))
@@ -385,7 +427,7 @@ export const POST = defineHandler(async (c) => {
   const id = c.req.param("id") ?? ""
   const read = await readForm(c)
   if (read.ok) return act(c, screen, id, read.form)
-  const data = await readHookPage(together(screen.exec), id, screen.now)
+  const data = await load(c, screen, together(screen.exec), id)
   if (!data) return missing(c)
   return draw(c, screen, data, viewOf(data, { status: read.status, message: { tone: "bad", text: read.status === 413 ? "送った定義が大きすぎる" : "フォームの形が違う" } }))
 })

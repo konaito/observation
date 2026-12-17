@@ -12,7 +12,7 @@ import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen, seeOther } from "../../../src/server/screen/page"
 import { Notice, Problems, Title, visibleText } from "../../../src/server/screen/parts"
 import { readDefinition } from "../../../src/server/screen/reading"
-import { SAMPLES } from "../../../src/server/screen/samples"
+import { SAMPLES, samplesFor, type Sample } from "../../../src/server/screen/samples"
 
 const COPY = "copy:"
 const NO_EVENT_TYPE = "example.thing.happened"
@@ -34,22 +34,24 @@ function picked(c: Context, screen: Screen, choices: Choices | null): Picked {
   }
 }
 
-function filled(c: Context, pick: Picked, choices: Choices): HookDefinition {
+const samplesOf = (screen: Screen): Sample[] => samplesFor(screen.deps.judge != null)
+
+function filled(c: Context, screen: Screen, pick: Picked, choices: Choices): HookDefinition {
   if (pick.sample.startsWith(COPY) && choices.copied) return { ...choices.copied, name: `${choices.copied.name}の写し` }
-  const sample = SAMPLES.find(({ name }) => name === pick.sample) ?? SAMPLES[0]
+  const sample = samplesOf(screen).find(({ name }) => name === pick.sample) ?? SAMPLES[0]
   const made = sample.make({ event: pick.type, target: pick.target, origin: new URL(c.req.url).origin })
   const resourceId = choices.event?.resourceId ?? null
   return sample.choosesEvent && resourceId !== null ? { ...made, conditions: [{ path: "event.resourceId", op: "eq", value: resourceId }, ...made.conditions] } : made
 }
 
-const SampleForm: FC<{ pick: Picked; choices: Choices; targets: Screen["deps"]["targets"] }> = ({ pick, choices, targets }) => (
+const SampleForm: FC<{ pick: Picked; choices: Choices; samples: Sample[]; targets: Screen["deps"]["targets"] }> = ({ pick, choices, samples, targets }) => (
   <form method="get" class="inline-form" data-testid="sample-form">
     <div>
       <label class="field" for="sample">
         見本
       </label>
       <select id="sample" name="sample">
-        {SAMPLES.map(({ name, label }) => (
+        {samples.map(({ name, label }) => (
           <option value={name} selected={pick.sample === name}>
             {label}
           </option>
@@ -113,7 +115,7 @@ async function page(c: Context, screen: Screen, choices: Choices, typed: Typed, 
         </div>
       )}
       {pick.eventId !== null && choices.event === null && <Notice tone="bad">id が {pick.eventId} のEventは無い。保持期間で消えたかもしれない</Notice>}
-      <SampleForm pick={pick} choices={choices} targets={screen.deps.targets} />
+      <SampleForm pick={pick} choices={choices} samples={samplesOf(screen)} targets={screen.deps.targets} />
       <div class="two">
         <form method="post" data-testid="definition-form">
           {typed.error !== null && (
@@ -152,7 +154,7 @@ export const GET = defineHandler(async (c) => {
   const screen = screenOf(c)
   const sample = c.req.query("sample") ?? ""
   const choices = await readChoices(screen.exec, { copy: sample.startsWith(COPY) ? sample.slice(COPY.length) : null, eventId: positive(c.req.query("event")) })
-  const text = definitionText(filled(c, picked(c, screen, choices), choices))
+  const text = definitionText(filled(c, screen, picked(c, screen, choices), choices))
   return page(c, screen, choices, { text, problems: [], checked: null, error: null }, 200)
 })
 

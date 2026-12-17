@@ -103,3 +103,18 @@ export const SAMPLES: Sample[] = [
     }),
   },
 ]
+
+/** 設定の ai と鍵がそろうときだけ、作る画面に出す（8.2の最後の段落）。7つの見本と分けるのは、鍵の無い導入で select に出さないため */
+export const JUDGE_SAMPLE: Sample = {
+  name: "judge",
+  choosesEvent: true,
+  label: "AIが当てはまると答えたら送る",
+  make: ({ event, target }) => ({
+    name: `${event}のうち、AIが急ぎと答えたものを送る`,
+    trigger: { event },
+    conditions: [{ path: "judgment.match", op: "eq", value: true, judge: { question: "題が、人がすぐに見るべき内容を示しているか", fields: ["event.type", "resource.title"] } }],
+    action: post(target, "/messages", { text: "AIが急ぎと答えた: {{resource.title}}", url: "{{resource.url}}" }),
+  }),
+}
+
+export const samplesFor = (judges: boolean): Sample[] => (judges ? [...SAMPLES, JUDGE_SAMPLE] : SAMPLES)
