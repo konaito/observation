@@ -200,6 +200,10 @@ export const observationEvents = sqliteTable(
     index("observation_events_resource_idx").on(t.resourceId, t.occurredAt),
     // Source ごとの最後に受けた時刻と、保持期間の削除に使う（docs/design/phase-4-sources.md の4.4と9.3）
     index("observation_events_source_received_idx").on(t.source, t.receivedAt),
+    // 実行が書いた Event を引く（docs/design/phase-6-dashboard.md の11.2）。因果の無い Event は索引に入れない
+    index("observation_events_cause_idx")
+      .on(t.causeExecutionId)
+      .where(sql`cause_execution_id IS NOT NULL`),
   ],
 )
 
@@ -297,6 +301,8 @@ export const executions = sqliteTable(
       .where(sql`status IN ('waiting', 'pending', 'sending')`),
     index("executions_started_idx").on(t.startedAt, t.hookId),
     index("executions_hook_idx").on(t.hookId, t.createdAt),
+    // Event で作られた実行を引く（docs/design/phase-6-dashboard.md の11.2）
+    index("executions_event_idx").on(t.eventId),
     // 読み終えた実行を含まない部分索引。問い合わせの側は src/core/hooks/types.ts の CHECKABLE で同じ式を書く
     index("executions_check_idx")
       .on(t.checkAt)
