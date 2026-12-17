@@ -40,7 +40,12 @@ const TOKEN_RULES: Rule[] = [
   { path: "/api/executions/*", read: ["api", "hook"], write: ["hook"] },
   // write を書かないので、どのトークンも介入に答えられない（docs/design/phase-3-executions.md の6.2）
   { path: "/api/interventions/*", read: ["api", "hook"] },
-  { path: "/api/events", post: ["event"] },
+  // Event を送るトークンは読めない（docs/design/phase-5-ai.md の8.5）
+  { path: "/api/events", read: ["api", "hook"], post: ["event"] },
+  { path: "/api/events/*", read: ["api", "hook"] },
+  { path: "/api/resources/*", read: ["api", "hook"] },
+  { path: "/api/relations", read: ["api", "hook"] },
+  { path: "/api/ai", read: ["api", "hook"] },
   { path: "/api/sources", read: ["api", "hook"] },
 ]
 
