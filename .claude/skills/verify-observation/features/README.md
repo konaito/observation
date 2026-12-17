@@ -14,3 +14,4 @@
 | 頼んだ仕事の結果を読み、人の答えを待つ（`track`、`execution.*`、介入、`yonabe.hook`） | [executions.md](executions.md) | executions-local.sh |
 | 前の版と新しい版の比べ（webhook の応答、画面、API、既存の6表） | [SKILL.md の replay-compare.sh](../SKILL.md#replay-comparesh) | replay-compare.sh |
 | GitHub 以外の外部サービスの観測（Gmail、Calendar、議事録、freee、Slack、`/webhook/<id>`、`/api/sources`） | [sources.md](sources.md) | sources-local.sh（本物のサービスと Access の Bypass は手で） |
+| AI の判定（意味の条件、`judgments`、`ai_calls`、上限、`/api/ai`、`/test` と MCP の `test_hook` の `judge`） | [ai.md](ai.md) | ai-local.sh（偽の AI）、`ai-local.sh --real`（本物の AI、鍵は環境変数） |

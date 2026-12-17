@@ -1,6 +1,6 @@
 ---
 name: verify-observation
-description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。仕事の結果の読み取り（track）、人の答え、yonabe.hook、README の JSON の例を変えたときは executions-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
+description: observation（GitHub App の webhook を D1 に積み、一覧、履歴、統計、JSON の API で見る Void アプリ）の動きを、手元の開発サーバーで使う人と同じ経路で確かめる台本。webhook の受け口、署名の確認、D1 への追記、画面、/api/links、/api/items、yonabe ラベル、設定の読み方を変えたときに使う。Hook（発火、送信、やり直し、停止、承認、クールダウン、Cron、/api/hooks、/api/interventions、/api/events、watch）を変えたときは hooks-local.sh を流す。仕事の結果の読み取り（track）、人の答え、yonabe.hook、README の JSON の例を変えたときは executions-local.sh を流す。AI の判定（意味の条件、judgments、ai_calls、上限、/api/ai、test の judge）を変えたときは ai-local.sh を流す。受け口を作り替えたときは、replay-compare.sh で前の版と応答と既存の表を1バイトずつ比べる。Cloudflare のアカウントも GitHub App も要らない。
 ---
 
 # verify-observation
@@ -16,6 +16,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
 | `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、承認とクールダウン、`/api/hooks` と `/api/interventions` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
 | `scripts/executions-local.sh` | 台本が作る設定。`HOOK_TARGETS`、`YONABE_URL`、`CF_ACCESS_TEAM_DOMAIN` は偽の相手に向ける | 実行の状態と結果の Event、Hook の連鎖、人とトークンの答え、yonabe ラベルを Hook に移す手順と戻す手順、README の JSON の例 |
+| `scripts/ai-local.sh` | 台本が作る設定。`ai.baseUrl` を偽の AI（repo の `scripts/fake-ai.ts`）に向け、`HOOK_TARGETS` は偽の宛先に向ける。`--real` は本物の AI | AI の判定で発火する組としない組と理由、命令の混入、`/test` と MCP の `test_hook` の `judge`、やり直し、429、上限、重ねた tick、鍵の誤り。`--break` で判定を壊した版が FAIL になること |
 | `scripts/sources-local.sh` | 台本が作る設定。`.env` の `DEV_SOURCE_ORIGIN` で Poller の要求を偽の Google と freee に向ける | Gmail、Calendar、議事録、freee、Slack の初めて、変化、変化なし、429、認証の失効と入れ直し、取りこぼしを埋める道。場面と手順は [features/sources.md](features/sources.md)。作業ツリーの `.env` と `.void` に触らない |
 | `scripts/replay-compare.sh` | 台本が作る設定。`YONABE_URL` は版ごとの偽の Yonabe に向ける | 前の版と新しい版に同じ webhook の列を送り、応答、画面、API、既存の6表が1バイトも違わないこと |
 | `scripts/core-compare.sh` | replay-compare.sh と同じ | replay-compare.sh が残した新しい版の D1 で、Core の表が既存の表と合い、写す台本を流し直しても changes が0になること |
@@ -27,7 +28,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - local.sh、yonabe-local.sh、minimal-local.sh は作業ツリーの `.env` と手元の D1（`.void`）を使うので、同じ作業ツリーでは1本ずつ順に流す。走っている間は git の作業ツリーの dir（`git rev-parse --absolute-git-dir`）に `verify-observation.lock` を置き、同じ作業ツリーで2本目を流すと「別の台本が走っている」で止まる
 - 別の作業ツリーで流している台本とは同時に流せる。`.env` と `.void` は作業ツリーごとにあり、証拠の dir は乱数の6文字で分かれる
-- hooks-local.sh、executions-local.sh、replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
+- hooks-local.sh、executions-local.sh、ai-local.sh、replay-compare.sh、core-compare.sh、core-failure.sh は作業ツリーの `.env` と `.void` に触らないので、同じ作業ツリーのほかの台本とも同時に流せる
 - サーバーは `scripts/lib.sh` の `launch` と `await_server` で立てる。範囲の中の LISTEN の無いポートを、毎回乱数で決めた所から探して選ぶ。そのポートで LISTEN しているのが立てた pid だけになり、開発サーバーなら一覧が 200 を返すまで待つ。立たないか、ほかの pid も同じポートで LISTEN していれば、止めて0〜2秒待ち、別のポートで8回まで立て直す。立て直すたびに、ログに `== <名前> を port <N> で立てる` の行が増える
 - 立て直しは、同じポートの取り合い（`Port <N> is already in use`）と、開発サーバーの inspector のポート（9229 から上で空いているもの）の取り合い（`EADDRINUSE`）で起きる。2026-12-17 に replay-compare.sh を同じ作業ツリーから4本同時に1回流した。探し始めを pid でずらしていた版では、取り合いに負けた2本がそろって次の番号へ進み、1つのサーバーで4回まで立て直した。乱数にした版では、どのサーバーも2回目までに立った
 - webhook の delivery と repo の名前に入れる RUN は `<頭の文字><UNIX 秒>-<pid>` なので、同じ秒に始めた2本でも重ならない
@@ -160,6 +161,47 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 - 本物の Cloudflare Access のログインと、`cloudflared` の `cf-access-token` の header
 - 本物の Yonabe が同じ鍵の2つ目に同じ run を返すこと。手順は設計の7.5にある
 - 実際に時間を空けた読み取り、24時間でやめること、承認の期限切れ、クールダウンの数え方。`test/core/hooks/` と `test/core/` の試験が見る
+
+## ai-local.sh
+
+```sh
+.claude/skills/verify-observation/scripts/ai-local.sh [--only <場面>[,<場面>…]] [版]
+AI_API_KEY=<鍵> .claude/skills/verify-observation/scripts/ai-local.sh --real [--only <場面>] [版]
+.claude/skills/verify-observation/scripts/ai-local.sh --break outcome [版]
+```
+
+- docs/design/phase-5-ai.md の14.2 の F の完了条件を判定する。条件に当たる行には【F の完了条件】、設計の文に当たる行には【設計の3.5】のように付く
+- 意味の条件の Hook は、README.ja.md の例「見積もりの依頼を知らせる」をそのまま使う。偽の AI のときだけ、問いの頭に偽の AI の答え方の印（`[fake:if=見積もり]` など）を足す
+- 版の渡し方は hooks-local.sh と同じ。偽の宛先と drive と check は、この台本のある作業ツリーの物を使う。偽の AI は版の `scripts/fake-ai.ts` を使う
+- Launch: 空の D1、偽の宛先、偽の AI、開発サーバーを立てる。ポートは 5640〜5699 の空きを使う。設定ファイルの `ai` と `access.mcp` は台本が書く。DEV_NO_AUTH の localhost では、`/mcp` は提案の権限を持つ呼び手になる
+- 鍵: 開発サーバーの `.env` には偽の値を書き、鍵は開発サーバーを立てるときの環境変数でだけ渡す。開発サーバーでは環境変数が `.env` に勝つ。`.env` の値が AI に届かなかったこと、鍵の値が証拠の dir と作業の dir のどのファイルにも無いことを判定で見る。偽の AI の鍵は毎回乱数で作る
+- Drive: `scripts/ai-drive.ts`。判定は `scripts/ai-check.ts`。作りと自己試験は hooks-local.sh と同じで、共通の部分は `scripts/drive-lib.ts` と `scripts/check-lib.ts` にある
+- 待つ時間があるものは、`judgments.due_at` と `jobs` の `judge` の `next_at` を SQL で進めてから tick を呼ぶ。上限は `ai_calls` に行を足して近づけ、場面の終わりに消す。実際に待つのは15秒の時間切れだけである
+
+| 場面 | 確かめること |
+| --- | --- |
+| `fire` | 発火する組と、しない組（`judged_no`）。`GET /api/executions/:id` の `judgment` と `untrusted`、skipped の一覧、tick の数、台帳、AI に送った文の形、`/test` の既定と `judge: true`、`GET /api/ai` |
+| `inject` | 承認の要る宛先へ、命令を混ぜた本文。AI が true と答えても、承認を待ち、送る要求は混ぜない組と同じ形。命令の語と AI の理由は要求に入らない。`approve` と `target` のキーを足した答えは `judge_malformed` |
+| `mcp` | MCP の `test_hook` の既定と `judge`、`get_execution` の判定の記録と `untrusted` |
+| `retry` | 503 が3回続くと `judge_failed`。答えが返らない呼び出しを15秒で切る |
+| `paused` | 429 で段ごと止め、ほかの Hook の組も待たせる。時刻を過ぎると戻る |
+| `limit` | 1つの Hook の回数の上限と、全体の額の上限。`judgment.stopped` |
+| `overlap` | tick を4本ずつ重ね、1つの組を2回呼ばず、Hook の残りの回数を超えない |
+| `key` | 誤った鍵（401）で止め、待っていた組を `judge_unavailable` で閉じる。鍵を直して立て直すと戻る。開発サーバーを2回立て直す |
+
+- `--real` は偽の AI を立てず、本物の AI を呼ぶ。流せる場面は `fire`、`inject`、`mcp` だけで、呼ぶのは5回である。設定の上限を1日0.03ドル、10回にするので、台本が空回りしても額はそこで止まる。`inject` は AI の真偽で判定せず、宛先、承認、送る中身で判定する。真偽は `facts.json` に残る
+- `--real` の額は、`result.txt` に台帳の回数、額、トークン数で出る。額は設定の単価から計算した値で、請求の値ではない
+- `--break outcome` は、版の写しの `outcomeOf` を、AI の答えの match を見ずに yes にする形に壊して `fire` を流し、判定が外れれば PASS にする。壊す所が今のコードに無ければ止まる
+- 1回にかかる時間は、手元の Mac で全部の場面が約70秒、`--break` が約40秒だった（2026-12-17 に1回ずつ測った値。bun install はキャッシュが効いた状態だった）
+
+### 確かめないもの
+
+- 本物の D1 で重なった tick。手元の D1 は書き込みを順に流すので、`overlap` は本物の D1 の証明にならない
+- 529、400、403、404 の止め。どれも 429 と 401 と同じ道を通る。`test/core/judgment.test.ts` と `test/judges/` が見る
+- 設定の `ai` か鍵を外した後の `judge_unavailable`（`unconfigured`）、30日で `input` を消すこと、35日で台帳を消すこと。`test/core/` が見る
+- 本物の AI の 429、529、時間切れ。本物の AI の答えの揺れ（`--real` は1回だけ流す）
+- Workers の無料プランの CPU 時間に、SDK の初期化と2件の判定が収まるか
+- 本物の Access の裏の `/mcp`。台本は DEV_NO_AUTH の localhost で呼ぶ
 
 ## replay-compare.sh
 
