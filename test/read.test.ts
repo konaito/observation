@@ -4,7 +4,7 @@ import { parseSettings } from "../lib/settings"
 import { boundariesForAi, exposeScope, withheldPaths, type Boundaries, type Boundary, type FieldRule, type Sides } from "../src/core/boundary"
 import type { SourceReader } from "../src/core/hooks/types"
 import { DEPTH_MAX } from "../src/core/hooks/dispatch"
-import { listEvents, listRelations, listResources, readEvent, readResource, type Page, type Read, type ReadDeps, type Shown } from "../src/core/read"
+import { knownCause, listEvents, listRelations, listResources, readEvent, readResource, type Page, type Read, type ReadDeps, type Shown } from "../src/core/read"
 import type { Executor, Json, Statement } from "../src/core/types"
 import { aiStatus, eventOne } from "../src/server/read-api"
 import { migratedExecutor } from "./helpers/sqlite"
@@ -43,6 +43,10 @@ function addEvents(db: Database, seeds: EventSeed[]): number[] {
       return row.id
     }),
   )()
+}
+
+function addExecutionRow(db: Database, id: string, eventId: number): void {
+  db.run("INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, created_at, updated_at) VALUES (?, 'h', 1, ?, 0, 'sent', 1, 1, 0, 0, 0, 0)", [id, eventId])
 }
 
 function addResources(db: Database, seeds: ResourceSeed[]): void {
@@ -311,8 +315,7 @@ describe("MCP で、実行から派生した Event（7.4と8.2）", () => {
   const seeded = (() => {
     const { db, exec } = migratedExecutor()
     addResources(db, [{ id: "ops:r1" }])
-    const addExecution = (id: string, eventId: number) =>
-      db.run("INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, created_at, updated_at) VALUES (?, 'h', 1, ?, 0, 'sent', 1, 1, 0, 0, 0, 0)", [id, eventId])
+    const addExecution = (id: string, eventId: number) => addExecutionRow(db, id, eventId)
     const resultOf = (cause: string, resource: string): EventSeed => ({ source: "execution", type: "execution.succeeded", resource, after: { error: "相手の本文" }, payload: '{"text":"結果の本文"}', cause })
     const [ops, secret, stray, gone] = addEvents(db, [
       { source: "ops", resource: "ops:r1" },
@@ -332,23 +335,27 @@ describe("MCP で、実行から派生した Event（7.4と8.2）", () => {
     const question = (cause: string, resource: string): EventSeed => ({ source: "intervention", type: "intervention.requested", resource, after: { question: "質問の文" }, cause })
     const [chainedOps, chainedSecret] = addEvents(db, [question("x-chain-ops", "ops:r1"), question("x-chain-secret", "secret:r1")])
     // causedBy を付けて外から POST した Event は、自分の source と Resource が出せても、きっかけで決める
-    const [postedOps, postedSecret] = addEvents(db, [
+    const [postedOps, postedSecret, postedSecretMid] = addEvents(db, [
       { source: "chat", resource: "ops:r1", cause: "x-ops" },
       { source: "chat", resource: "ops:r1", cause: "x-secret" },
+      { source: "secret", resource: "secret:r2", cause: "x-ops" },
     ])
+    // 元は決まりのある source でも、途中の隠す source の Event から Hook が動いた実行は、その Event の値で要求を組み立てている
+    addExecution("x-mid", postedSecretMid)
+    const [fromMid] = addEvents(db, [resultOf("x-mid", "ops:r1")])
     return {
       db,
       exec,
       addExecution,
-      ids: { ops, secret, stray, fromOps, fromSecret, fromStray, fromGone, chainedOps, chainedSecret, postedOps, postedSecret },
+      ids: { ops, secret, stray, fromOps, fromSecret, fromStray, fromGone, chainedOps, chainedSecret, postedOps, postedSecret, postedSecretMid, fromMid },
       shown: [ops, fromOps, chainedOps, postedOps],
-      hidden: [fromSecret, fromStray, fromGone, chainedSecret, postedSecret],
+      hidden: [fromSecret, fromStray, fromGone, chainedSecret, postedSecret, fromMid],
     }
   })()
   const sorted = (list: number[]) => [...list].sort((a, b) => a - b)
   const listed = async (deps: ReadDeps, query: Record<string, string>) => sorted(ids((await readAll((cursor) => listEvents(seeded.exec, deps, { ...query, limit: "2", ...(cursor && { cursor }) }))).items) as number[])
 
-  test("きっかけの元が決まりのある source なら返し、隠す source か、きっかけの Event が消えて分からなければ、Event の3つの読み方のどれでも返さない", async () => {
+  test("きっかけを元までさかのぼった全部の Event が決まりのある source なら返し、途中か元に隠す source があるか、きっかけの Event が消えて分からなければ、Event の3つの読み方のどれでも返さない", async () => {
     const { ops, fromOps, chainedOps, postedOps } = seeded.ids
     expect({
       all: await listed(mcpDerived(), {}),
@@ -374,19 +381,19 @@ describe("MCP で、実行から派生した Event（7.4と8.2）", () => {
   })
 
   test("1件の Resource の Event も、隠す Event を落とす", async () => {
-    const { ops, fromOps, chainedOps, postedOps, fromGone, postedSecret } = seeded.ids
+    const { ops, fromOps, chainedOps, postedOps, fromGone, postedSecret, fromMid } = seeded.ids
     const mcpEvents = (await readResource(seeded.exec, mcpDerived(), "ops:r1"))!.events
     const restEvents = (await readResource(seeded.exec, restDerived(), "ops:r1"))!.events
     expect({ mcp: sorted(ids(mcpEvents) as number[]), rest: sorted(ids(restEvents) as number[]) }).toEqual({
       mcp: sorted([ops, fromOps, chainedOps, postedOps]),
-      rest: sorted([ops, fromOps, chainedOps, postedOps, fromGone, postedSecret]),
+      rest: sorted([ops, fromOps, chainedOps, postedOps, fromGone, postedSecret, fromMid]),
     })
   })
 
   test("REST は、派生した Event も全部返す", async () => {
     const all = await listed(restDerived(), {})
-    const { secret, stray } = seeded.ids
-    expect(all).toEqual(sorted([...seeded.shown, ...seeded.hidden, secret, stray]))
+    const { secret, stray, postedSecretMid } = seeded.ids
+    expect(all).toEqual(sorted([...seeded.shown, ...seeded.hidden, secret, stray, postedSecretMid]))
     expect(await Promise.all(seeded.hidden.map(async (id) => (await readEvent(seeded.exec, restDerived(), id))?.id))).toEqual(seeded.hidden)
   })
 
@@ -403,6 +410,44 @@ describe("MCP で、実行から派生した Event（7.4と8.2）", () => {
     const reaches = chain(DEPTH_MAX)
     const tooDeep = chain(DEPTH_MAX + 2)
     expect({ reaches: (await readEvent(seeded.exec, mcpDerived(), reaches))?.id, tooDeep: await readEvent(seeded.exec, mcpDerived(), tooDeep) }).toEqual({ reaches, tooDeep: null })
+  })
+
+  test("きっかけの Event が隠す source の Resource を指すときも、派生した Event を返さない。実行は、その Resource の値で要求を組み立てている", async () => {
+    const { db, exec } = migratedExecutor()
+    const derived = (cause: string, resource: string): EventSeed => ({ source: "execution", resource, after: { error: "相手の本文" }, cause })
+    const [onSecret, onStray, onOps] = addEvents(db, [{ source: "chat", resource: "secret:r1" }, { source: "chat", resource: "stray:r1" }, { source: "chat", resource: "ops:r1" }])
+    addExecutionRow(db, "x-on-secret", onSecret)
+    addExecutionRow(db, "x-on-stray", onStray)
+    addExecutionRow(db, "x-on-ops", onOps)
+    const [fromSecret, fromStray, fromOps] = addEvents(db, [derived("x-on-secret", "ops:r1"), derived("x-on-stray", "stray:r1"), derived("x-on-ops", "ops:r1")])
+    addExecutionRow(db, "x-next", fromSecret)
+    const [next] = addEvents(db, [derived("x-next", "ops:r1")])
+    const listedIds = ids(value(await listEvents(exec, mcpDerived(), {})).items) as number[]
+    expect(sorted(listedIds)).toEqual(sorted([onSecret, onStray, onOps, fromOps]))
+    expect(await Promise.all([fromSecret, fromStray, next].map((id) => readEvent(exec, mcpDerived(), id)))).toEqual([null, null, null])
+  })
+
+  test("実行の id から始めても同じ条件になり、送らない記録だけが残る、深さの上限の Event の実行も元に届く", async () => {
+    const { db, exec } = migratedExecutor()
+    const events = (source: string, cause?: string) => addEvents(db, [{ source, resource: `${source}:r1`, cause }])[0]
+    const chain = (name: string, sources: string[]) => {
+      let cause: string | undefined
+      sources.forEach((source, i) => {
+        const id = `${name}-${i}`
+        addExecutionRow(db, id, events(source, cause))
+        cause = id
+      })
+      return cause!
+    }
+    const deepest = chain("deepest", ["ops", ...Array.from({ length: DEPTH_MAX }, () => "execution")])
+    const tooDeep = chain("too-deep", ["ops", ...Array.from({ length: DEPTH_MAX + 1 }, () => "execution")])
+    const root = chain("root", ["ops"])
+    const secretRoot = chain("secret-root", ["secret", "execution"])
+    const secretMid = chain("secret-mid", ["ops", "secret", "execution"])
+    const [known] = knownCause(mcpDerived(), "executions.id")
+    const [result] = await exec.batch([{ sql: `SELECT id, ${known.sql} AS known FROM executions WHERE id IN (SELECT value FROM json_each(?))`, params: [...known.params, JSON.stringify([deepest, tooDeep, root, secretRoot, secretMid])] }])
+    expect(Object.fromEntries((result.rows as { id: string; known: number }[]).map((r) => [r.id, r.known]))).toEqual({ [deepest]: 1, [tooDeep]: 0, [root]: 1, [secretRoot]: 0, [secretMid]: 0 })
+    expect(knownCause(restDerived(), "executions.id")).toEqual([])
   })
 })
 
@@ -615,12 +660,12 @@ describe("付録BのB-3: 10万行で表を全部読まない", () => {
   // MCP は、決まりのある source の一覧を json_each で1つの引数にして当てる
   const hiding = (inner: string) => `CO-ROUTINE (subquery-2) / ${inner} / LIST SUBQUERY 1 / SCAN json_each VIRTUAL TABLE INDEX 1: / CREATE BLOOM FILTER / SCAN (subquery-2)`
   // MCP の Event は、実行から派生した Event のきっかけを、実行と Event の主キーで元までさかのぼる
-  const KNOWN = (n: number) => `LIST SUBQUERY ${n} / SCAN json_each VIRTUAL TABLE INDEX 1: / CREATE BLOOM FILTER`
-  const ROOT_BY_KEYS = (n: number) =>
-    `CORRELATED SCALAR SUBQUERY ${n} / CO-ROUTINE up / SETUP / SCAN CONSTANT ROW / RECURSIVE STEP / SCAN up / SEARCH x USING INDEX sqlite_autoindex_executions_1 (id=?) / SEARCH o USING INTEGER PRIMARY KEY (rowid=?) / SCAN up`
-  const hidingEvents = (inner: string) => `CO-ROUTINE (subquery-6) / ${inner} / ${KNOWN(1)} / ${KNOWN(5)} / ${ROOT_BY_KEYS(4)} / SCAN (subquery-6)`
-  const causedEvents = (inner: string) => `CO-ROUTINE (subquery-5) / ${inner} / ${KNOWN(4)} / ${ROOT_BY_KEYS(3)} / SCAN (subquery-5)`
-  const causedEvent = (one: string) => `${one} / ${KNOWN(4)} / ${ROOT_BY_KEYS(3)}`
+  const KNOWN = "LIST SUBQUERY 1 / SCAN json_each VIRTUAL TABLE INDEX 1: / CREATE BLOOM FILTER"
+  const CAUSE_BY_KEYS = (n: number) =>
+    `CORRELATED SCALAR SUBQUERY ${n} / CO-ROUTINE up / SETUP / SCAN CONSTANT ROW / RECURSIVE STEP / SCAN up / SEARCH x USING INDEX sqlite_autoindex_executions_1 (id=?) / SEARCH o USING INTEGER PRIMARY KEY (rowid=?) / SEARCH up`
+  const hidingEvents = (inner: string) => `CO-ROUTINE (subquery-5) / ${inner} / ${KNOWN} / ${CAUSE_BY_KEYS(4)} / SCAN (subquery-5)`
+  const causedEvents = (inner: string) => `CO-ROUTINE (subquery-4) / ${inner} / ${CAUSE_BY_KEYS(3)} / SCAN (subquery-4)`
+  const causedEvent = (one: string) => `${one} / ${CAUSE_BY_KEYS(3)}`
   const BY_RESOURCE = "SEARCH observation_events USING INDEX observation_events_resource_idx (resource_id=?)"
   const BY_SOURCE = "SEARCH observation_events USING INDEX observation_events_source_received_idx (source=?)"
   const EVENTS_NEWEST = "SCAN observation_events"
