@@ -343,8 +343,8 @@ describe("test_hook は、AI に出さない値を読む定義を試さない（
 
 describe("実行から生まれた Event は、元のきっかけまでさかのぼって判定する", () => {
   /** 実行の結果の Event を作り、その Event をきっかけにした実行を作る。返すのは、作った実行の id と Event の id */
-  function chained(w: ReturnType<typeof world>, hook: string, from: string, name: string, source = "execution", text = SECRET_SUBJECT) {
-    const event = addEvent(w.db, { source, type: "execution.succeeded", cause: from, payload: { executionId: from } })
+  function chained(w: ReturnType<typeof world>, hook: string, from: string, name: string, source = "execution", text = SECRET_SUBJECT, resource: string | null = null) {
+    const event = addEvent(w.db, { source, type: "execution.succeeded", cause: from, resource, payload: { executionId: from } })
     const request = { target: "notify", method: "POST", path: "/m", headers: {}, body: { subject: text }, acceptStatus: [], untrusted: [] }
     addExecution(w.db, { id: `${hook}:${name}`, hook, event, request, excerpt: text, error: text, runId: `run-${text}` })
     return { id: `${hook}:${name}`, event }
@@ -359,9 +359,9 @@ describe("実行から生まれた Event は、元のきっかけまでさかの
     const fromGone = chained(w, hook, `${hook}:gone`, "from-gone")
     const fromNothing = chained(w, hook, `${hook}:nothing`, "from-nothing")
     const fromChat = chained(w, hook, `${hook}:chat`, "from-chat", "execution", "shown")
-    // read.ts の knownCause は、元の Event まで DEPTH_MAX 個の実行をたどる。deep-2 は5個目で元に着き、deep-3 は着かない
+    // read.ts の knownCause は、DEPTH_MAX + 1 個の Event までさかのぼる。deep-3 は6個目で元に着き、deep-4 は着かない
     let last = fromChat
-    for (let step = 0; step < 4; step++) last = chained(w, hook, last.id, `deep-${step}`, "execution", step < 3 ? "shown" : SECRET_SUBJECT)
+    for (let step = 0; step < 5; step++) last = chained(w, hook, last.id, `deep-${step}`, "execution", step < 4 ? "shown" : SECRET_SUBJECT)
     addIntervention(w.db, twice.id, SECRET_QUESTION, SECRET_ANSWER)
 
     const executions = value(await w.use("list_executions", { hook, limit: 50 })).executions as Record<string, any>[]
@@ -371,7 +371,7 @@ describe("実行から生まれた Event は、元のきっかけまでさかの
       expect({ id, shown: value(await w.use("get_execution", { id })).execution.withheld.length === 0 }).toEqual({ id, shown: false })
     }
     expect(shown(fromChat.id)).toBe(true)
-    expect(shown(`${hook}:deep-2`)).toBe(true)
+    expect(shown(`${hook}:deep-3`)).toBe(true)
     const intervention = value(await w.use("list_interventions", { status: "all" })).interventions.find((i: { executionId: string }) => i.executionId === twice.id)
     expect(intervention.withheld).toEqual(expect.arrayContaining(["intervention.question", "intervention.text"]))
 
@@ -381,6 +381,43 @@ describe("実行から生まれた Event は、元のきっかけまでさかの
     expect(value(await w.use("test_hook", { id: onResults.id, eventId: fromChat.event })).results).toMatchObject([{ eventId: fromChat.event, evaluation: { matched: true } }])
     expect(JSON.parse(error(await w.use("test_hook", { id: onResults.id }))).error).toBe("trigger に当たる直近の Event に、AI に渡さない source のものがある。eventId で Event を選んで試す")
     noSecrets(w.outputs.filter((output) => !output.includes('"results"')))
+  })
+
+  test("実行と介入を見せるかは、その実行から生まれた Event を見せるかと同じ。鎖の途中の source と Resource も見る", async () => {
+    const w = world()
+    const { hook } = await seed(w)
+    const chat = `${hook}:chat`
+    const ids: Record<string, boolean> = { [chat]: true, [`${hook}:mail`]: false, [`${hook}:cross`]: false, [`${hook}:gone`]: false }
+    const add = (shown: boolean, from: string, name: string, source?: string, resource?: string) => {
+      const { id } = chained(w, hook, from, name, source, shown ? "shown" : SECRET_SUBJECT, resource)
+      ids[id] = shown
+      return id
+    }
+    add(true, add(true, chat, "posted", "ci"), "after-posted", "execution", "chat:C0123456789/1")
+    // 設定から外した source が causedBy を付けて送った Event を、鎖の途中に置く
+    add(false, add(false, add(false, chat, "removed", "removed"), "after-removed"), "after-removed-twice", "ci")
+    add(false, add(false, chat, "crossed", "ci", "mail:t1"), "after-crossed")
+    add(false, chat, "no-row", "ci", "removed:r1")
+    for (const [id, shown] of Object.entries(ids)) if (id.split(":")[1].match(/removed|crossed|no-row|posted/)) addIntervention(w.db, id, shown ? "shown" : SECRET_QUESTION, shown ? "shown" : SECRET_ANSWER)
+    const derived = Object.fromEntries(Object.entries(ids).map(([id, shown]) => [id, addEvent(w.db, { source: "execution", type: "execution.failed", cause: id, after: { error: shown ? "shown" : SECRET_SUBJECT } })]))
+
+    const executions = value(await w.use("list_executions", { limit: 50 })).executions as Record<string, any>[]
+    const interventions = value(await w.use("list_interventions", { status: "all" })).interventions as Record<string, any>[]
+    const events = new Set((value(await w.use("list_events", { limit: 200 })).items as { id: number }[]).map((e) => e.id))
+    const onFailed = value(await w.use("create_hook", { definition: definition({ trigger: { event: "execution.failed" }, conditions: [] }) })).hook
+    const open = (view: Record<string, any>) => view.withheld.length === 0
+    for (const [id, shown] of Object.entries(ids)) {
+      const answers = {
+        list_executions: open(executions.find((e) => e.id === id)!),
+        get_execution: open(value(await w.use("get_execution", { id })).execution),
+        list_interventions: open(interventions.find((i) => i.executionId === id)!),
+        list_events: events.has(derived[id]),
+        get_event: (await w.use("get_event", { id: derived[id] })).ok,
+        test_hook: (await w.use("test_hook", { id: onFailed.id, eventId: derived[id] })).ok,
+      }
+      expect({ id, ...answers }).toEqual({ id, list_executions: shown, get_execution: shown, list_interventions: shown, list_events: shown, get_event: shown, test_hook: shown })
+    }
+    noSecrets(w.outputs)
   })
 })
 
