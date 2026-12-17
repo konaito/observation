@@ -593,13 +593,22 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
     expect(reached).toBeGreaterThan(0)
   })
 
-  test("access.mcp が無ければ、/mcp は誰がどう送っても、route の無い path と同じに判定する", async () => {
+  test("access.mcp が無ければ、/mcp は人と手元の開発サーバーには route の無い path の GET と同じ 404 を返し、ほかの呼び手は route の無い path と同じに判定する", async () => {
     const gate = ({ passed, status, caller }: Answer) => ({ passed, caller, status: passed ? "passed" : status })
+    const LOCAL = "http://127.0.0.1:5317"
     for (const method of METHODS)
       for (const who of ALL_WHO)
-        for (const vars of [env, { ...env, DEV_NO_AUTH: "1" }]) {
+        for (const [vars, origin] of [
+          [env, ORIGIN],
+          [{ ...env, DEV_NO_AUTH: "1" }, ORIGIN],
+          [{ ...env, DEV_NO_AUTH: "1" }, LOCAL],
+        ] as [Record<string, string>, string][]) {
           const sent = { ...headers[who], ...JSON_BODY }
-          expect({ method, who, ...gate(await ask(now, method, "/mcp", sent, vars)) }).toEqual({ method, who, ...gate(await ask(now, method, "/nothing", sent, vars)) })
+          const answer = await ask(now, method, "/mcp", sent, vars, origin)
+          if (who === "person" || origin === LOCAL) {
+            const missing = await ask(now, reads(method) ? method : "GET", "/nothing", sent, vars, origin)
+            expect({ method, who, origin, ...seen(answer) }).toEqual({ method, who, origin, status: 404, text: missing.text, passed: false, route: null })
+          } else expect({ method, who, origin, ...gate(answer) }).toEqual({ method, who, origin, ...gate(await ask(now, method, "/nothing", sent, vars, origin)) })
         }
     for (const who of MCP_WHO) expect({ who, ...gate(await mcp(who, "POST", "/mcp", env)) }).toEqual({ who, ...gate(await mcp(who, "POST", "/nothing", env)) })
   })
@@ -618,9 +627,8 @@ describe("/mcp（docs/design/phase-5-ai.md の9.2）", () => {
     const local = (path: string, vars: Record<string, string>) => ask(now, "POST", path, JSON_BODY, { DEV_NO_AUTH: "1", ...vars }, "http://127.0.0.1:5317")
     expect((await local("/mcp", { CF_ACCESS_MCP_AUD: MCP_AUD })).caller).toEqual({ kind: "agent", id: null, source: null, role: "propose" })
     expect((await local("/api/hooks", { CF_ACCESS_MCP_AUD: MCP_AUD })).caller).toEqual({ kind: "person", id: null, source: "manual" })
-    // access.mcp が無ければ、/mcp も route の無い path と同じ人の決まりで判定する
-    const gate = ({ passed, caller }: Answer) => ({ passed, caller })
-    expect(gate(await local("/mcp", {}))).toEqual(gate(await local("/nothing", {})))
+    const missing = await ask(now, "GET", "/nothing", {}, { DEV_NO_AUTH: "1" }, "http://127.0.0.1:5317")
+    expect(seen(await local("/mcp", {}))).toEqual({ status: 404, text: missing.text, passed: false, route: null })
     expect((await ask(now, "POST", "/mcp", JSON_BODY, { DEV_NO_AUTH: "1", CF_ACCESS_MCP_AUD: MCP_AUD })).status).toBe(403)
   })
 
