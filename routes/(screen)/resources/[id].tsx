@@ -47,14 +47,7 @@ function fieldsOf({ resource, marks }: ResourcePage): Field[] {
     {
       path: "resource.url",
       label: "外のURL",
-      body: resource.url ? (
-        <>
-          <ExternalLink url={resource.url} />
-          <Text value={resource.url} path="resource.url" marks={marks} />
-        </>
-      ) : (
-        <span class="absent">無い</span>
-      ),
+      body: <Text value={resource.url} path="resource.url" marks={marks} />,
     },
     { path: "resource.createdAt", label: "作られた時刻", body: <Time at={resource.createdAt} /> },
     { path: "resource.updatedAt", label: "変わった時刻", body: <Time at={resource.updatedAt} /> },
@@ -93,7 +86,7 @@ const EdgeRow: FC<{ edge: Edge }> = ({ edge }) => {
       <td>{outgoing ? "ここから相手へ" : "相手からここへ"}</td>
       <td>{other === null ? "観測していない" : other.state !== null && <Title text={other.state} />}</td>
       <td>{byPerson ? "人" : <Title text={origin} />}</td>
-      <td>{removable ? <RemoveForm edge={edge} /> : byPerson && other !== null && <a href={`${pathTo.resource(otherId)}#relations`}>相手の画面で外す</a>}</td>
+      <td>{removable ? <RemoveForm edge={edge} /> : byPerson && other !== null && <a class="button" href={`${pathTo.resource(otherId)}#relations`}>相手の画面で外す</a>}</td>
     </tr>
   )
 }
@@ -231,7 +224,7 @@ async function draw(c: Context, screen: Screen, id: string, view: View, to?: str
           <Title text={name} />
         </h2>
         {resource.state !== null && (
-          <span class="status" data-testid="state">
+          <span class="sub" data-testid="state">
             <Title text={resource.state} />
           </span>
         )}
@@ -241,6 +234,8 @@ async function draw(c: Context, screen: Screen, id: string, view: View, to?: str
       <section id="relations">
         <h3>関連</h3>
         <Edges page={page} />
+      </section>
+      <section>
         <AddForm page={page} view={view} to={to} />
       </section>
       <Fields fields={fieldsOf(page)} marks={marks} />

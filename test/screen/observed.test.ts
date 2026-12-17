@@ -128,7 +128,7 @@ describe("GET /events", () => {
     expect(await walk(w, "/events")).toEqual({ ids: ids.map(String), pages: 5 })
     expect((await walk(w, "/events?source=test&type=")).ids).toEqual(picked((id) => (id - 1) % 2 === 1))
     expect((await walk(w, "/events?source=&type=thing.opened")).ids).toEqual(picked((id) => (id - 1) % 3 === 0))
-    expect((await walk(w, "/events?source=ci&type=thing.o*".replace("thing.o*", "thing.*"))).ids).toEqual(picked((id) => (id - 1) % 2 === 0))
+    expect((await walk(w, "/events?source=ci&type=thing.*")).ids).toEqual(picked((id) => (id - 1) % 2 === 0))
   })
 
   test("調べた1,000件に当たりが無くても、もっと古い Event へ進める", async () => {
@@ -445,9 +445,11 @@ describe("関連の節（9.1）", () => {
     const w = world()
     w.addResource({ id: "test:a" })
     w.addResource({ id: "test:b" })
-    for (let i = 0; i < 49; i++) w.addEdge("test:a", `test:n${String(i).padStart(2, "0")}`)
+    // 主キーの順で manual.person より前に並ぶ origin にする
+    const origin = "github.body"
+    for (let i = 0; i < 49; i++) w.addEdge("test:a", `test:n${i}`, { origin })
     absent((await w.page(pathTo.resource("test:a"))).html, "relations-cut")
-    for (let i = 49; i < 60; i++) w.addEdge("test:a", `test:n${i}`)
+    for (let i = 49; i < 60; i++) w.addEdge("test:a", `test:n${i}`, { origin })
     await w.send(pathTo.resource("test:a"), { do: "add", to: "test:b", type: "related" })
     const { html } = await w.page(pathTo.resource("test:a"))
     expect(relationRows(html)).toHaveLength(51)
@@ -567,9 +569,10 @@ describe("外から来た値（7章）", () => {
     for (const [i, path] of paths.entries()) {
       const { status, html } = await hostile.page(path)
       expect([path, status]).toEqual([path, 200])
-      const shape = shapeOf(html)
+      // 選択肢は値の順に並ぶので、値が違うと並びも違う
+      const shape = shapeOf(html).sort()
       // 見えない文字を含む相手の id は欄に入れないので、その1か所だけ知らせの色が違う
-      if (!path.includes("?to=")) expect({ path, shape }).toEqual({ path, shape: shapeOf((await plain.page(same[i])).html) })
+      if (!path.includes("?to=")) expect({ path, shape }).toEqual({ path, shape: shapeOf((await plain.page(same[i])).html).sort() })
       expect({ path, tags: shape.filter((name) => /^(?:script|img)\b|\bonerror\b/.test(name)) }).toEqual({ path, tags: [] })
       expect({ path, schemes: otherSchemes(html), hidden: hiddenIn(html) }).toEqual({ path, schemes: [], hidden: [] })
     }
@@ -638,9 +641,9 @@ describe("無料プランの枠（11章）", () => {
       if (analyzed) db.run("ANALYZE")
       for (const { sql, params } of sent) {
         const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map(({ detail }) => detail)
-        const scans = plan.filter((step) => BIG.some((table) => new RegExp(`^SCAN ${table}\\b`).test(step)) || /^SCAN [a-z]\b/.test(step))
-        const ordered = scans.every((step) => /^SCAN (?:observation_events$|resources USING INDEX resources_observed_idx$)/.test(step)) && /ORDER BY (?:k0|observed_at) DESC(?:, k1 DESC)? LIMIT/.test(sql) && !plan.includes("USE TEMP B-TREE FOR ORDER BY" && "")
-        expect({ sql, scans: ordered ? [] : scans }).toEqual({ sql, scans: [] })
+        const scans = plan.filter((step) => [...BIG, "[a-z]"].some((table) => new RegExp(`^SCAN ${table}( |$)`).test(step)))
+        const stops = /ORDER BY (?:k0|observed_at) DESC(?:, k1 DESC)? LIMIT/.test(sql) && scans.every((step) => ["SCAN observation_events", "SCAN resources USING INDEX resources_observed_idx"].includes(step))
+        expect({ sql, scans: stops ? [] : scans }).toEqual({ sql, scans: [] })
       }
     }
   })

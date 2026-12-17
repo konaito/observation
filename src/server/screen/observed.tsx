@@ -53,9 +53,9 @@ function sourceChoices(screen: Screen, recent: { source: string; n: number }[], 
   return [...[...counts].map(([source, n]) => ({ source, n })), ...[...new Set(rest)].sort().map((source) => ({ source, n: null }))]
 }
 
-// 付録 A-6
+// 付録 A-6。NOT INDEXED が無いと、統計の無い D1 は GROUP BY source のために source の索引を最初から最後まで読む
 const RECENT_TYPES: Statement = {
-  sql: `SELECT source, type, count(*) AS n, max(id) AS last FROM observation_events
+  sql: `SELECT source, type, count(*) AS n FROM observation_events NOT INDEXED
 WHERE id > (SELECT max(id) FROM observation_events) - 1000 GROUP BY source, type ORDER BY n DESC LIMIT 100`,
   params: [],
 }
