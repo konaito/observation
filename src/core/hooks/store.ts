@@ -214,21 +214,37 @@ function summaryOf<T extends SummaryRow>({ result, ...row }: T): Omit<T, "result
 
 const executionIn = (rows: Record<string, unknown>[]): Execution | null => (rows[0] ? summaryOf(rows[0] as SummaryRow & { request: string | null; responseExcerpt: string | null }) : null)
 
-/** status と runState は、新しい順に RECENT_EXECUTIONS 件の中から絞る。当たる行が少ないときに、終わった実行を全部読まないため */
-export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; runState?: RunState; limit: number }): Promise<ExecutionSummary[]> {
-  const { hookId, status, runState, limit } = filter
+// Hook で絞らない文は rowid の範囲で読むので、ページの境目で並びが変わらないよう、1ページ目も rowid の順にする（docs/design/phase-6-dashboard.md の付録A-3）
+function windowOf(hookId: string | undefined, before: string | undefined, count: number): { sql: string; params: Statement["params"]; order: string } {
+  if (hookId === undefined) {
+    const order = "rowid DESC"
+    if (before === undefined) return { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count], order }
+    const at = "(SELECT rowid FROM executions WHERE id = ?)"
+    return { sql: `rowid < ${at} AND rowid >= ${at} - ?`, params: [before, before, count], order }
+  }
+  const older = before === undefined ? { sql: "", params: [] } : { sql: " AND (created_at, rowid) < (SELECT created_at, rowid FROM executions WHERE id = ?)", params: [before] }
+  return {
+    sql: `rowid IN (SELECT rowid FROM executions WHERE hook_id = ?${older.sql} ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
+    params: [hookId, ...older.params, count],
+    order: "created_at DESC, rowid DESC",
+  }
+}
+
+/**
+ * status と runState は、新しい順に RECENT_EXECUTIONS 件の中から絞る。当たる行が少ないときに、終わった実行を全部読まないため。
+ * before は実行の id で、それより古い行だけを読む。無い id なら何も返さない
+ */
+export async function readExecutions(exec: Executor, filter: { hookId?: string; status?: ExecutionStatus; runState?: RunState; before?: string; limit: number }): Promise<ExecutionSummary[]> {
+  const { hookId, status, runState, before, limit } = filter
   const count = status === undefined && runState === undefined ? limit : RECENT_EXECUTIONS
-  const recent =
-    hookId === undefined
-      ? { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count] }
-      : { sql: "rowid IN (SELECT rowid FROM executions WHERE hook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)", params: [hookId, count] }
+  const recent = windowOf(hookId, before, count)
   const matching = [
     ...(status === undefined ? [] : [{ sql: "AND status = ?", value: status }]),
     ...(runState === undefined ? [] : [{ sql: "AND run_state = ?", value: runState }]),
   ]
   const [result] = await exec.batch([
     {
-      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.map((m) => m.sql).join(" ")} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.map((m) => m.sql).join(" ")} ORDER BY ${recent.order} LIMIT ?`,
       params: [...recent.params, ...matching.map((m) => m.value), limit],
     },
   ])
