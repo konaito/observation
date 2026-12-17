@@ -750,7 +750,7 @@ describe("回数の上限（8.1）", () => {
 })
 
 describe("1回の tick の量", () => {
-  test(`送るのは ${SENDS_PER_TICK} 件まで。D1 の問い合わせは、片づけ1、止める1、取る${SENDS_PER_TICK}、結果${SENDS_PER_TICK}の18回まで`, async () => {
+  test(`送るのは ${SENDS_PER_TICK} 件まで。D1 の問い合わせは、片づけ1、止める1、取る${SENDS_PER_TICK}、結果${SENDS_PER_TICK}の${2 + 2 * SENDS_PER_TICK}回まで`, async () => {
     const { db, exec } = migratedExecutor()
     const hooks = Array.from({ length: 12 }, (_, i) => `h_${i}`)
     for (const id of hooks) {
@@ -762,9 +762,9 @@ describe("1回の tick の量", () => {
     const { exec: counted, batches } = counting(exec)
     const { fetch, calls } = fakeFetch()
     await sendDue(counted, depsOf({ t: NOW }, fetch))
-    expect(SENDS_PER_TICK).toBe(8)
+    expect(SENDS_PER_TICK).toBe(6)
     expect(calls.length).toBe(SENDS_PER_TICK)
-    expect(batches.length).toBe(18)
+    expect(batches.length).toBe(14)
     expect(statusesOf(db)["h_0:1"]).toBe("cancelled")
   })
 

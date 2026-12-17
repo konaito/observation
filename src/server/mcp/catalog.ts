@@ -52,7 +52,7 @@ export const CATALOG: Record<ToolName, Entry> = {
   },
   test_hook: {
     description:
-      "Try a hook against one event (eventId) or the latest matching events, without sending anything. judge: true calls the AI judgment once and counts against the daily limit. A definition whose conditions or request read values this server withholds from AI clients is refused.",
+      `Try a hook against one event (eventId) or the latest matching events, without sending anything. judge: true calls the AI judgment once and counts against the daily limit. A definition whose conditions, judge fields or request read values this server withholds from AI clients is refused. ${UNTRUSTED}`,
     spec: { id: { kind: "text", required: true }, eventId: { kind: "id" }, judge: { kind: "flag" } },
   },
   pause_hook: { description: "Stop a hook. Waiting executions are cancelled and events that arrive while it is stopped are not picked up later. Only a person can enable it again.", spec: { id: { kind: "text", required: true } } },

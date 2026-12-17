@@ -1,6 +1,7 @@
 import { ANSWER_WITHIN_MS, approvalTargets, needsApproval, openApproval } from "../interventions"
+import type { JudgedInput, Outcome } from "../judgment"
 import type { Executor, Statement } from "../types"
-import { needs } from "./conditions"
+import { needs, splitJudge } from "./conditions"
 import { DEFAULT_MAX_ATTEMPTS, DEPTH_MAX, EVENT_COLUMNS, EXPIRES_AFTER_MS, firstCheckAt, matchedScopes, matchesTrigger, type EventRow } from "./dispatch"
 import { nextRun } from "./schedule"
 import { prepareWithin } from "./template"
@@ -38,7 +39,21 @@ export type ExecutionSummary = {
   runFinishedAt: number | null
 }
 
-export type Execution = ExecutionSummary & { request: string | null; responseExcerpt: string | null }
+/** AI の判定の記録（docs/design/phase-5-ai.md の4.2）。reason と input.data は未信頼の本文から作られた値。input と reason は30日で null になる */
+export type ExecutionJudgment = {
+  outcome: Outcome | null
+  reason: string | null
+  question: string | null
+  fields: string[]
+  input: Pick<JudgedInput, "data" | "untrusted" | "truncated"> | null
+  model: string | null
+  attempts: number
+  costNusd: number | null
+  decidedAt: number | null
+}
+
+/** judgment は、判定の条件のある Hook の実行にだけある */
+export type Execution = ExecutionSummary & { request: string | null; responseExcerpt: string | null; judgment?: ExecutionJudgment }
 
 export type Job = { name: string; nextAt: number | null; failures: number; lastError: string | null; updatedAt: number }
 
@@ -251,9 +266,35 @@ export async function readExecutions(exec: Executor, filter: { hookId?: string; 
   return (result.rows as SummaryRow[]).map(summaryOf)
 }
 
+const SELECT_JUDGMENT = `SELECT j.outcome, j.reason, j.input, j.model, j.attempts, j.cost_nusd, j.finished_at, v.definition
+FROM judgments j LEFT JOIN hook_versions v ON v.hook_id = j.hook_id AND v.version = j.hook_version WHERE j.execution_id = ?`
+
+type JudgmentRow = { outcome: Outcome | null; reason: string | null; input: string | null; model: string | null; attempts: number; cost_nusd: number | null; finished_at: number | null; definition: string | null }
+
+function judgmentOf(row: JudgmentRow): ExecutionJudgment {
+  const judge = row.definition === null ? null : splitJudge((JSON.parse(row.definition) as HookDefinition).conditions).judge
+  const input = row.input === null ? null : (JSON.parse(row.input) as JudgedInput)
+  return {
+    outcome: row.outcome,
+    reason: row.reason,
+    question: judge?.question ?? null,
+    fields: judge?.fields ?? [],
+    input: input && { data: input.data, untrusted: input.untrusted, truncated: input.truncated },
+    model: row.model,
+    attempts: row.attempts,
+    costNusd: row.cost_nusd,
+    decidedAt: row.finished_at,
+  }
+}
+
 export async function readExecution(exec: Executor, id: string): Promise<Execution | null> {
-  const [result] = await exec.batch([{ sql: SELECT_EXECUTION, params: [id] }])
-  return executionIn(result.rows)
+  const [result, judged] = await exec.batch([
+    { sql: SELECT_EXECUTION, params: [id] },
+    { sql: SELECT_JUDGMENT, params: [id] },
+  ])
+  const execution = executionIn(result.rows)
+  const judgment = judged.rows[0] as JudgmentRow | undefined
+  return execution && judgment ? { ...execution, judgment: judgmentOf(judgment) } : execution
 }
 
 /** 条件を見ずに、いまの版の定義で1回動かす。送るのは次の tick */

@@ -1,10 +1,10 @@
 // MCP の test_hook。条件の当たり外れと組み立てた要求を返すので、AI に出さない値を読む定義は、試す前に断る（docs/design/phase-5-ai.md の7.4）。
 // 当たり外れを伏せる形にしないのは、contains の値を少しずつ変えると、伏せた値を当てられるため
 import { isUnknownSource } from "../../core/boundary"
-import { conditionPaths } from "../../core/hooks/conditions"
+import { conditionPaths, splitJudge } from "../../core/hooks/conditions"
 import { readHook } from "../../core/hooks/store"
 import { actionPaths } from "../../core/hooks/template"
-import { RECENT_EVENTS, TRIED_EVENTS_MAX } from "../../core/hooks/try"
+import { RECENT_EVENTS, TRIED_EVENTS_MAX, type TryResult } from "../../core/hooks/try"
 import type { HookDefinition } from "../../core/hooks/types"
 import { SCHEDULE_SOURCE } from "../../core/hooks/schedule"
 import { knownCause } from "../../core/read"
@@ -52,11 +52,15 @@ function refusal(call: ToolCall, paths: string[], event: Tried): string | null {
   return null
 }
 
+/** 判定の理由は、外の人の書いた値から AI が書いた文である（9.3） */
+const marked = (result: TryResult) => (result.judgment?.state === "judged" && result.judgment.reason !== null ? { ...result, untrusted: ["result.judgment.reason"] } : result)
+
 export async function testForAgent(call: ToolCall, id: string, eventId: number | undefined, judge: boolean | undefined): Promise<ToolResult> {
   const found = await readHook(call.exec, id)
   if (!found) return failure("その id の Hook は無い")
   const { definition } = found.hook
-  const paths = [...conditionPaths(definition.conditions), ...actionPaths(definition.action)].filter((path) => path.startsWith("event.") || path.startsWith("resource."))
+  const judged = splitJudge(definition.conditions).judge?.fields ?? []
+  const paths = [...conditionPaths(definition.conditions), ...judged, ...actionPaths(definition.action)].filter((path) => path.startsWith("event.") || path.startsWith("resource."))
   const events = await eventsToTry(call, definition, eventId)
   if (events.some((event) => isUnknownSource(call.hooks.boundaries, event.source) || !event.causeKnown))
     return eventId !== undefined ? NO_EVENT : failure("trigger に当たる直近の Event に、AI に渡さない source のものがある。eventId で Event を選んで試す")
@@ -69,7 +73,7 @@ export async function testForAgent(call: ToolCall, id: string, eventId: number |
   if (reply.status >= 400) return { ok: false, error: JSON.stringify(reply.body) }
   // 調べた後に届いた Event を試していたら、その Event の source は調べていない
   const checked = new Set(events.map((event) => event.id))
-  const results = (reply.body.results ?? []) as { eventId: number }[]
+  const results = reply.body.results as TryResult[]
   if (results.some((result) => !checked.has(result.eventId))) return failure("試している間に Event が届いた。もう一度呼ぶ")
-  return { ok: true, value: reply.body }
+  return { ok: true, value: { results: results.map(marked) } }
 }

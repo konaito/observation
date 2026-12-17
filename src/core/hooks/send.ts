@@ -8,7 +8,8 @@ const SECOND = 1000
 const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 
-export const SENDS_PER_TICK = 8
+// 判定の段に問い合わせ2回と外への要求2回を回すため、8から減らした。1時間に300件の上限は変わらない（docs/design/phase-5-ai.md の12章）
+export const SENDS_PER_TICK = 6
 export const PARALLEL_SENDS = 3
 export const START_WITHIN_MS = 40 * SECOND
 export const LEASE_MS = 30 * SECOND
