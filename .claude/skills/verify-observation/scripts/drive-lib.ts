@@ -2,7 +2,7 @@
 // 引数: <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
 import { Database } from "bun:sqlite"
 import { createHmac } from "node:crypto"
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { basename } from "node:path"
 import { Glob } from "bun"
 
@@ -97,6 +97,12 @@ export async function must(method: string, path: string, body?: unknown): Promis
 }
 export const addHook = async (definition: unknown, enabled = true): Promise<Row> => (await must("POST", "/api/hooks", { definition, enabled })).hook
 export const patch = async (id: string, change: Row): Promise<Row> => (await must("PATCH", `/api/hooks/${id}`, { version: hookRow(id).version, ...change })).hook
+/** 偽の Access（fake-access.ts、住所は ACCESS_AT）が署名した JWT の header。claims が null なら付けない。aud は、別のアプリの JWT にするとき */
+export async function accessHeaders(claims: Row | null, aud?: string): Promise<Record<string, string>> {
+  return claims ? { "cf-access-jwt-assertion": await (await fetch(`${process.env.ACCESS_AT}/sign${aud ? `?aud=${aud}` : ""}`, { method: "POST", body: JSON.stringify(claims) })).text() } : {}
+}
+export const person = (email: string) => ({ email })
+export const token = (clientId: string) => ({ common_name: clientId })
 export const refusal = ({ status, body }: Answer) => ({ status, details: Array.isArray(body?.details) ? body.details.length : null, error: typeof body?.error })
 
 /** 後の場面の tick で動かないよう、場面で作った Hook を止める */
@@ -107,8 +113,17 @@ export function retire(...hookIds: string[]): void {
   }
 }
 
+/** 状態を読む時刻を、いまにする。1分から60分の間隔を待たない */
+export const checkNow = (hookId: string) => run("UPDATE executions SET check_at = ? WHERE hook_id = ? AND status = 'sent' AND check_at IS NOT NULL", Date.now(), hookId)
+export const unread = (hookId: string) => rows("SELECT 1 FROM executions WHERE hook_id = ? AND status = 'sent' AND check_at IS NOT NULL", hookId).length
+/** 後の場面で状態を読む枠を使わないよう、場面で作った Hook の読む時刻も消す */
+export function clear(...hookIds: string[]): void {
+  retire(...hookIds)
+  for (const id of hookIds) run("UPDATE executions SET check_at = NULL WHERE hook_id = ?", id)
+}
+
 let numbers = facts.numbers ?? 100
-export type Issue = { repo: string; action?: string; number?: number; title?: string; state?: string; label?: string; sender?: string; assignees?: string[]; pull?: boolean; delivery?: string }
+export type Issue = { repo: string; action?: string; number?: number; title?: string; state?: string; label?: string; sender?: string; assignees?: string[]; pull?: boolean; delivery?: string; url?: string }
 export async function webhook(issue: Issue): Promise<{ delivery: string; number: number; eventId: number | null; answer: any }> {
   const number = issue.number ?? ++numbers
   facts.numbers = numbers
@@ -126,7 +141,7 @@ export async function webhook(issue: Issue): Promise<{ delivery: string; number:
       state: issue.state ?? "open",
       updated_at: new Date().toISOString(),
       created_at: "2026-12-01T00:00:00Z",
-      html_url: `https://github.com/${issue.repo}/issues/${number}`,
+      html_url: issue.url ?? `https://github.com/${issue.repo}/issues/${number}`,
       user: { login: "example" },
       labels,
       assignees: (issue.assignees ?? []).map((login) => ({ login })),
@@ -149,6 +164,9 @@ export async function webhook(issue: Issue): Promise<{ delivery: string; number:
   return { delivery, number, eventId: one("SELECT id FROM observation_events WHERE source = 'github' AND dedup_key = ?", delivery).id ?? null, answer }
 }
 
+/** 証拠のファイルに、署名つきの JWT が残っていないか */
+const jwtsIn = () => readdirSync(out, { withFileTypes: true }).filter((file) => file.isFile() && /eyJ[\w-]+\.eyJ[\w-]+\.[\w-]{20,}/.test(readFileSync(`${out}/${file.name}`, "latin1"))).map((file) => file.name)
+
 /** 全部の場面が終わり、サーバーを止めた後に、残った物を見る */
 export function finish(secrets: string[]): void {
   const tables = rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").map((r) => r.name as string)
@@ -157,8 +175,9 @@ export function finish(secrets: string[]): void {
   const devLog = text("dev.log")
   facts.end = {
     tables: tables.length,
-    leaks: [...leaks, ...["api.jsonl", "webhook.jsonl", "dev.log"].filter((file) => secrets.some((s) => text(file).includes(s)))],
+    leaks: [...leaks, ...["api.jsonl", "webhook.jsonl", "screen.jsonl", "dev.log"].filter((file) => secrets.some((s) => text(file).includes(s)))],
     delivered: secrets.map((s) => text("dest.jsonl").includes(s)),
+    jwts: jwtsIn(),
     stageErrors: devLog.split("\n").filter((line) => /^(?:tick |core |yonabe )\S+: /.test(line)),
     stopLines: devLog.split("\n").filter((line) => /^hook h_\w+ を止めた/.test(line)).length,
     integrity: one("PRAGMA integrity_check").integrity_check,

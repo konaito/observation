@@ -1,9 +1,11 @@
 // GET /overview: 止まっているものがあるか（docs/design/phase-6-dashboard.md の3.2）
 import type { FC } from "hono/jsx"
 import { defineHandler } from "void"
+import type { AiView } from "../../src/server/screen/ai"
+import { AiStatus } from "../../src/server/screen/ai-status"
 import { STATUSES, listPath } from "../../src/server/screen/executions"
 import { pathTo } from "../../src/server/screen/nav"
-import { readOverview, tickLate, type Overview, type RecentFailure, type SourceJob, type StatusCount, type StoppedHook } from "../../src/server/screen/overview"
+import { readOverview, tickLate, type Overview, type OverviewEnv, type RecentFailure, type SourceJob, type StatusCount, type StoppedHook } from "../../src/server/screen/overview"
 import { renderScreen } from "../../src/server/screen/page"
 import { Notice, Time, Title } from "../../src/server/screen/parts"
 import { screenOf } from "../../src/server/screen/context"
@@ -38,7 +40,7 @@ const Hooks: FC<{ hooks: StoppedHook[] }> = ({ hooks }) =>
       <h3>止まったHook</h3>
       <ul class="rows">
         {hooks.map((hook) => (
-          <li data-hook={hook.id}>
+          <li data-hook={hook.id} data-reason={hook.reason}>
             <a href={pathTo.hook(hook.id)}>
               <div class="row-title">
                 <Title text={hook.name} />
@@ -82,6 +84,24 @@ const Sources: FC<{ sources: SourceJob[] }> = ({ sources }) =>
             </a>
           </li>
         ))}
+      </ul>
+    </section>
+  )
+
+const aiCalm = (ai: AiView | null) => ai === null || ai.state === "ready"
+
+const AiJudge: FC<{ ai: AiView | null }> = ({ ai }) =>
+  ai === null || aiCalm(ai) ? null : (
+    <section data-testid="ai" data-state={ai.state}>
+      <h3>AIの判定</h3>
+      <ul class="rows">
+        <li>
+          <a href="/settings">
+            <div class="row-meta">
+              <AiStatus ai={ai} />
+            </div>
+          </a>
+        </li>
       </ul>
     </section>
   )
@@ -158,7 +178,7 @@ const Counts: FC<{ counts: StatusCount[] }> = ({ counts }) => (
 )
 
 const Body: FC<{ overview: Overview; now: number }> = ({ overview, now }) => {
-  const calm = !tickLate(overview.tickAt, now) && overview.hooks.length === 0 && overview.sources.length === 0
+  const calm = !tickLate(overview.tickAt, now) && overview.hooks.length === 0 && overview.sources.length === 0 && aiCalm(overview.ai)
   return (
     <>
       <div class="lead">
@@ -172,6 +192,7 @@ const Body: FC<{ overview: Overview; now: number }> = ({ overview, now }) => {
       )}
       <Hooks hooks={overview.hooks} />
       <Sources sources={overview.sources} />
+      <AiJudge ai={overview.ai} />
       <Failures failures={overview.failures} />
       <Counts counts={overview.counts} />
     </>
@@ -180,6 +201,6 @@ const Body: FC<{ overview: Overview; now: number }> = ({ overview, now }) => {
 
 export const GET = defineHandler(async (c) => {
   const { exec, now } = screenOf(c)
-  const overview = await readOverview(exec, c.env as { SOURCES?: string; WATCHES?: string })
+  const overview = await readOverview(exec, c.env as OverviewEnv, now)
   return renderScreen(c, { title: "概要", screen: "overview" }, <Body overview={overview} now={now} />)
 })
