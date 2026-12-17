@@ -222,6 +222,8 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     const later = NOW + 30 * 60_000
     const cases: [Exec | null, (eventId: number) => void, string, string | RegExp][] = [
       [{ status: "waiting", approval: "pending" }, () => {}, "approval", "承認待ち"],
+      // core が書く承認待ちは、判定待ちと同じく due_at が expires_at と同じ（src/core/hooks/dispatch.ts の AWAIT_APPROVAL）
+      [{ status: "waiting", approval: "pending", dueAt: NOW + 86_400_000 }, () => {}, "approval", "承認待ち"],
       [{ status: "waiting", dueAt: later }, () => {}, "delayed", /に送る$/],
       [{ status: "pending", errorCode: "limited", dueAt: later }, () => {}, "limited", /^429 で .+ に送り直す$/],
       [{ status: "pending", errorCode: "transient", dueAt: later }, () => {}, "retrying", /^一時的な失敗。.+ に送り直す$/],
