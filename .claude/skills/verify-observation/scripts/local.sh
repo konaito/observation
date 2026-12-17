@@ -3,11 +3,12 @@
 # 行が積まれたこと（D1）と画面（HTML とスクショ）を artifacts/ に残して、立てたものだけ止める。
 # 使い方: .claude/skills/verify-observation/scripts/local.sh
 set -euo pipefail
-REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
 # 証拠は本体の checkout の artifacts/（worktree から走らせても本体に残す）
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
 fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
-. "$REPO/.claude/skills/verify-observation/scripts/lib.sh"
+. "$HERE/lib.sh"
 OUT="$(evidence_dir local)"
 cd "$REPO"
 # 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
@@ -176,15 +177,14 @@ grep -q '>pull_request.opened<' "$OUT/rename-item.html" && grep -q '>pull_reques
 [ "$(grep -oE "data-key=\"example/(old-name|new-name)#$RPRN\"" "$OUT/rename-index.html" | wc -l | tr -d ' ')" = 1 ] || rfail "一覧に同じ PR が1行でない"
 
 # /api/items と item_meta、issues.transferred、番号だけの参照を読まない repo の links。判定は items-check.ts が JSON で行う
-bun "$(dirname "$0")/items-check.ts" "$BASE" "$SECRET" "$OUT" > /dev/null 2>&1 || { grep -E '^(FAIL|PASS)' "$OUT/items.txt"; echo "FAIL: /api/items（$OUT/items.txt）" | tee "$OUT/result.txt"; exit 1; }
+bun "$HERE/items-check.ts" "$BASE" "$SECRET" "$OUT" > /dev/null 2>&1 || { grep -E '^(FAIL|PASS)' "$OUT/items.txt"; echo "FAIL: /api/items（$OUT/items.txt）" | tee "$OUT/result.txt"; exit 1; }
 grep -E '^PASS' "$OUT/items.txt"
 
 # 統計: 毎回違う repo に issue と PR の webhook を13件送り、/stats?repo= の表をブラウザで読んで期待値と突き合わせる。
 # 手元の D1 には前の回の行が残るので、repo で絞って比べる。JST 0:00〜1:30 は fixture が日をまたぐので確かめない
-SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
 STATS_REPO="example/obs-stats-$RUN"
 set +e
-WEBHOOK_SECRET="$SECRET" bun "$SCRIPTS/stats-fixtures.ts" "$U" "$STATS_REPO" "$OUT/stats-expected.json" > "$OUT/stats-webhook.txt" 2>&1
+WEBHOOK_SECRET="$SECRET" bun "$HERE/stats-fixtures.ts" "$U" "$STATS_REPO" "$OUT/stats-expected.json" > "$OUT/stats-webhook.txt" 2>&1
 fx=$?
 set -e
 if [ "$fx" = 3 ]; then
@@ -193,8 +193,8 @@ if [ "$fx" = 3 ]; then
 fi
 [ "$fx" = 0 ] || { echo "FAIL: 統計の fixture を送れない（$OUT/stats-webhook.txt）" | tee "$OUT/result.txt"; exit 1; }
 agent-browser --session "$SESSION" open "$BASE/stats?repo=${STATS_REPO/\//%2F}" >/dev/null
-agent-browser --session "$SESSION" eval "$(cat "$SCRIPTS/stats-extract.js")" > "$OUT/browser-stats.json"
+agent-browser --session "$SESSION" eval "$(cat "$HERE/stats-extract.js")" > "$OUT/browser-stats.json"
 agent-browser --session "$SESSION" screenshot --full "$OUT/stats.png" >/dev/null
-bun "$SCRIPTS/stats-check.ts" "$OUT/stats-expected.json" "$OUT/browser-stats.json" > "$OUT/stats-check.txt" 2>&1 || { cat "$OUT/stats-check.txt"; echo "FAIL: /stats の数字が fixture と合わない（$OUT/stats-check.txt）" | tee "$OUT/result.txt"; exit 1; }
+bun "$HERE/stats-check.ts" "$OUT/stats-expected.json" "$OUT/browser-stats.json" > "$OUT/stats-check.txt" 2>&1 || { cat "$OUT/stats-check.txt"; echo "FAIL: /stats の数字が fixture と合わない（$OUT/stats-check.txt）" | tee "$OUT/result.txt"; exit 1; }
 cat "$OUT/stats-check.txt"
 echo "PASS local $RUN" | tee "$OUT/result.txt"
