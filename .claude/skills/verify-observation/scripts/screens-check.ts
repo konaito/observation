@@ -95,6 +95,7 @@ check("phone", "入口を押して /inbox へ移り、1件を開いて承認す�
 check("phone", "本物のブラウザの承認で、1回だけ送る", (f) => f.calls, [{ method: "POST", path: "/phone/ok", authorized: true }])
 check("phone", "390 の幅で、どの画面も横にはみ出さない", (f) => [f.measured.length >= 18, f.measured.filter((m: F) => m.width !== 390 || m.scrollWidth > m.width || m.screen === null).map((m: F) => [m.name, m.width, m.scrollWidth])], [true, []])
 check("phone", "どの画面のボタンも、横に画面の中にある", (f) => [f.measured.filter((m: F) => m.buttons > 0).length >= 6, f.measured.filter((m: F) => m.outside.length > 0).map((m: F) => [m.name, m.outside])], [true, []])
+check("phone", "関連を外すボタンのある画面も測っている", (f) => f.removable.filter((n: number) => n > 0), [1])
 check("phone", "1件を開いたとき、答える2つのボタンが画面の中にあり、高さが 44px 以上", (f) => { const item = f.measured.find((m: F) => m.name === "inbox-item"); return item.sticky.map((b: F) => [b.top >= 0, b.bottom <= item.height, b.height >= 44]) }, times(2, [true, true, true]))
 
 check("全体", "署名つきの JWT が、証拠のどのファイルにも無い", (f) => f.end.jwts, [])

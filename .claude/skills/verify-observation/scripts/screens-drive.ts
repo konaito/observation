@@ -556,9 +556,13 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.id = waiting.id
     f.calls = received("/phone", "guarded").map(({ method, path, authorized }) => ({ method, path, authorized }))
     f.kept = interventionOf(waiting.id).decision
+    const resource = resourceOf(waiting.event)
+    await land(await relate(resource, resourceOf(left.event)))
+    f.removable = []
     for (const [i, { screen, path }] of PAGES.entries()) {
-      browse("open", `${base}${path({ hook: id, event: waiting.event, intervention: left.id, execution: waiting.execution, resource: resourceOf(waiting.event) })}`)
+      browse("open", `${base}${path({ hook: id, event: waiting.event, intervention: left.id, execution: waiting.execution, resource })}`)
       measure(`${String(i + 1).padStart(2, "0")}-${screen}`)
+      f.removable.push(evaluate(`document.querySelectorAll('${testid("remove-relation")} button').length`))
     }
     browse("close")
     clear(id)
