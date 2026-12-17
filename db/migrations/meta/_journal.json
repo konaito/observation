@@ -78,6 +78,13 @@
       "when": 1797456416165,
       "tag": "20261216212656_dashing_the_hand",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797459109647,
+      "tag": "20261216221149_curly_thunderbolt",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,60 @@
+// 状態の言葉（docs/design/phase-6-dashboard.md の3.3）
+import type { ExecutionSummary } from "../../core/hooks/store"
+import type { ErrorCode, ExecutionStatus, RunState } from "../../core/hooks/types"
+
+export type Tone = "good" | "bad"
+
+const EXECUTION: Record<ExecutionStatus, string> = {
+  waiting: "時刻を待っている",
+  pending: "次の処理で送る",
+  sending: "送っている",
+  sent: "送った",
+  failed: "失敗",
+  skipped: "送らなかった",
+  cancelled: "取り消した",
+  expired: "期限切れ",
+}
+
+const RUN: Record<RunState, string> = {
+  queued: "受け付けられた",
+  running: "動いている",
+  needs_input: "答えを待っている",
+  succeeded: "終わった",
+  failed: "失敗した",
+  cancelled: "取り消された",
+  unknown: "分からない",
+}
+
+const ERROR: Record<ErrorCode, string> = {
+  limited: "相手が、時間を空けるよう求めた",
+  transient: "つながらないか、相手が一時的に失敗した",
+  rejected: "相手が断った",
+  template: "要求を組み立てられなかった",
+  config: "宛先か秘密の値が、無いか違う",
+  lost: "送っている途中で止まり、届いたか分からない",
+  condition: "条件に合わなくなった",
+  depth_limit: "Hookの連鎖が深さの上限に達した",
+  hourly_limit: "1時間の上限に達した",
+  hook_stopped: "Hookが止まった",
+  rejected_by_person: "人が断った",
+  approval_required: "承認が要る宛先に、承認が無い",
+  cooldown: "クールダウンの中",
+  judged_no: "AIの判定が、当てはまらないと答えた",
+  judge_refused: "AIが判定を断った",
+  judge_malformed: "AIの答えの形が違った",
+  judge_failed: "AIの呼び出しが続けて失敗した",
+  judge_unavailable: "AIの判定を使えない",
+  judge_limited: "AIの判定の上限に達した",
+  judge_withheld: "AIに渡さない値を、判定が使っている",
+}
+
+export const executionWord = ({ status, approval }: Pick<ExecutionSummary, "status" | "approval">): string => (status === "waiting" && approval === "pending" ? "承認待ち" : EXECUTION[status])
+
+export const executionTone = (status: ExecutionStatus): Tone | undefined => (status === "sent" ? "good" : status === "failed" ? "bad" : undefined)
+
+export const runWord = (state: RunState): string => RUN[state]
+
+export const runTone = (state: RunState): Tone | undefined => (state === "failed" ? "bad" : undefined)
+
+/** 元の値を添えるのは、README と設計を引けるようにするため。前の版に戻したときは、知らない値が残る */
+export const errorWord = (code: string): string => (Object.hasOwn(ERROR, code) ? `${ERROR[code as ErrorCode]}（${code}）` : code)

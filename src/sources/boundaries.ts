@@ -1,4 +1,4 @@
-import { boundariesForAi, type AiBoundaries, type Boundary, type FieldRule } from "../core/boundary"
+import { ANY_SOURCE, boundariesForAi, type AiBoundaries, type Boundaries, type Boundary, type FieldRule } from "../core/boundary"
 import { SCHEDULE_SOURCE } from "../core/hooks/schedule"
 import { GITHUB_SOURCE } from "./github/map"
 import { aiAccessOf, KINDS, sourcesIn } from "./kinds"
@@ -49,6 +49,20 @@ export function sourceBoundaries(env: BoundaryEnv): Record<string, Boundary> {
     ...[WATCH_SOURCE, "manual", ...pushedSources(env.ACCESS_EVENT_CLIENTS)].map((source): [string, Boundary] => [source, untrusted]),
     ...sourcesIn(env).map(({ id, kind, expose }): [string, Boundary] => [id, { rules: KINDS[kind].rules, expose }]),
   ])
+}
+
+// 決まりの無い path は、sourceBoundaries では出さず、印も付けない（boundary.ts の NO_RULE）。人には出し、印はそのまま無しにする
+const shownToPerson = ({ rules, expose }: Boundary): Boundary => ({
+  rules: [...(rules.some((rule) => rule.path === "**") ? [] : [everything(false)]), ...rules.map((rule) => ({ ...rule, exposed: true }))],
+  expose,
+})
+
+/** 画面で人に見せる境界（docs/design/phase-6-dashboard.md の7.1）。残した値を全部出し、未信頼の印は sourceBoundaries と同じにする。設定から外した source の値は、全部を出して全部を未信頼にする */
+export function personBoundaries(env: BoundaryEnv): Boundaries {
+  return {
+    ...Object.fromEntries(Object.entries(sourceBoundaries(env)).map(([source, boundary]) => [source, shownToPerson(boundary)])),
+    [ANY_SOURCE]: untrusted,
+  }
 }
 
 /** 設定の aiAccess か種類の既定で、AI に渡さない source */
