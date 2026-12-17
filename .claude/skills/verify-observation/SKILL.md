@@ -226,12 +226,12 @@ AI_API_KEY=<鍵> .claude/skills/verify-observation/scripts/ai-local.sh --real [-
 | `question` | 空の答えは 400。打った文が `/messages` へそのまま1回届く |
 | `forge` | ほかのサイト、同じサイトの別の origin、送り主の分からない POST を、5つの画面で断る。断る要求と通る要求は、送り主の header だけが違う |
 | `relate` | 相手の画面に出ている id を写して関連を足し、外す。行と Event が1つずつ増え、その Event で Hook が1回だけ送る。無い相手、自分自身、形の違う type は断る。`?to=` で欄を埋めた住所は、開いただけでは書かない |
-| `ai` | `/settings` と `/overview` の AI の節の `data-state`、回数、額、足りないもの。`AI_SETTINGS` と `AI_API_KEY` を足して立て直し、偽の AI（`scripts/fake-ai.ts`）に、当たる答え、429、401 を返させる。待ちと止めは D1 で外し、上限に達した形にする。最後に `ai` の無い設定へ戻す。`access.mcp` の有無も見る |
+| `ai` | `/settings` と `/overview` の AI の節の `data-state`、回数、額、足りないもの。`AI_SETTINGS` と `AI_API_KEY` を足して立て直し、偽の AI（`scripts/fake-ai.ts`）に、当たる答え、当たらない答え、429、401 を返させる。送った実行、送らなかった実行、答えを待つ実行、上限で聞かなかった実行の `/executions/:id` の `[data-testid=judgment]` の `data-outcome` と、理由と渡した値が外から来た値の箱の中に字のまま出ることも見る。待ちと止めは D1 で外し、上限に達した形にする。最後に `ai` の無い設定へ戻す。`access.mcp` の有無も見る |
 | `hostile` | 題、id、住所の引数、URL、本文、相手の応答、Hook の定義に敵対的な値を入れ、同じ形のふつうの値の画面と要素と属性の並びを比べる。読み取りの失敗の文は、`jobs.last_error` に SQL で書いて作る。`/settings` に、秘密の値の続いた6文字が出ない |
 | `phone` | 390 の幅の本物のブラウザで、`/` の入口から承認まで進む。どの画面も横にはみ出さない。画像は証拠の `phone/` に残す |
 | `token` | `.env` から `DEV_NO_AUTH` を外して立て直し、人の JWT とサービストークンの JWT で、画面と API を呼ぶ。関連を足すのと外すのも、人の JWT だけで通る。`/mcp` のアプリの JWT は `/mcp` だけに通り、画面と API のアプリの JWT は `/mcp` に通らない。提案の権限の無い呼び手は、Hook を作る道具と止める道具を使えない |
 
-- `ai`、`hostile`、`phone` は、AI を設定したサーバーで流す。`hostile` と `phone` は、AI の判定が待っている状態を D1 に書き、概要にも AI の節を出してから画面を開く。鍵の無い設定は `token` が見る
+- `ai`、`hostile`、`phone` は、AI を設定したサーバーで流す。`hostile` と `phone` は、AI の判定が待っている状態を D1 に書き、概要にも AI の節を出してから画面を開く。実行の画面の判定の節は、`judgments` の行を D1 に書いて出す。鍵の無い設定は `token` が見る
 - AI の判定そのもの（予約、精算、上限の数え方）は `test/core/judgment.test.ts` が見る。ここで見るのは画面に出る状態だけ
 - 画面を足したら、`screens-drive.ts` の `PAGES` に足す。`hostile`、`phone`、`token` は `PAGES` の全部を開く。ナビにあるのに `PAGES` に無い画面があれば、「全体」の判定が落ちる
 - 偽の宛先の応え方は、path の最後の区切りで選ぶ。`s201` は 201、`s401-thrice` は3回まで 401 でその後 202、`echo` は受けた本文をそのまま返す

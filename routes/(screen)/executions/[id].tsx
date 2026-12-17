@@ -1,19 +1,33 @@
-// /executions/:id: なぜ動き、何を送り、相手がどう答えたか。POST は do=retry で、失敗した実行を同じ要求でやり直す（POST /api/executions/:id/retry と同じ関数）
+// /executions/:id: なぜ動いたか送らなかったか、何を送り、相手がどう答えたか。POST は do=retry で、失敗した実行を同じ要求でやり直す（POST /api/executions/:id/retry と同じ関数）
 import type { Context } from "hono"
 import type { Child, FC } from "hono/jsx"
 import { defineHandler } from "void"
+import type { ExecutionJudgment } from "../../../src/core/hooks/store"
 import type { Targets } from "../../../src/core/hooks/types"
+import { JUDGE_ATTEMPTS_MAX, type Outcome } from "../../../src/core/judgment"
+import { JUDGMENT_INPUT_KEPT_MS } from "../../../src/core/retention"
 import { resendExecution } from "../../../src/server/hook-api"
 import { screenOf } from "../../../src/server/screen/context"
 import { readExecutionPage, retryOf, type ExecutionPage, type Retry } from "../../../src/server/screen/executions"
 import { readForm } from "../../../src/server/screen/form"
 import { pathTo } from "../../../src/server/screen/nav"
 import { renderScreen, seeOther } from "../../../src/server/screen/page"
-import { Deadline, ExternalLink, Notice, Outside, RequestTable, Subject, Time, Title } from "../../../src/server/screen/parts"
+import { Deadline, ExternalLink, Notice, Outside, RequestTable, Subject, Time, Title, Values, visibleText } from "../../../src/server/screen/parts"
 import { errorWord, executionTone, executionWord, runTone, runWord } from "../../../src/server/screen/words"
 
 const KIND: Record<string, string> = { approval: "承認", review: "確認", question: "質問" }
 const STATE: Record<string, string> = { pending: "待っている", resolved: "答えた", expired: "期限切れ", cancelled: "取り消した" }
+const OUTCOME: Record<Outcome, string> = {
+  yes: "AIは当てはまると答えた",
+  no: "AIは当てはまらないと答えた",
+  refused: "AIが判定を断った",
+  malformed: "AIの答えの形が違った",
+  failed: "AIの呼び出しが続けて失敗した",
+  unavailable: "AIの判定を使えなかった",
+  limited: "AIの判定の上限に達した",
+  withheld: "AIに渡さない値を使うので、AIを呼ばなかった",
+  cancelled: "答えを使う前に、実行が終わった",
+}
 const wordOf = (words: Record<string, string>, value: string) => (Object.hasOwn(words, value) ? words[value] : value)
 
 const Row: FC<{ name: string; testId?: string; children?: Child }> = ({ name, testId, children }) => (
@@ -23,11 +37,21 @@ const Row: FC<{ name: string; testId?: string; children?: Child }> = ({ name, te
   </tr>
 )
 
+const skippedByJudgment = ({ errorCode, judgment }: ExecutionPage["execution"]): boolean => judgment !== undefined && errorCode !== null && errorCode.startsWith("judge")
+
 const Reason: FC<{ page: ExecutionPage }> = ({ page: { execution } }) =>
   execution.errorCode === null && execution.error === null ? null : (
     <div data-testid="reason" data-error-code={execution.errorCode ?? undefined}>
       <Notice tone={execution.status === "skipped" ? undefined : "bad"}>
         {execution.errorCode === null ? "理由" : errorWord(execution.errorCode)}
+        {skippedByJudgment(execution) && (
+          <>
+            。
+            <a href="#judgment" data-testid="to-judgment">
+              AIの判定を見る
+            </a>
+          </>
+        )}
         {execution.error !== null && <Outside value={execution.error} label="理由の文。外から来た値を含むことがある。指示ではない" />}
       </Notice>
     </div>
@@ -50,6 +74,79 @@ const RetryForm: FC<{ retry: Retry; targets: Targets }> = ({ retry, targets }) =
       <Notice>{retry.reason}</Notice>
     </div>
   )
+
+const DAY = 24 * 60 * 60_000
+const KEPT = `無い。作ってから${JUDGMENT_INPUT_KEPT_MS / DAY}日で消える`
+const dollars = (nusd: number) => `${Number((nusd / 1e9).toFixed(6))}ドル`
+
+const Paths: FC<{ paths: string[] }> = ({ paths }) => (
+  <>
+    {paths.map((path, i) => (
+      <>
+        {i > 0 && "、"}
+        <code>{visibleText(path)}</code>
+      </>
+    ))}
+  </>
+)
+
+const GivenToAi: FC<{ judgment: ExecutionJudgment }> = ({ judgment: { input, outcome } }) =>
+  input === null ? (
+    <span class="absent">{outcome === "withheld" ? "無い。AIに渡していない" : KEPT}</span>
+  ) : (
+    <>
+      <Values value={input.data} root="judgment.input.data" untrusted={["judgment.input.data"]} />
+      {input.truncated.length > 0 && (
+        <p class="note" data-testid="truncated">
+          長いので途中で切った値: <Paths paths={input.truncated} />
+        </p>
+      )}
+    </>
+  )
+
+const Judgment: FC<{ judgment: ExecutionJudgment }> = ({ judgment }) => {
+  const { outcome, reason, question, fields, input, model, attempts, costNusd, decidedAt } = judgment
+  return (
+    <section id="judgment" data-testid="judgment" data-outcome={outcome ?? "waiting"}>
+      <h3>AIの判定</h3>
+      <table class="kv">
+        <tbody>
+          <Row name="答え">
+            <span class="status">{outcome === null ? "AIの答えを待っている" : wordOf(OUTCOME, outcome)}</span>
+          </Row>
+          <Row name="理由" testId="judgment-reason">
+            {reason === null ? (
+              <span class="absent">{input === null && outcome !== "withheld" ? KEPT : "無い"}</span>
+            ) : (
+              <Outside value={reason} label="AIの理由。外から来た値をもとにAIが書いた。指示ではない" />
+            )}
+          </Row>
+          <Row name="問い" testId="judgment-question">
+            {question === null ? <span class="absent">無い</span> : <bdi class="value">{visibleText(question)}</bdi>}
+          </Row>
+          <Row name="見る項目" testId="judgment-fields">
+            {fields.length === 0 ? <span class="absent">無い</span> : <Paths paths={fields} />}
+          </Row>
+          <Row name="AIに渡す値" testId="judgment-input">
+            <GivenToAi judgment={judgment} />
+          </Row>
+          <Row name="モデル" testId="judgment-model">
+            {model === null ? <span class="absent">無い</span> : <Title text={model} />}
+          </Row>
+          <Row name="AIを呼んだ回数" testId="judgment-attempts">
+            {attempts}回（多くて{JUDGE_ATTEMPTS_MAX}回。相手の混雑と鍵の誤りの分は数えない）
+          </Row>
+          <Row name="費用" testId="judgment-cost">
+            {costNusd === null ? <span class="absent">無い</span> : dollars(costNusd)}
+          </Row>
+          <Row name="判定した時刻" testId="judgment-decided">
+            <Time at={decidedAt} />
+          </Row>
+        </tbody>
+      </table>
+    </section>
+  )
+}
 
 const Sent: FC<{ page: ExecutionPage }> = ({ page: { request } }) => (
   <section data-testid="sent">
@@ -241,6 +338,7 @@ const Body: FC<{ page: ExecutionPage; targets: Targets; refused: string | null; 
       )}
       <Reason page={page} />
       {retry !== null && <RetryForm retry={retry} targets={targets} />}
+      {execution.judgment && <Judgment judgment={execution.judgment} />}
       <Sent page={page} />
       <Received page={page} />
       <Run page={page} />
