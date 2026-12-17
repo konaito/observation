@@ -1205,6 +1205,12 @@ Run the same commands, without `git pull`, after changing the settings. New migr
 
 To update from another computer, copy `observation.config.json` and `void.lock.json` there first.
 
+Before updating to the version that adds two indexes for the screens, count rows with the command below. Its migration (`20261216221149_curly_thunderbolt.sql`) writes one row to D1 for each existing row: every execution, and every event an execution wrote. D1 on the free plan writes up to 100,000 rows a day. If the count is over 90,000, switch to the Workers paid plan before updating, or stay on the previous version. 90,000 leaves the rest of the day's limit for webhooks and Hooks.
+
+```sh
+bunx void db execute --remote "SELECT (SELECT count(*) FROM executions) + (SELECT count(*) FROM observation_events WHERE cause_execution_id IS NOT NULL) AS n"
+```
+
 ### Copy old rows into the shared tables
 
 `resources`, `observation_events` and `resource_relations` are shared tables, meant for sources other than GitHub too. The new Worker writes each delivery both to the old tables and to these three. After updating from a version without them, copy the rows you already have with `scripts/backfill-core.ts`:

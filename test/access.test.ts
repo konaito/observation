@@ -54,9 +54,11 @@ const ROUTES: [method: string, path: string][] = [
   ["POST", "/mcp"],
   ["GET", "/mcp"],
   ["DELETE", "/mcp"],
+  ["GET", "/inbox/:id"],
+  ["POST", "/inbox/:id"],
 ]
 
-type Answer = { status: number; text: string; passed: boolean; route: string | null; caller: Caller | undefined }
+type Answer = { status: number; text: string; passed: boolean; route: string | null; caller: Caller | undefined; path: string }
 type Who = "person" | "api" | "hook" | "event" | "unlisted" | "nameless" | "other-key" | "broken" | "none"
 
 const warn = spyOn(console, "warn").mockImplementation(() => {})
@@ -112,6 +114,10 @@ type Middleware = typeof now
 function mount(middleware: Middleware) {
   let answer: Answer
   const app = new Hono<{ Variables: { caller: Caller } }>()
+  app.use(async (c, next) => {
+    answer.path = c.req.path
+    await next()
+  })
   app.use(middleware as never)
   app.use(async (c, next) => {
     answer.passed = true
@@ -124,7 +130,7 @@ function mount(middleware: Middleware) {
       return c.text(answer.route)
     })
   return async (method: string, url: string, extra: Record<string, string>, vars: Record<string, string>) => {
-    answer = { status: 0, text: "", passed: false, route: null, caller: undefined }
+    answer = { status: 0, text: "", passed: false, route: null, caller: undefined, path: "" }
     const res = await app.request(url, { method, headers: extra }, vars)
     return { ...answer, status: res.status, text: await res.text() }
   }
@@ -137,6 +143,11 @@ const ask = (middleware: Middleware, method: string, path: string, extra: Record
 const as = (who: Who, method: string, path: string, extra: Record<string, string> = {}) => ask(now, method, path, { ...headers[who], ...extra })
 
 const seen = ({ status, text, passed, route }: Answer) => ({ status, text, passed, route })
+
+const reads = (method: string) => method === "GET" || method === "HEAD"
+// 画面の書き込みの決まり（docs/design/phase-6-dashboard.md の6.2）がかかる要求。path は router が route と合わせる値
+const screenWrite = (method: string, path: string) => !reads(method) && !/^\/(?:api|webhook|__void)\//.test(path)
+const NOT_FORM = "forbidden: writes need content-type: application/x-www-form-urlencoded"
 
 describe("10.2 の表", () => {
   const isRead = (m: string) => m === "GET" || m === "HEAD"
@@ -291,6 +302,139 @@ describe("人が書く要求", () => {
   })
 })
 
+describe("画面の書き込み（docs/design/phase-6-dashboard.md の6.2）", () => {
+  const FORM = { "content-type": "application/x-www-form-urlencoded" }
+  const SCREEN = "/inbox/h_1%3A12%3Aapproval"
+  const post = (extra: Record<string, string>, path = SCREEN, method = "POST") => as("person", method, path, extra)
+
+  test("決めた組。通るのは、フォームの content-type で、Sec-Fetch-Site が same-origin か、それが無くて Origin が自分の origin のときだけ", async () => {
+    const cases: [name: string, extra: Record<string, string>, passes: boolean][] = [
+      ["same-origin", { ...FORM, "sec-fetch-site": "same-origin" }, true],
+      ["same-site", { ...FORM, "sec-fetch-site": "same-site" }, false],
+      ["cross-site", { ...FORM, "sec-fetch-site": "cross-site" }, false],
+      ["none", { ...FORM, "sec-fetch-site": "none" }, false],
+      ["Origin だけ", { ...FORM, origin: ORIGIN }, true],
+      ["どちらも無い", FORM, false],
+      ["Origin が null", { ...FORM, origin: "null" }, false],
+      ["ポートだけ違う Origin", { ...FORM, origin: `${ORIGIN}:8443` }, false],
+      ["scheme だけ違う Origin", { ...FORM, origin: ORIGIN.replace("https:", "http:") }, false],
+      ["別のサブドメインの Origin", { ...FORM, origin: ORIGIN.replace("observation.", "other.") }, false],
+      ["Origin の後ろに /", { ...FORM, origin: `${ORIGIN}/` }, false],
+      ["same-origin で content-type が JSON", { ...JSON_BODY, "sec-fetch-site": "same-origin" }, false],
+      ["same-origin で content-type が無い", { "sec-fetch-site": "same-origin" }, false],
+      ["same-origin で content-type が multipart", { "content-type": "multipart/form-data; boundary=x", "sec-fetch-site": "same-origin" }, false],
+      ["same-origin で content-type が text/plain", { "content-type": "text/plain", "sec-fetch-site": "same-origin" }, false],
+      ["Origin が自分でも Sec-Fetch-Site が cross-site", { ...FORM, "sec-fetch-site": "cross-site", origin: ORIGIN }, false],
+      ["Sec-Fetch-Site が空", { ...FORM, "sec-fetch-site": "", origin: ORIGIN }, false],
+      ["Sec-Fetch-Site が大文字", { ...FORM, "sec-fetch-site": "Same-Origin" }, false],
+      ["charset の付いたフォーム", { "content-type": "application/x-www-form-urlencoded; charset=UTF-8", "sec-fetch-site": "same-origin" }, true],
+      ["大文字のフォーム", { "content-type": "Application/X-WWW-Form-Urlencoded", origin: ORIGIN }, true],
+    ]
+    for (const [name, extra, passes] of cases) {
+      const answer = await post(extra)
+      expect({ name, passed: answer.passed, status: answer.status, route: answer.route }).toEqual(
+        passes ? { name, passed: true, status: 200, route: "POST /inbox/:id" } : { name, passed: false, status: 403, route: null },
+      )
+    }
+  })
+
+  test("全部の組。Sec-Fetch-Site、Origin、content-type、メソッドの値を掛け合わせる", async () => {
+    const sites = [undefined, "same-origin", "same-site", "cross-site", "none", "", "Same-Origin"]
+    const origins = [undefined, ORIGIN, "null", `${ORIGIN}:8443`, ORIGIN.replace("https:", "http:"), "https://evil.example.net", `${ORIGIN}/`]
+    const types = [undefined, "application/x-www-form-urlencoded", "application/x-www-form-urlencoded;charset=utf-8", "application/json", "text/plain", "multipart/form-data; boundary=x", "application/x-www-form-urlencodedx"]
+    let passed = 0
+    for (const method of METHODS.filter((m) => !reads(m)))
+      for (const site of sites)
+        for (const origin of origins)
+          for (const type of types) {
+            const extra = { ...(site !== undefined && { "sec-fetch-site": site }), ...(origin !== undefined && { origin }), ...(type !== undefined && { "content-type": type }) }
+            const form = type !== undefined && type.split(";")[0] === "application/x-www-form-urlencoded"
+            const fromHere = site !== undefined ? site === "same-origin" : origin === ORIGIN
+            const answer = await post(extra, SCREEN, method)
+            expect({ method, site, origin, type, passed: answer.passed }).toEqual({ method, site, origin, type, passed: form && fromHere })
+            if (!answer.passed) expect(answer.status).toBe(403)
+            else passed++
+          }
+    expect(passed).toBeGreaterThan(0)
+  })
+
+  test("読む要求には掛けない。別のサイトのリンクから開ける", async () => {
+    for (const method of ["GET", "HEAD"]) expect((await post({ "sec-fetch-site": "cross-site", origin: "https://evil.example.net" }, SCREEN, method)).status).toBe(200)
+  })
+
+  test("/api/ の書き込みの判定は変わらない。フォームの content-type と same-origin でも断り、JSON は前と同じに通す", async () => {
+    for (const path of ["/api/hooks", "/api/interventions/h_1:12:approval/respond", "/api/events"]) {
+      expect((await post({ ...FORM, "sec-fetch-site": "same-origin", origin: ORIGIN }, path)).status).toBe(403)
+      for (const site of [undefined, "same-origin", "none"]) expect((await post({ ...JSON_BODY, ...(site && { "sec-fetch-site": site }) }, path)).passed).toBe(true)
+    }
+    for (const path of ["/api/items", "/api/links"]) expect((await post({ "sec-fetch-site": "cross-site" }, path)).passed).toBe(true)
+  })
+
+  test("/webhook/ と /__void/ の下は、それぞれの決まりのまま", async () => {
+    expect(await post({}, "/webhook/slack")).toMatchObject({ passed: true, route: "POST /webhook/:source" })
+    const dev = (path: string) => ask(now, "POST", path, {}, { DEV_NO_AUTH: "1" }, "http://127.0.0.1:5317")
+    // 手元の tick は header を付けない POST で動く（docs/design/phase-6-dashboard.md の付録 B-6）
+    expect((await dev("/__void/scheduled")).passed).toBe(true)
+    expect((await dev(SCREEN)).status).toBe(403)
+    const local = await ask(now, "POST", SCREEN, { ...FORM, origin: "http://127.0.0.1:5317" }, { DEV_NO_AUTH: "1" }, "http://127.0.0.1:5317")
+    expect(local).toMatchObject({ passed: true, route: "POST /inbox/:id", caller: { kind: "person", id: null } })
+    expect((await ask(now, "POST", SCREEN, { ...FORM, origin: "http://localhost:5317" }, { DEV_NO_AUTH: "1" }, "http://127.0.0.1:5317")).status).toBe(403)
+  })
+
+  test("書き方を変えた path でも、別のサイトからのフォームは /webhook/ の外の route に届かない", async () => {
+    const paths = [
+      SCREEN,
+      "/inbox/x",
+      "/%69nbox/x",
+      "/inbox/x/",
+      "/INBOX/x",
+      "//inbox/x",
+      "/inbox//x",
+      "/x/../inbox/x",
+      "/x/%2e%2e/inbox/x",
+      "/__void/../inbox/x",
+      "/__void/%2e%2e/inbox/x",
+      "/__void/..%2finbox/x",
+      "/__void%2f../inbox/x",
+      "/webhook/../inbox/x",
+      "/webhook/%2e%2e/inbox/x",
+      "/webhook/..%2finbox/x",
+      "/api/../inbox/x",
+      "/api/%2e%2e/inbox/x",
+      "/api/..%2finbox/x",
+      "/api%2f../inbox/x",
+      "/inbox/x?x=/api/hooks",
+      "/inbox/x%3Fx=/api/hooks",
+      "/inbox\\x",
+    ]
+    for (const path of paths)
+      for (const method of METHODS.filter((m) => !reads(m)))
+        for (const extra of [
+          { ...FORM, "sec-fetch-site": "cross-site", origin: "https://evil.example.net" },
+          { ...FORM, origin: "https://evil.example.net" },
+          { ...FORM, "sec-fetch-site": "same-site" },
+          FORM,
+        ]) {
+          const { route } = await post(extra, path, method)
+          expect({ method, path, route: route !== null && !route.startsWith("POST /webhook/") ? route : null }).toEqual({ method, path, route: null })
+        }
+    // 同じ画面からのフォームなら届く書き方。上の断りが、届かない path だけを見ていたのではないことを確かめる
+    const reached: string[] = []
+    for (const path of paths) if ((await post({ ...FORM, "sec-fetch-site": "same-origin" }, path)).route === "POST /inbox/:id") reached.push(path)
+    expect(reached).toEqual([SCREEN, "/inbox/x", "/%69nbox/x", "/x/../inbox/x", "/x/%2e%2e/inbox/x", "/__void/../inbox/x", "/__void/%2e%2e/inbox/x", "/webhook/../inbox/x", "/webhook/%2e%2e/inbox/x", "/api/../inbox/x", "/api/%2e%2e/inbox/x", "/inbox/x?x=/api/hooks", "/inbox\\x"])
+  })
+
+  test("サービストークンは、新しい画面を開けず、送れない", async () => {
+    const both = { ...env, ACCESS_API_CLIENT_IDS: "api.access, hook.access", ACCESS_HOOK_CLIENT_IDS: "api.access, hook.access", ACCESS_EVENT_CLIENTS: "api.access=ci, hook.access=ci, event.access=ci" }
+    for (const who of ["api", "hook", "event", "unlisted", "nameless"] as Who[])
+      for (const method of METHODS)
+        for (const vars of [env, both]) {
+          const answer = await ask(now, method, SCREEN, { ...headers[who], ...FORM, "sec-fetch-site": "same-origin", origin: ORIGIN }, vars)
+          expect({ who, method, passed: answer.passed, status: answer.status }).toEqual({ who, method, passed: false, status: 403 })
+        }
+  })
+})
+
 test("route は、誰が呼んだかを caller で読む", async () => {
   expect((await as("person", "POST", "/api/events", JSON_BODY)).caller).toEqual({ kind: "person", id: "person@example.com", source: "manual" })
   expect((await as("event", "POST", "/api/events")).caller).toEqual({ kind: "token", id: "event.access", source: "ci" })
@@ -329,6 +473,7 @@ describe("前の middleware との違い", () => {
 
   async function differences(paths: string[], methods = METHODS, look: (a: Answer) => unknown = seen) {
     const found: string[] = []
+    const screenWrites: string[] = []
     let asked = 0
     for (const path of paths)
       for (const method of methods)
@@ -338,16 +483,26 @@ describe("前の middleware との違い", () => {
             const [a, b] = [await ask(before, method, path, sent, withoutNewKeys()), await ask(now, method, path, sent, withoutNewKeys())]
             asked++
             if (!Bun.deepEquals(look(a), look(b))) found.push(`${who} ${method} ${path}: ${a.status} -> ${b.status}`)
+            if (who === "person" && screenWrite(method, b.path)) {
+              screenWrites.push(`${who} ${method} ${path}: 404 -> 403`)
+              expect({ method, path, text: b.text }).toEqual({ method, path, text: NOT_FORM })
+            }
           }
-    return { found, asked }
+    return { found, asked, screenWrites }
   }
 
-  test("いまある口は、メソッド、書き方、トークン、header のどの組み合わせでも応答が同じ", async () => {
-    const { found, asked } = await differences([...new Set(EXISTING.flatMap(respell))])
-    expect(found).toEqual([])
+  // 画面の書き込みの決まりが足した違い。人が /api/、/webhook/、/__void/ の外へ送る GET と HEAD のほかは、どの route も無く 404 だった
+  test("いまある口は、人が /api/、/webhook/、/__void/ の外へ送る GET と HEAD のほかが 404 から 403 になるだけで、ほかの組み合わせの応答は同じ", async () => {
+    const { found, asked, screenWrites } = await differences([...new Set(EXISTING.flatMap(respell))])
+    expect(found).toEqual(screenWrites)
+    expect(screenWrites).toContain("person POST /: 404 -> 403")
+    expect(screenWrites).toContain("person DELETE /item: 404 -> 403")
+    expect(screenWrites.filter((line) => / \/(?:webhook\/github|__void\/ping|__void\/migrate\/app)(?:\?|\/|:)/.test(line))).toEqual([])
+    expect(screenWrites.length).toBeGreaterThan(500)
     expect(asked).toBeGreaterThan(10_000)
   }, MANY)
-  test("Access の値が無い Worker と、手元で確認を飛ばしたときも同じ", async () => {
+  test("Access の値が無い Worker と、手元で確認を飛ばしたときも、変わるのは人が /api/、/webhook/、/__void/ の外へ送る GET と HEAD のほかだけ", async () => {
+    let changed = 0
     for (const path of EXISTING.flatMap(respell))
       for (const method of METHODS)
         for (const [vars, origin] of [
@@ -358,8 +513,14 @@ describe("前の middleware との違い", () => {
           [{ DEV_NO_AUTH: "0" }, "http://localhost:5317"],
         ] as [Record<string, string>, string][]) {
           const send = (m: Middleware) => ask(m, method, path, { "sec-fetch-site": "cross-site" }, vars, origin)
-          expect({ method, path, ...seen(await send(now)) }).toEqual({ method, path, ...seen(await send(before)) })
+          const [b, a] = [await send(now), await send(before)]
+          if (vars.DEV_NO_AUTH === "1" && origin !== ORIGIN && screenWrite(method, b.path)) {
+            expect({ method, path, ...seen(a) }).toMatchObject({ method, path, status: 404, passed: true })
+            expect({ method, path, ...seen(b) }).toEqual({ method, path, status: 403, passed: false, route: null, text: NOT_FORM })
+            changed++
+          } else expect({ method, path, ...seen(b) }).toEqual({ method, path, ...seen(a) })
         }
+    expect(changed).toBeGreaterThan(100)
   }, MANY)
   test("一覧に無い /api/ の path だけが変わる。読むトークンと、人の確かめの無い書き込みが 404 から 403 になる", async () => {
     const unlisted = ["/api/unknown", "/api/", "/api/items/1", "/api/%2569tems", "/api/items%zz", "/api/items%2F"]

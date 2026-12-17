@@ -32,6 +32,8 @@ export default defineMiddleware(async (c, next) => {
     path: c.req.path,
     contentType: c.req.header("content-type"),
     fetchSite: c.req.header("sec-fetch-site"),
+    origin: c.req.header("origin"),
+    ownOrigin: url.origin,
   }
   const settle = (verdict: Verdict) => {
     if (!verdict.ok) return c.text(verdict.reason, 403)

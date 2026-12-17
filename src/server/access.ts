@@ -22,6 +22,10 @@ export type AccessRequest = {
   path: string
   contentType: string | undefined
   fetchSite: string | undefined
+  /** Origin の header のまま */
+  origin: string | undefined
+  /** 届いた URL の origin（scheme、ホスト、ポート） */
+  ownOrigin: string
 }
 
 export type Verdict = { ok: true; caller: Caller } | { ok: false; reason: string }
@@ -94,11 +98,30 @@ export function sourceWebhookId(method: string, pathname: string): string | null
   return SOURCE_WEBHOOK.exec(pathname)?.[1] ?? null
 }
 
-/** 人は Access のポリシーが通した時点で全部を呼べる。/api/ への書き込みだけ、ログイン中のブラウザで開いた別のサイトから送られたものを断る */
+const mediaType = (contentType: string | undefined) => contentType?.split(";")[0].trim().toLowerCase()
+
+// それぞれの受け口が自分の決まりで守る。/webhook/ は署名、/__void/ は Void の口で、手元の tick（POST /__void/scheduled）もここを通る
+const OWN_GUARD = /^\/(?:webhook|__void)\//
+
+// 画面のフォームは application/json を送れないので、/api/ の決まりを使えない。送り主を Sec-Fetch-Site か Origin で確かめる（docs/design/phase-6-dashboard.md の6.2）。
+// Go の http.CrossOriginProtection と違い、Sec-Fetch-Site の none と、どちらの header も無い要求を断る。ここに書くのはブラウザの画面だけで、ほかの呼び手には /api/ がある
+function screenWriteRefusal(r: AccessRequest): string | null {
+  if (mediaType(r.contentType) !== "application/x-www-form-urlencoded") return "forbidden: writes need content-type: application/x-www-form-urlencoded"
+  if (r.fetchSite !== undefined) return r.fetchSite === "same-origin" ? null : "forbidden: writes from another site"
+  if (r.origin !== undefined) return r.origin === r.ownOrigin ? null : "forbidden: writes from another origin"
+  return "forbidden: writes need sec-fetch-site or origin"
+}
+
+/** 人は Access のポリシーが通した時点で全部を読める。書き込みは、ログイン中のブラウザで開いた別のサイトから送られたものを断る */
 export function authorizePerson(r: AccessRequest, email: string | null): Verdict {
-  if (!isRead(r.method) && r.path.startsWith("/api/") && !UNCHANGED.test(r.path)) {
-    if (r.contentType?.split(";")[0].trim().toLowerCase() !== "application/json") return { ok: false, reason: "forbidden: writes need content-type: application/json" }
-    if (r.fetchSite !== undefined && r.fetchSite !== "same-origin" && r.fetchSite !== "none") return { ok: false, reason: "forbidden: writes from another site" }
+  if (!isRead(r.method) && r.path.startsWith("/api/")) {
+    if (!UNCHANGED.test(r.path)) {
+      if (mediaType(r.contentType) !== "application/json") return { ok: false, reason: "forbidden: writes need content-type: application/json" }
+      if (r.fetchSite !== undefined && r.fetchSite !== "same-origin" && r.fetchSite !== "none") return { ok: false, reason: "forbidden: writes from another site" }
+    }
+  } else if (!isRead(r.method) && !OWN_GUARD.test(r.path)) {
+    const refusal = screenWriteRefusal(r)
+    if (refusal !== null) return { ok: false, reason: refusal }
   }
   return { ok: true, caller: { kind: "person", id: email, source: "manual" } }
 }
