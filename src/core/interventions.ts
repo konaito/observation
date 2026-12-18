@@ -1,4 +1,5 @@
-import type { HookDefinition, PreparedRequest, RunResult, RunState, Targets } from "./hooks/types"
+import { targetOf } from "./hooks/notify"
+import type { HookDefinition, Notify, PreparedRequest, RunResult, RunState, Targets } from "./hooks/types"
 import type { Executor, Statement } from "./types"
 
 export type InterventionKind = "approval" | "review" | "question"
@@ -113,8 +114,9 @@ export function closeDue(now: number): Statement[] {
 }
 
 /** 要求を送る前に人の承認が要るか。Hook の policy.approval か、宛先の approval が true なら要る */
-export function needsApproval(definition: HookDefinition, targets: Targets): boolean {
-  return definition.policy?.approval === true || approvalTargets(targets).includes(definition.action.target)
+export function needsApproval(definition: HookDefinition, targets: Targets, notify: Notify | null | undefined): boolean {
+  const target = targetOf(definition.action, notify)
+  return definition.policy?.approval === true || (target !== null && approvalTargets(targets).includes(target))
 }
 
 /** 設定で承認を必須にした宛先の名前 */

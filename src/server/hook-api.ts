@@ -87,7 +87,7 @@ export function problemsIn(body: unknown, checks: Record<string, Check>): Proble
 export const JUDGE_UNCONFIGURED = "AI の判定は、設定の ai と secret の AI_API_KEY の両方がそろうまで使えない"
 
 function definitionIn(input: unknown, deps: HookDeps): { definition?: HookDefinition; problems: Problem[] } {
-  const parsed = parseDefinition(input, deps.targets)
+  const parsed = parseDefinition(input, deps.targets, deps.notify)
   if (parsed.ok) {
     const at = parsed.value.conditions.findIndex((group) => splitJudge([group]).judge !== null)
     if (at >= 0 && !deps.judge) return { problems: [{ path: `definition.conditions.${at}.judge`, message: JUDGE_UNCONFIGURED }] }

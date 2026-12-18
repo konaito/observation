@@ -7,6 +7,7 @@ import { defineHandler } from "void"
 import type { HookVersion } from "../../../src/core/hooks/store"
 import type { TryResult } from "../../../src/core/hooks/try"
 import type { HookDefinition } from "../../../src/core/hooks/types"
+import { NOTIFY_UNSET, targetOf } from "../../../src/core/hooks/notify"
 import { needsApproval } from "../../../src/core/interventions"
 import { changeHook, checkDefinition, removeHook, startHook, testHook, type Problem, type Reply } from "../../../src/server/hook-api"
 import { screenOf, type Screen } from "../../../src/server/screen/context"
@@ -146,9 +147,9 @@ function HookScreen(props: { data: Data; view: View; screen: Screen }) {
   const { data, view, screen } = props
   const { hook, versions, executions, statuses, cancellable } = data
   const current = versions[0]
-  const target = hook.definition.action.target
+  const target = targetOf(hook.definition.action, screen.deps.notify) ?? NOTIFY_UNSET
   const host = hostOf(screen.deps.targets, target)
-  const asks = needsApproval(hook.definition, screen.deps.targets)
+  const asks = needsApproval(hook.definition, screen.deps.targets, screen.deps.notify)
   return (
     <>
       <div class="lead">
@@ -203,7 +204,7 @@ function HookScreen(props: { data: Data; view: View; screen: Screen }) {
       </section>
       <section data-testid="about">
         <h3>読み下し</h3>
-        <Reading lines={readDefinition(hook.definition, screen.deps.targets)} />
+        <Reading lines={readDefinition(hook.definition, screen.deps.targets, screen.deps.notify)} />
         <p class="note" data-testid="version" data-version={hook.version}>
           いまの版は{hook.version}。作った人は <Title text={current?.createdBy ?? "無い"} />（<Time at={current?.createdAt ?? null} />）
         </p>
@@ -390,7 +391,7 @@ async function act(c: Context, screen: Screen, id: string, form: Form): Promise<
       if (!data) return missing(c)
       if (reply.status !== 200) return draw(c, screen, data, keep(data, { status: 400, problems: problemsOf(reply) }))
       const definition = reply.body.definition as HookDefinition
-      return draw(c, screen, data, keep(data, { checked: { definition, lines: readDefinition(definition, deps.targets), results: reply.body.results as TryResult[] } }))
+      return draw(c, screen, data, keep(data, { checked: { definition, lines: readDefinition(definition, deps.targets, deps.notify), results: reply.body.results as TryResult[] } }))
     }
     case "test": {
       // チェックが付いていれば、残りの回数を AI を呼んだ後に読む。呼ぶ前に読むと、減る前の数を出す

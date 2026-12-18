@@ -3,6 +3,7 @@ import { awaitingJudgment, judgeInput, queueJudgment, withheldJudgment, type Jud
 import type { Executor, Json, Statement } from "../types"
 import { conditionPaths, evaluate, groupNeeds, needsOf, splitJudge, type Needs } from "./conditions"
 import { SCHEDULE_SOURCE, scheduleEvent } from "./schedule"
+import { isNotify } from "./notify"
 import { actionPaths, byteLength, prepareWithin } from "./template"
 import { ACTIVE, aiBoundariesOf, type ConditionGroup, type ErrorCode, type ExecutionStatus, type HookDefinition, type HookDeps, type JudgeSpec, type Scope } from "./types"
 
@@ -181,7 +182,7 @@ export function matchesTrigger(hook: { id: string; definition: HookDefinition },
 type Assembled = { request: string | null; errorCode: ErrorCode | null; error: string | null }
 
 function assemble(deps: HookDeps, definition: HookDefinition, scope: Scope): Assembled {
-  const prepared = prepareWithin(deps.boundaries, definition.action, scope)
+  const prepared = prepareWithin(deps.boundaries, definition.action, scope, deps.notify)
   return prepared.ok ? { request: JSON.stringify(prepared.request), errorCode: null, error: null } : { request: null, errorCode: "template", error: prepared.error }
 }
 
@@ -233,7 +234,7 @@ function fate(deps: HookDeps, f: Firing, scope: Scope, now: number): Fate {
       ? { ...NOTHING, status: "waiting", dueAt: f.expiresAt, judging }
       : { ...NOTHING, status: "skipped", dueAt: now, errorCode: "judge_withheld", error: judging.error, judging }
   }
-  if (assembled.request !== null && needsApproval(f.firing.definition, deps.targets)) return { ...assembled, status: "waiting", dueAt: now + ANSWER_WITHIN_MS, approval: { until: now + ANSWER_WITHIN_MS } }
+  if (assembled.request !== null && needsApproval(f.firing.definition, deps.targets, deps.notify)) return { ...assembled, status: "waiting", dueAt: now + ANSWER_WITHIN_MS, approval: { until: now + ANSWER_WITHIN_MS } }
   return { ...assembled, status: "pending", dueAt: (f.firing.pausedUntil ?? 0) > now ? f.expiresAt : now }
 }
 
@@ -246,7 +247,7 @@ WHERE id = ?2 AND created_at = ?1 AND status IN ('waiting', 'pending') AND EXIST
     AND x.status IN ('waiting', 'pending', 'sending', 'sent') AND NOT (${awaitingJudgment("x.")}) AND o.resource_id IS ?5)`
 
 /** 送り終わるまでは CHECKABLE に当たらないので、作る時に入れても早く読まれない */
-export const firstCheckAt = ({ action }: HookDefinition, now: number) => (action.track === undefined ? null : now)
+export const firstCheckAt = ({ action }: HookDefinition, now: number) => (isNotify(action) || action.track === undefined ? null : now)
 
 /** 承認もクールダウンも使わない Hook では、INSERT の1文だけを返す */
 function insertExecution(deps: HookDeps, f: Firing, scope: Scope, now: number): Statement[] {
@@ -425,7 +426,7 @@ export async function prepareWaiting(exec: Executor, deps: HookDeps): Promise<vo
         definition,
         judge,
         // 作った版といまの版のどちらかが承認を求めれば、承認を待つ
-        asksApproval: needsApproval(definition, deps.targets) || row.current_approval === 1,
+        asksApproval: needsApproval(definition, deps.targets, deps.notify) || row.current_approval === 1,
       }
     })
   const assembled = new Map<string, Assembled & { asksApproval: boolean; judging?: Judging }>()

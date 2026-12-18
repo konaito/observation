@@ -632,6 +632,59 @@ api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
 api "hooks/$HOOK" -X DELETE
 ```
 
+### Telling Discord without writing the request
+
+Set a default place to tell once, and a hook can leave out its request. The only `kind` today is `discord`, for a Discord webhook.
+
+1. **Make a Discord webhook.** In the settings of a Discord channel, open **Integrations** > **Webhooks**, create a webhook and copy its URL. The URL looks like `https://discord.com/api/webhooks/<number>/<key>`
+2. **Add to your settings.** In `observation.config.json`, add Discord to `targets`, and add `notify` at the top level:
+
+   ```json
+   "targets": { "discord": { "origin": "https://discord.com" } },
+   "notify": { "kind": "discord", "target": "discord" }
+   ```
+
+3. **Put the two parts of the URL in the Worker.** Run `bunx void secret put HOOK_SECRETS` and enter the whole JSON again, with the values of your other targets. The names must be `webhookId` and `webhookToken`:
+
+   ```json
+   { "discord": { "webhookId": "the number in the URL", "webhookToken": "the last part of the URL" } }
+   ```
+
+4. [Deploy again](#update)
+
+Now a hook can leave out `action`. This one tells you when an issue gets the label `bug`:
+
+```json
+{
+  "definition": {
+    "name": "A bug came in",
+    "trigger": { "event": "github.issue.labeled" },
+    "conditions": [{ "path": "event.payload.label.name", "op": "eq", "value": "bug" }]
+  }
+}
+```
+
+The message is the name of the hook and the event type, like `A bug came in: github.issue.labeled`, with the URL of the issue or pull request on the next line. To write the message yourself, use `{ "type": "notify", "content": ... }`:
+
+```json
+{
+  "definition": {
+    "name": "A bug came in",
+    "trigger": { "event": "github.issue.labeled" },
+    "conditions": [{ "path": "event.payload.label.name", "op": "eq", "value": "bug" }],
+    "action": { "type": "notify", "content": "Bug: {{event.after.title}}\n{{resource.url}}" }
+  }
+}
+```
+
+- `content` takes the same `{{...}}` as `body`. `{{secret.<name>}}` cannot be used in it
+- An event without a URL of its own, such as `schedule.triggered` or `hook.stopped`, gets the message without the URL line
+- observation adds what Discord asks for. It sends to `/api/webhooks/{{secret.webhookId}}/{{secret.webhookToken}}?wait=true`, sets `allowed_mentions` to `{"parse": []}` so an `@everyone` in the text pings nobody, and sends the `user-agent` `DiscordBot (<your URL>, 1.0)`. Your URL is `https://` and `domain`, or your workers.dev address
+- A message longer than 2,000 characters is cut and ends with `…`
+- If `notify` is missing from your settings, or its `target` is not in `targets`, a hook without `action` or with `type` `notify` is refused when you create it. Such a hook made earlier fails when it sends
+- `GET /api/hooks` returns the hook as you wrote it. `test` and `executions` show the request that is sent
+- When `notify` is set, `/hooks/new` fills its examples with this short form
+
 ### Writing a hook
 
 | Key | Default | Meaning |
@@ -640,7 +693,7 @@ api "hooks/$HOOK" -X DELETE
 | `trigger` | required | What starts the hook: `{ "event": "github.issue.labeled" }` or `{ "schedule": { "cron": "0 9 * * 1-5", "timezone": "Asia/Tokyo" } }`. `event` can also be a list of up to 10. A `schedule` must be at least 5 minutes apart |
 | `trigger.delayMinutes` | no wait | With `event`, waits this long before sending, up to 30 days. Conditions on `resource.` are checked after the wait. Use it for things like "tell me if the issue is still open after three days" |
 | `conditions` | required | A list. The hook sends when all of them hold. Use `[]` for none. In `{ "any": [ ... ] }`, one is enough |
-| `action` | required | The request. `type` is always `http`. `target`, `method` and `path` are required. `headers`, `body`, `acceptStatus` and `track` are optional. `headers` cannot contain `x-observation-untrusted`. `acceptStatus` lists responses that count as success besides 2xx |
+| `action` | `{ "type": "notify" }` | The request. `type` is `http` or `notify`. `notify` tells your default place, as in [Telling Discord without writing the request](#telling-discord-without-writing-the-request). With `http`, `target`, `method` and `path` are required, and `headers`, `body`, `acceptStatus` and `track` are optional. `headers` cannot contain `x-observation-untrusted`. `acceptStatus` lists responses that count as success besides 2xx |
 | `policy.maxPerHour` | `20` | How many requests may start in an hour. At most 300 |
 | `policy.maxAttempts` | `3` | How many times one request is tried |
 | `action.track` | not followed | Reads the state from the receiver's API until the work you asked for ends. See [Following the work you asked for](#following-the-work-you-asked-for) |
@@ -808,7 +861,7 @@ Turn on this hook to hear when it is a person's turn, and when work failed.
 
 #### Sending to a URL that holds the key
 
-Some receivers, such as a Discord webhook, take the key in the URL. Write the key in `path` as `{{secret.<name>}}`. The value goes in just before the request is sent. The database, the API, the pages and the logs keep only the name. A Discord webhook address looks like `https://discord.com/api/webhooks/<number>/<key>`, so first add Discord to `targets`.
+Some receivers, such as a Discord webhook, take the key in the URL. Write the key in `path` as `{{secret.<name>}}`. The value goes in just before the request is sent. The database, the API, the pages and the logs keep only the name. A Discord webhook address looks like `https://discord.com/api/webhooks/<number>/<key>`, so first add Discord to `targets`. To tell Discord without writing this request, use [`notify`](#telling-discord-without-writing-the-request).
 
 ```json
 "targets": { "discord": { "origin": "https://discord.com" } }
@@ -1313,7 +1366,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `database` | same as `name` | D1 database name |
 | `access.teamDomain`, `access.aud` | none | Your Access team and application. Without `access`, the Worker gets no public address at all |
 | `access.apiClientIds` | none | Client IDs of the service tokens that may read `/api/` |
-| `access.hookClientIds`, `access.eventClients`, `targets`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
+| `access.hookClientIds`, `access.eventClients`, `targets`, `notify`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
 | `yonabe.url` | none | Address of your Yonabe |
 | `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
 | `yonabe.hook` | none | ID of the hook that takes over the `yonabe` label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. See [Handing the label to a hook](#handing-the-label-to-a-hook) for the steps to move |
@@ -1359,6 +1412,7 @@ These keys decide where [hooks](#hooks) may send requests, and which tokens may 
 | `access.hookClientIds` | Client IDs of the service tokens that may read and change hooks |
 | `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook`, `source`, `execution`, `intervention` or `judgment` |
 | `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused. With `approval: true`, no hook sends a request to that target until a person approves it through `POST /api/interventions/:id/respond`. Watches still read from it without approval. Service tokens cannot approve, and no hook can turn this off |
+| `notify` | The default place to tell. `kind` is `discord`, and `target` is a name in `targets`. See [Telling Discord without writing the request](#telling-discord-without-writing-the-request) |
 | `watches` | URLs to read regularly. A change becomes an event |
 
 - Without `hookClientIds` and `eventClients`, only you can change hooks and send events, from a browser where you are logged in

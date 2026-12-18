@@ -106,3 +106,10 @@ test("AI に送る値の境界には、AI に渡さない source の決まりを
   expect(Object.keys(boundaries).filter((id) => !Object.hasOwn(aiBoundaries, id))).toEqual(["mail"])
   expect(judge ?? null).toBeNull()
 })
+test("既定の通知先を読む。宛先が targets に無ければ無いものとし、形が違えば止める", () => {
+  const notify = (text: string, targets = '{"discord":{"origin":"https://discord.com"}}') => deps({ HOOK_TARGETS: targets, HOOK_NOTIFY: text }).notify
+  expect(notify('{"kind":"discord","target":"discord","site":"https://observation.example.com"}')).toEqual({ kind: "discord", target: "discord", site: "https://observation.example.com" })
+  expect(notify('{"kind":"discord","target":"discord"}')).toEqual({ kind: "discord", target: "discord" })
+  expect([notify(""), notify('{"kind":"discord","target":"discord"}', ""), notify('{"kind":"discord","target":"gone"}')]).toEqual([null, null, null])
+  for (const text of ['{"kind":"slack","target":"discord"}', '{"target":"discord"}', '{"kind":"discord","target":1}', '{"kind":"discord","target":"discord","site":1}', "[]", "x"]) expect(() => notify(text)).toThrow("HOOK_NOTIFY")
+})

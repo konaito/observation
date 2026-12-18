@@ -11,7 +11,7 @@ import * as hooks from "../routes/api/hooks/index"
 import * as intervention from "../routes/api/interventions/[id]"
 import * as interventionRespond from "../routes/api/interventions/[id]/respond"
 import * as interventions from "../routes/api/interventions/index"
-import type { HookDefinition, Track } from "../src/core/hooks/types"
+import type { HookDefinition, HttpAction, Track } from "../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../src/core/interventions"
 import { purgeExpired } from "../src/core/retention"
 import type { Caller } from "../src/server/access"
@@ -33,7 +33,7 @@ const guarded: HookDefinition["action"] = {
   headers: { authorization: "Bearer {{secret.token}}" },
   body: { text: "{{event.after.title}}" },
 }
-const open: HookDefinition["action"] = { ...guarded, target: "open" }
+const open: HttpAction = { ...guarded, target: "open" }
 const track: Track = { id: "id", path: "/runs/{{run.id}}", state: "state", states: { running: ["running"], needs_input: ["asking"], succeeded: ["done"], failed: ["failed"] }, url: "url", artifactUrls: ["pr"], question: "ask" }
 const definition: HookDefinition = { name: "example", trigger: { event: "test.thing.updated" }, conditions: [], action: guarded }
 

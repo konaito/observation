@@ -24,7 +24,8 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
     DEFAULT_ISSUE_REPO: "example/new-name",
     BARE_REF_REPOS: "example/new-name",
     IGNORED_REF_PREFIXES: "oldtracker",
-    HOOK_TARGETS: '{"notify":{"origin":"https://notify.example.com"}}',
+    HOOK_TARGETS: '{"notify":{"origin":"https://notify.example.com"},"discord":{"origin":"https://discord.com"}}',
+    HOOK_NOTIFY: '{"kind":"discord","target":"discord","site":"https://observation.example.com"}',
     WATCHES: '[{"id":"status","target":"notify","path":"/status.json","everyMinutes":15,"select":"incidents"}]',
     SOURCES: JSON.stringify([
       { everyMinutes: 5, retentionDays: 90, expose: [], id: "gmail", kind: "gmail", credential: "default", labels: ["INBOX"] },
@@ -44,10 +45,10 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
   })
 })
 test("Hook のキーを書かない設定からは、足す前と同じ vars ができ、足した名前は空になる", () => {
-  const { targets, watches, sources, ai, ...rest } = example()
+  const { targets, notify, watches, sources, ai, ...rest } = example()
   const { hookClientIds, eventClients, mcp, ...beforeAccess } = rest.access
-  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, SOURCES, YONABE_HOOK, AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess })).worker?.vars as Record<string, string>
-  expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, WATCHES, YONABE_HOOK]).toEqual(["", "", "", "", ""])
+  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, SOURCES, YONABE_HOOK, AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess })).worker?.vars as Record<string, string>
+  expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, YONABE_HOOK]).toEqual(["", "", "", "", "", ""])
   expect([AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS]).toEqual(["", "", ""])
   expect(SOURCES).toBe("[]")
   expect(before).toEqual({
@@ -483,4 +484,15 @@ test("AI の鍵を設定に書いたら止め、その値を文に出さない",
     expect(message).toContain("observation.config.json: ")
     expect(message).not.toContain(key)
   }
+})
+test("notify は targets の名前を指す discord だけを受け、自分の URL を足して HOOK_NOTIFY に渡す", () => {
+  const discord = { discord: { origin: "https://discord.com" } }
+  const vars = (s: object) => (voidConfig(parseSettings({ ...base, targets: discord, notify: { kind: "discord", target: "discord" }, ...s })).worker?.vars as Record<string, string>).HOOK_NOTIFY
+  expect(vars({ domain: "observation.example.com" })).toBe('{"kind":"discord","target":"discord","site":"https://observation.example.com"}')
+  expect(vars({ workersSubdomain: "example" })).toBe('{"kind":"discord","target":"discord","site":"https://a.example.workers.dev"}')
+  expect(vars({})).toBe('{"kind":"discord","target":"discord"}')
+  expect(() => parseSettings({ ...base, targets: discord, notify: { kind: "slack", target: "discord" } })).toThrow("notify.kind must be one of: discord")
+  expect(() => parseSettings({ ...base, targets: discord, notify: { kind: "discord", target: "gone" } })).toThrow("notify.target must be a name in targets")
+  expect(() => parseSettings({ ...base, notify: { kind: "discord", target: "discord" } })).toThrow("notify.target must be a name in targets")
+  expect(() => parseSettings({ ...base, targets: discord, notify: { kind: "discord", target: "discord", url: "https://discord.com/api/webhooks/1/x" } })).toThrow("notify")
 })

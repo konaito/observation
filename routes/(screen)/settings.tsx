@@ -423,7 +423,7 @@ const Access: FC<Pick<SettingsView, "access" | "tokens">> = ({ access, tokens })
 
 export const GET = defineHandler(async (c) => {
   const { exec, deps, now } = screenOf(c)
-  const view = await readSettings(exec, c.env as SettingsEnv, deps.targets, now)
+  const view = await readSettings(exec, c.env as SettingsEnv, deps.targets, deps.notify, now)
   return renderScreen(
     c,
     { title: "設定", screen: "settings" },

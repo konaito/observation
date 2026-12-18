@@ -14,7 +14,7 @@ const { hookDeps } = await import(`${app}/src/server/hook-env.ts`)
 
 const root = `${import.meta.dir}/../../../..`
 const REQUIRED = { name: "observation", allowedAccounts: ["example"] }
-const SETTINGS = ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources", "ai"]
+const SETTINGS = ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "notify", "watches", "sources", "ai"]
 const RESPONSES = ["items", "prs"]
 // 「手順2のトークンのClient ID」のような説明の文が入っている所だけ、形の合う値にして検査する
 const filled = (value: Record<string, any>) => (value.access?.hookClientIds ? { ...value, access: { ...value.access, hookClientIds: value.access.hookClientIds.map(() => `${"0".repeat(32)}.access`) } } : value)
@@ -25,8 +25,10 @@ const keysOf = (value: unknown): unknown => (Array.isArray(value) ? value.map(ke
 
 for (const name of ["README.md", "README.ja.md"]) {
   const examples = jsonExamples(`${root}/${name}`)
-  const isSettings = ({ value }: Example) => Object.keys(value).length > 0 && Object.keys(value).every((key) => SETTINGS.includes(key))
+  // HOOK_SECRETS の例も、宛先の名前に notify を使う。設定の notify には kind がある
+  const isSettings = ({ value }: Example) => Object.keys(value).length > 0 && Object.keys(value).every((key) => SETTINGS.includes(key)) && (value.notify === undefined || Object.hasOwn(value.notify, "kind"))
   const targets: Record<string, { origin: string; approval?: boolean }> = Object.assign({}, ...examples.filter(isSettings).map((e) => e.value.targets ?? {}))
+  const notify = examples.filter(isSettings).map((e) => e.value.notify).find((n) => n !== undefined) ?? null
   const isSecrets = ({ value }: Example) => Object.keys(value).every((key) => Object.hasOwn(targets, key))
   const kinds = { 設定: 0, 定義: 0, track: 0, 秘密の値: 0, 応答: 0 }
   const attempt = (kind: keyof typeof kinds, example: Example, run: () => string[]) => {
@@ -40,7 +42,7 @@ for (const name of ["README.md", "README.ja.md"]) {
     problems.push(...found.map((text) => `${name}:${example.line}（${kind}）: ${text}`))
   }
   const definitionProblems = (definition: unknown): string[] => {
-    const parsed = parseDefinition(definition, targets)
+    const parsed = parseDefinition(definition, targets, notify)
     return parsed.ok ? [] : parsed.errors.map((e: { path: string; message: string }) => `${e.path}: ${e.message}`)
   }
   const replies: number[] = []

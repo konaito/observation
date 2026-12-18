@@ -6,7 +6,7 @@ import { POLL_REQUESTS_PER_TICK } from "../src/core/poll"
 import { SENDS_PER_TICK } from "../src/core/hooks/send"
 import { createHook, deleteHook, updateHook } from "../src/core/hooks/store"
 import { CHECKS_PER_TICK } from "../src/core/hooks/track"
-import type { HookDefinition, Track } from "../src/core/hooks/types"
+import type { HookDefinition, Track, HttpAction } from "../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../src/core/interventions"
 import { promptBytes } from "../src/core/judge"
 import { JUDGMENTS_PER_TICK, LEDGER_KEPT_MS } from "../src/core/judgment"
@@ -78,7 +78,7 @@ function addEvent(db: Database, receivedAt: number, resource: string | null = nu
 }
 
 const TRACK: Track = { id: "id", path: "/jobs/{{run.id}}", state: "state", states: { running: ["running"], needs_input: ["asking"], succeeded: ["done"], failed: ["failed"] }, question: "ask" }
-const tracked = definitionOf({ name: "頼む", action: { ...definitionOf().action, path: "/jobs", track: TRACK } })
+const tracked = definitionOf({ name: "頼む", action: { ...(definitionOf().action as HttpAction), path: "/jobs", track: TRACK } })
 const typesOf = (db: Database, source: string) => (db.query("SELECT type FROM observation_events WHERE source = ? ORDER BY id").all(source) as { type: string }[]).map((r) => r.type)
 
 const tickJob = (db: Database) => db.query("SELECT updated_at, last_error FROM jobs WHERE name = 'tick'").get() as { updated_at: number; last_error: string | null } | null
@@ -179,7 +179,7 @@ test("届いた Event を、次の1回の tick で、秘密の値を差し込ん
 
 test("時刻の Hook を、時刻が来た tick で送る", async () => {
   const { db, env, clock, sent } = world()
-  await addHook(db, clock.now, definitionOf({ trigger: { schedule: { cron: "*/5 * * * *", timezone: "UTC" } }, action: { ...definitionOf().action, body: "{{event.payload.scheduledAt}}" } }))
+  await addHook(db, clock.now, definitionOf({ trigger: { schedule: { cron: "*/5 * * * *", timezone: "UTC" } }, action: { ...(definitionOf().action as HttpAction), body: "{{event.payload.scheduledAt}}" } }))
   const { next_run_at } = db.query("SELECT next_run_at FROM hooks").get() as { next_run_at: number }
   clock.now = next_run_at - 1
   await tick(env(), clock.now)
@@ -196,7 +196,7 @@ describe("頼んだ仕事の結果（Phase 3）", () => {
     let state = "running"
     const { db, env, clock, sent } = world(() => job(state))
     await addHook(db, clock.now, tracked)
-    await addHook(db, clock.now, definitionOf({ trigger: { event: "execution.succeeded" }, action: { ...definitionOf().action, path: "/next", body: { job: "{{event.after.runId}}" } } }))
+    await addHook(db, clock.now, definitionOf({ trigger: { event: "execution.succeeded" }, action: { ...(definitionOf().action as HttpAction), path: "/next", body: { job: "{{event.after.runId}}" } } }))
     addEvent(db, clock.now)
     const paths: string[][] = []
     for (const next of ["running", "running", "done", "done"]) {
@@ -216,7 +216,7 @@ describe("頼んだ仕事の結果（Phase 3）", () => {
     const { db, env, clock, sent } = world(() => job(state))
     const exec = sqliteExecutor(db)
     const stopped = await addHook(db, clock.now, tracked)
-    const deleted = await addHook(db, clock.now, { ...tracked, action: { ...tracked.action, path: "/builds", track: { ...TRACK, path: "/builds/{{run.id}}" } } })
+    const deleted = await addHook(db, clock.now, { ...tracked, action: { ...(tracked.action as HttpAction), path: "/builds", track: { ...TRACK, path: "/builds/{{run.id}}" } } })
     addEvent(db, clock.now)
     await tick(env(), clock.now)
     expect((await updateHook(exec, stopped, { version: 1, enabled: false, createdBy: null }, clock.now)).ok).toBe(true)
@@ -326,7 +326,7 @@ test("1回の tick の batch は、全部の段が上限まで動き、失敗も
   const start = clock.now
   const needsAll = { conditions: [{ path: "event.payload.issue.number", op: "exists" }, { path: "resource.state", op: "exists" }, { path: "resource.detail.labels", op: "contains", value: "bug" }] satisfies HookDefinition["conditions"] }
   await addHook(db, start, definitionOf(needsAll))
-  const payloadBody = { ...definitionOf().action, body: "{{event.payload.issue.title}}" }
+  const payloadBody = { ...(definitionOf().action as HttpAction), body: "{{event.payload.issue.title}}" }
   const delayed = await addHook(db, start, definitionOf({ ...needsAll, trigger: { event: "github.issue.created", delayMinutes: 1 }, action: payloadBody }))
   await addHook(db, start, definitionOf({ trigger: { schedule: { cron: "*/5 * * * *", timezone: "UTC" } } }))
   const over = await addHook(db, start, definitionOf({ name: "上限", trigger: { event: "none" }, policy: { maxPerHour: 1 } }))

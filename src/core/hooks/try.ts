@@ -67,13 +67,13 @@ export async function tryHook(exec: Executor, deps: HookDeps, hook: { id: string
   const events = await eventsToTry(exec, deps, hook, eventId)
   const subjects = events.map((event) => ({ event, hook: { id: hook.id, name: definition.name }, executionId: `${hook.id}:${event.id}`, filter: [], needs: needs(definition) }))
   const results: TryResult[] = []
-  const asks = needsApproval(definition, deps.targets)
+  const asks = needsApproval(definition, deps.targets, deps.notify)
   let asked = false
   for await (const { subject, scope } of matchedScopes(exec, deps, subjects)) {
     const { event } = subject
     const triggered = matchesTrigger(hook, event)
     const holds = evaluate(fixed, scope).matched
-    const prepared = triggered && holds ? prepareWithin(deps.boundaries, definition.action, scope) : null
+    const prepared = triggered && holds ? prepareWithin(deps.boundaries, definition.action, scope, deps.notify) : null
     let judgment: TryJudgment | undefined
     if (judge) {
       judgment = { state: "unjudged" }

@@ -2,7 +2,8 @@ import { FIELDS_MAX, FIELDS_MAX_BYTES, promptBytes, QUESTION_MAX_CHARS } from ".
 import type { Json } from "../types"
 import { nextRun, SCHEDULE_TYPE } from "./schedule"
 import { byteLength, isSecret, pathProblem, splitTemplate, UNTRUSTED_HEADER } from "./template"
-import type { HookDefinition, HttpAction, Op, RunState, Targets } from "./types"
+import { NOTIFY_UNSET } from "./notify"
+import type { HookDefinition, HttpAction, Notify, Op, RunState, Targets } from "./types"
 
 export type DefinitionError = { path: string; message: string }
 
@@ -53,7 +54,8 @@ function scheduleProblem(cron: string, timezone: string): string | null {
   }
 }
 
-export function parseDefinition(input: unknown, targets: Targets): { ok: true; value: HookDefinition } | { ok: false; errors: DefinitionError[] } {
+/** action を省いた定義は、既定の通知先へ知らせる短い形として保存する */
+export function parseDefinition(input: unknown, targets: Targets, notify: Notify | null | undefined): { ok: true; value: HookDefinition } | { ok: false; errors: DefinitionError[] } {
   const errors: DefinitionError[] = []
   const fail = (path: string, message: string) => void errors.push({ path, message })
   const under = (at: string, key: string | number) => (at === "" ? String(key) : `${at}.${key}`)
@@ -254,10 +256,17 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     }
   }
 
+  const notifyAction = (a: Record<string, unknown>, at: string) => {
+    for (const key of Object.keys(a)) if (key !== "type" && key !== "content") fail(under(at, key), "知らないキー。type が notify のときに書けるのは content だけ")
+    if (!notify) fail(at, `${NOTIFY_UNSET}ので、type notify は使えない。observation.config.json に notify を書くか、type http で書く`)
+    if (a.content !== undefined && filled(a.content, under(at, "content"))) template(a.content, under(at, "content"), false)
+  }
+
   const action = (value: unknown, at: string) => {
+    if (typeof value === "object" && value !== null && (value as { type?: unknown }).type === "notify") return notifyAction(value as Record<string, unknown>, at)
     const a = object(value, at, ["type", "target", "method", "path", "headers", "body", "acceptStatus", "track"])
     if (!a) return
-    if (a.type !== "http") fail(under(at, "type"), "http にする")
+    if (a.type !== "http") fail(under(at, "type"), "http か notify にする")
     if (typeof a.target !== "string" || !Object.hasOwn(targets, a.target)) fail(under(at, "target"), "設定の targets にある名前にする")
     if (!METHODS.includes(a.method as HttpAction["method"])) fail(under(at, "method"), `${METHODS.join("、")} のどれかにする`)
     if (requestPath(a.path, under(at, "path"))) template(a.path, under(at, "path"), true)
@@ -290,6 +299,7 @@ export function parseDefinition(input: unknown, targets: Targets): { ok: true; v
     filled(d.name, "name")
     trigger(d.trigger, "trigger")
     conditions(d.conditions, "conditions")
+    if (d.action === undefined) d.action = { type: "notify" }
     action(d.action, "action")
     if (d.policy !== undefined) policy(d.policy, "policy", (d.action as { track?: unknown } | null | undefined)?.track !== undefined)
   }

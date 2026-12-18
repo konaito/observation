@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { SENDS_PER_TICK, sendDue } from "../../../src/core/hooks/send"
-import type { HookDefinition, HookDeps } from "../../../src/core/hooks/types"
+import type { HookDefinition, HookDeps, HttpAction } from "../../../src/core/hooks/types"
 import type { Statement } from "../../../src/core/types"
 import before from "../../fixtures/send-untracked-before.json"
 import { migratedExecutor } from "../../helpers/sqlite"
@@ -27,7 +27,7 @@ const definitionOf = (name: string): HookDefinition => ({
 async function sendEach() {
   const { db, exec } = migratedExecutor()
   Object.keys(RESPONSES).forEach((name, i) => {
-    const { action } = definitionOf(name)
+    const action = definitionOf(name).action as HttpAction
     const request = { target: action.target, method: action.method, path: action.path, headers: action.headers, body: action.body, acceptStatus: action.acceptStatus }
     db.prepare("INSERT INTO hooks (id, version, enabled, after_event_id, active_since, created_at, updated_at) VALUES (?, 1, 1, 0, 0, 0, 0)").run(name)
     db.prepare("INSERT INTO hook_versions (hook_id, version, definition, created_at) VALUES (?, 1, ?, 0)").run(name, JSON.stringify(definitionOf(name)))
