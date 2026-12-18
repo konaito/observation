@@ -1,6 +1,7 @@
 import { exposeScope, withheldReason, type Boundaries } from "../boundary"
 import type { Json } from "../types"
-import type { HookDeps, HttpAction, PreparedRequest, Scope } from "./types"
+import { clipContent, DEFAULT_CONTENT_PATHS, isNotify, NOTIFY_UNSET, notifyHttp, RESOURCE_URL } from "./notify"
+import type { Action, HookDeps, HttpAction, Notify, PreparedRequest, Scope } from "./types"
 
 export const REQUEST_MAX_BYTES = 64 * 1024
 // SQLite の JSON の関数は、これより深い値を JSON でないとして断る（https://www.sqlite.org/json1.html の JSON_MAX_DEPTH）
@@ -45,9 +46,11 @@ function stringsIn(node: Json): string[] {
   return node !== null && typeof node === "object" ? Object.values(node).flatMap(stringsIn) : []
 }
 
-export function actionPaths(action: HttpAction): string[] {
-  const texts = [action.path, ...Object.values(action.headers ?? {}), ...stringsIn(action.body ?? null)]
-  return texts.flatMap((text) => splitTemplate(text) ?? []).flatMap((p) => (p.path === null ? [] : [p.path]))
+const pathsIn = (texts: string[]) => texts.flatMap((text) => splitTemplate(text) ?? []).flatMap((p) => (p.path === null ? [] : [p.path]))
+
+export function actionPaths(action: Action): string[] {
+  if (isNotify(action)) return action.content === undefined ? DEFAULT_CONTENT_PATHS : pathsIn([action.content])
+  return pathsIn([action.path, ...Object.values(action.headers ?? {}), ...stringsIn(action.body ?? null)])
 }
 
 function pieces(text: string): Piece[] {
@@ -140,11 +143,11 @@ function renderBody(node: Json, scope: Scope, marks: Marks, pointer = ""): Json 
 
 export type Prepared = { ok: true; request: PreparedRequest } | { ok: false; error: string }
 
-/** untrusted は、scope の中の未信頼の値の path */
-export function prepare(action: HttpAction, scope: Scope, untrusted: string[] = []): Prepared {
+/** untrusted は、scope の中の未信頼の値の path。shape は、大きさを確かめる前に要求を整える */
+export function prepare(action: HttpAction, scope: Scope, untrusted: string[] = [], shape: (request: PreparedRequest) => PreparedRequest = (r) => r): Prepared {
   try {
     const marks: Marks = { untrusted, pointers: [] }
-    const request: PreparedRequest = {
+    const built: PreparedRequest = {
       target: action.target,
       method: action.method,
       path: renderPath(action.path, scope),
@@ -152,7 +155,8 @@ export function prepare(action: HttpAction, scope: Scope, untrusted: string[] = 
       body: renderBody(action.body ?? null, scope, marks),
       acceptStatus: action.acceptStatus ?? [],
     }
-    if (nestedDeeperThan(request, JSON_DEPTH_MAX)) return { ok: false, error: `組み立てた要求の入れ子が ${JSON_DEPTH_MAX} 段を超える` }
+    if (nestedDeeperThan(built, JSON_DEPTH_MAX)) return { ok: false, error: `組み立てた要求の入れ子が ${JSON_DEPTH_MAX} 段を超える` }
+    const request = shape(built)
     if (byteLength(JSON.stringify(request)) > REQUEST_MAX_BYTES) return { ok: false, error: `組み立てた要求が ${REQUEST_MAX_BYTES} バイトを超える` }
     return { ok: true, request: marks.pointers.length > 0 ? { ...request, untrusted: marks.pointers } : request }
   } catch (error) {
@@ -163,10 +167,21 @@ export function prepare(action: HttpAction, scope: Scope, untrusted: string[] = 
 const isWithheld = (original: Json | undefined, left: Json | undefined) => (original ?? null) !== null && (left ?? null) === null
 
 /** Source の決まりで出さない値を除いてから組み立てる。Hook の要求を作る所は、どれもこれを使う */
-export function prepareWithin(boundaries: Boundaries, action: HttpAction, scope: Scope): Prepared {
+export function prepareWithin(boundaries: Boundaries, action: Action, scope: Scope, notify: Notify | null | undefined): Prepared {
   const exposed = exposeScope(scope, boundaries)
-  const withheld = actionPaths(action).find((path) => isWithheld(readPath(scope, path), readPath(exposed.scope, path)))
-  return withheld === undefined ? prepare(action, exposed.scope, exposed.untrusted) : { ok: false, error: withheldReason(scope, boundaries, withheld) }
+  const http = !isNotify(action) ? action : notify ? notifyHttp(action, notify, hasText(readPath(exposed.scope, RESOURCE_URL))) : null
+  if (http === null) return { ok: false, error: NOTIFY_UNSET }
+  const withheld = actionPaths(http).find((path) => isWithheld(readPath(scope, path), readPath(exposed.scope, path)))
+  if (withheld !== undefined) return { ok: false, error: withheldReason(scope, boundaries, withheld) }
+  return prepare(http, exposed.scope, exposed.untrusted, isNotify(action) ? clipped : undefined)
+}
+
+const hasText = (value: Json | undefined) => typeof value === "string" && value !== ""
+
+// 値1つだけの content は、差し込んだ値をそのまま返す。Discord は文字列の content しか受けない
+function clipped(request: PreparedRequest): PreparedRequest {
+  const body = request.body as { content: Json; allowed_mentions: Json }
+  return { ...request, body: { ...body, content: clipContent(typeof body.content === "string" ? body.content : JSON.stringify(body.content)) } }
 }
 
 // encodeURIComponent は、組になっていないサロゲートを例外にする

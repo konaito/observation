@@ -632,6 +632,59 @@ api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
 api "hooks/$HOOK" -X DELETE
 ```
 
+### Discordへ要求を書かずに知らせる
+
+既定の通知先を一度決めると、Hookは要求を省けます。いま使える`kind`は、Discordのwebhookに送る`discord`だけです。
+
+1. **Discordのwebhookを作ります。** Discordのチャンネルの設定で**連携サービス** > **ウェブフック**を開き、webhookを作ってURLを写します。URLは`https://discord.com/api/webhooks/<数字>/<鍵>`の形です
+2. **設定に足します。** `observation.config.json`の`targets`にDiscordを足し、一番上の階層に`notify`を書きます。
+
+   ```json
+   "targets": { "discord": { "origin": "https://discord.com" } },
+   "notify": { "kind": "discord", "target": "discord" }
+   ```
+
+3. **URLの2つの部分をWorkerに入れます。** `bunx void secret put HOOK_SECRETS`を流し、ほかの宛先の値も含めたJSONの全体を入れ直します。名前は`webhookId`と`webhookToken`にします。
+
+   ```json
+   { "discord": { "webhookId": "URLの数字の部分", "webhookToken": "URLの最後の部分" } }
+   ```
+
+4. [デプロイし直します](#更新)
+
+これで、Hookは`action`を省けます。次のHookは、issueに`bug`ラベルが付いたら知らせます。
+
+```json
+{
+  "definition": {
+    "name": "バグが来た",
+    "trigger": { "event": "github.issue.labeled" },
+    "conditions": [{ "path": "event.payload.label.name", "op": "eq", "value": "bug" }]
+  }
+}
+```
+
+届く文は、Hookの名前とイベントの種類です（例: `バグが来た: github.issue.labeled`）。次の行に、issueかPRのURLが付きます。文を自分で書くときは、`{ "type": "notify", "content": ... }`を使います。
+
+```json
+{
+  "definition": {
+    "name": "バグが来た",
+    "trigger": { "event": "github.issue.labeled" },
+    "conditions": [{ "path": "event.payload.label.name", "op": "eq", "value": "bug" }],
+    "action": { "type": "notify", "content": "バグ: {{event.after.title}}\n{{resource.url}}" }
+  }
+}
+```
+
+- `content`には、`body`と同じ`{{...}}`を差し込めます。`{{secret.<名前>}}`は書けません
+- `schedule.triggered`や`hook.stopped`のように、イベント自身のURLが無いときは、URLの行の無い文を送ります
+- Discordが求める形は、observationが足します。送り先は`/api/webhooks/{{secret.webhookId}}/{{secret.webhookToken}}?wait=true`です。`allowed_mentions`を`{"parse": []}`にするので、文に`@everyone`があっても誰も呼びません。`user-agent`は`DiscordBot (<自分のURL>, 1.0)`です。自分のURLは、`https://`と`domain`か、workers.devの住所です
+- 2,000文字を超える文は、切って`…`で終えます
+- 設定に`notify`が無いか、その`target`が`targets`に無いと、`action`を省いたHookと`type`が`notify`のHookは、作るときに断ります。前に作ったHookは、送るときに失敗します
+- `GET /api/hooks`は、書いたままの形を返します。`test`と`executions`には、送る要求が出ます
+- `notify`を書くと、`/hooks/new`の見本がこの短い形になります
+
 ### Hookの定義
 
 | キー | 既定 | 意味 |
@@ -640,7 +693,7 @@ api "hooks/$HOOK" -X DELETE
 | `trigger` | 必須 | 動かすきっかけ。`{ "event": "github.issue.labeled" }`か、`{ "schedule": { "cron": "0 9 * * 1-5", "timezone": "Asia/Tokyo" } }`。`event`は10個までの配列にもできます。`schedule`の間隔は5分以上です |
 | `trigger.delayMinutes` | 待たない | `event`と一緒に書くと、その分（30日まで）だけ待ってから送ります。`resource.`の条件は、待った後の値で確かめます。「3日たってもissueが開いていたら知らせる」といったことに使います |
 | `conditions` | 必須 | 条件の配列。全部が成り立つと送ります。無条件なら`[]`。`{ "any": [ ... ] }`と書くと、その中の1つが成り立てばよい形になります |
-| `action` | 必須 | 送る要求。`type`はいつも`http`です。`target`、`method`、`path`は必須で、`headers`、`body`、`acceptStatus`、`track`は省けます。`headers`に`x-observation-untrusted`は書けません。`acceptStatus`は、2xxのほかに成功とみなす応答の一覧です |
+| `action` | `{ "type": "notify" }` | 送る要求。`type`は`http`か`notify`です。`notify`は既定の通知先に知らせます。[Discordへ要求を書かずに知らせる](#discordへ要求を書かずに知らせる)を見てください。`http`では`target`、`method`、`path`は必須で、`headers`、`body`、`acceptStatus`、`track`は省けます。`headers`に`x-observation-untrusted`は書けません。`acceptStatus`は、2xxのほかに成功とみなす応答の一覧です |
 | `policy.maxPerHour` | `20` | 1時間に始められる実行の数。最大は300です |
 | `policy.maxAttempts` | `3` | 1回の実行で送る回数の上限 |
 | `action.track` | 追わない | 頼んだ仕事が終わるまで、相手のAPIで状態を読みます。[頼んだ仕事の結果を読む](#頼んだ仕事の結果を読む)を見てください |
@@ -808,7 +861,7 @@ me "interventions/h_0123456789ab:123:approval/respond" --data '{"decision":"appr
 
 #### URLに鍵が入る相手に送る
 
-Discordのwebhookのように、鍵がURLに入る相手には、鍵を`path`の`{{secret.<名前>}}`に書きます。値は送る直前に入ります。データベース、API、画面、ログには、名前だけが残ります。Discordのwebhookの住所は`https://discord.com/api/webhooks/<数字>/<鍵>`の形なので、まず`targets`にDiscordを足します。
+Discordのwebhookのように、鍵がURLに入る相手には、鍵を`path`の`{{secret.<名前>}}`に書きます。値は送る直前に入ります。データベース、API、画面、ログには、名前だけが残ります。Discordのwebhookの住所は`https://discord.com/api/webhooks/<数字>/<鍵>`の形なので、まず`targets`にDiscordを足します。要求を書かずにDiscordへ知らせるときは、[`notify`](#discordへ要求を書かずに知らせる)を使います。
 
 ```json
 "targets": { "discord": { "origin": "https://discord.com" } }
@@ -1313,7 +1366,7 @@ ChatGPTとclaude.aiは、URLを`https://observation.example.com/mcp`にしたcus
 | `database` | `name`と同じ | D1のデータベースの名前 |
 | `access.teamDomain`、`access.aud` | なし | Accessのチームとアプリ。`access`が無い間は、Workerに外から届く住所を付けません |
 | `access.apiClientIds` | なし | `/api/`を読めるサービストークンのClient ID |
-| `access.hookClientIds`、`access.eventClients`、`targets`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
+| `access.hookClientIds`、`access.eventClients`、`targets`、`notify`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
 | `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
 | `yonabe.hook` | なし | `yonabe`ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります |
@@ -1359,6 +1412,7 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | `access.hookClientIds` | Hookを読み書きできるサービストークンのClient ID |
 | `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`、`execution`、`intervention`、`judgment`は使えません |
 | `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります。`approval: true`を書いた宛先へは、人が`POST /api/interventions/:id/respond`で承認するまで、Hookは要求を送りません。`watches`の読み取りは、承認なしで送ります。サービストークンは承認できず、Hookの側からは外せません |
+| `notify` | 既定の通知先。`kind`は`discord`で、`target`は`targets`にある名前です。[Discordへ要求を書かずに知らせる](#discordへ要求を書かずに知らせる)を見てください |
 | `watches` | 定期に読むURL。中身が変わると、イベントになります |
 
 - `hookClientIds`と`eventClients`を書かなければ、Hookを変えられるのも、イベントを送れるのも、ブラウザでログインした自分だけです

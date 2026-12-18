@@ -8,9 +8,17 @@ const SECRETS = {
   dest: { token: "fake-dest-token", room: "998877665544332211", path_token: "tok_PATH-fake_0123456789", wide: "x/path-secret-refused" },
   guarded: { token: "fake-guarded-token" },
   yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
+  discord: { webhookId: "112233445566778899", webhookToken: "fake-notify-token_0123" },
 }
+const SECRETS_SENT = Object.values(SECRETS).flatMap((s) => Object.values(s))
+// 既定の通知先。Discord の webhook の形で、偽の宛先 dest に向ける
+const SITE = "https://observation.example.com"
+const NOTIFY = { kind: "discord", target: "discord", site: SITE }
+const DISCORD_PATH = "/api/webhooks/{{secret.webhookId}}/{{secret.webhookToken}}?wait=true"
 
 const calls = (path: string) => callsOf("dest", path)
+/** 既定の通知先へは、どの Hook も同じ path に送る。どの Hook の要求かは実行の id で分ける */
+const notified = (hookId: string) => callsOf("dest", "/api/webhooks").filter((c) => c.headers["x-observation-execution"]?.startsWith(`${hookId}:`))
 const bodies = (path: string) => calls(path).map((c) => JSON.parse(c.raw))
 /** 429 で止めた Hook の実行が、止めた時刻まで待つか、期限の時刻に止め置かれたか */
 const waitOf = (e: Row, pausedUntil: number) => (e.due_at === pausedUntil ? "paused_until" : e.due_at === e.expires_at ? "held" : "other")
@@ -543,6 +551,56 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     retire(hook.id, refused.id)
   },
 
+  async notify(f) {
+    const created = { trigger: { event: "github.issue.created" }, policy: { maxPerHour: 100 } }
+    const content = "新しいissue: {{event.after.title}}\n{{resource.url}}"
+    const long = await addHook({
+      name: "notify-long",
+      ...created,
+      conditions: [repoIs("example/notify")],
+      action: { type: "http", target: "discord", method: "POST", path: DISCORD_PATH, headers: { "user-agent": `DiscordBot (${SITE}, 1.0)` }, body: { content, allowed_mentions: { parse: [] } } },
+    })
+    const short = await addHook({ name: "notify-short", ...created, conditions: [repoIs("example/notify")], action: { type: "notify", content } })
+    const bare = await addHook({ name: "notify-bare", ...created, conditions: [repoIs("example/notify-bare")] })
+    const clip = await addHook({ name: "notify-clip", ...created, conditions: [repoIs("example/notify-clip")], action: { type: "notify", content: "{{event.after.title}}" } })
+    const timed = await addHook({ name: "notify-schedule", trigger: { schedule: { cron: "0 0 1 1 *", timezone: "UTC" } }, conditions: [] })
+    const refuse = async (action: Row) => {
+      const { status, body } = await api("POST", "/api/hooks", { definition: { name: "notify-refused", ...created, conditions: [], action } })
+      return { status, paths: Array.isArray(body?.details) ? body.details.map((d: Row) => d.path) : null }
+    }
+    f.refused = { secret: await refuse({ type: "notify", content: "{{secret.webhookToken}}" }), target: await refuse({ type: "notify", target: "dest" }), empty: await refuse({ type: "notify", content: " " }) }
+    f.stored = {
+      short: (await must("GET", `/api/hooks/${short.id}`)).hook.definition.action,
+      bare: (await must("GET", `/api/hooks/${bare.id}`)).hook.definition.action,
+    }
+    const sent = await webhook({ repo: "example/notify", title: "通知 @everyone" })
+    const plain = await webhook({ repo: "example/notify-bare" })
+    await webhook({ repo: "example/notify-clip", title: `${"a".repeat(1998)}😀${"b".repeat(50)}` })
+    const tested = ((await must("POST", `/api/hooks/${bare.id}/test`, { eventId: plain.eventId })).results as Row[])[0]
+    run("UPDATE hooks SET next_run_at = ? WHERE id = ?", Math.floor((Date.now() - HOUR) / MINUTE) * MINUTE, timed.id)
+    await ticks(2)
+    await settle(long.id, short.id, bare.id, clip.id, timed.id)
+    const of = (hookId: string) => notified(hookId).map((c) => ({ method: c.method, path: c.path, headers: c.headers, body: JSON.parse(c.raw) }))
+    const scheduled = one("SELECT type FROM observation_events WHERE source = 'schedule' AND dedup_key LIKE ?", `${timed.id}:%`)
+    const pages = ["/hooks", `/hooks/${bare.id}`, `/hooks/${short.id}`, `/executions/${encodeURIComponent(executions(bare.id)[0]?.id ?? "none")}`]
+    const opened = await Promise.all(pages.map(open))
+    Object.assign(f, {
+      number: sent.number,
+      plain: plain.number,
+      long: of(long.id),
+      short: of(short.id),
+      bare: of(bare.id),
+      clip: of(clip.id).map((c) => c.body.content),
+      timed: of(timed.id).map((c) => c.body.content),
+      scheduledType: scheduled.type ?? null,
+      statuses: [long, short, bare, clip, timed].map((h) => statuses(h.id)),
+      requests: [short, bare, timed].map((h) => JSON.parse(executions(h.id)[0]?.request ?? "null")?.path ?? null),
+      tested: tested ? { path: tested.request?.path, content: tested.request?.body?.content, agent: tested.request?.headers?.["user-agent"] } : null,
+      pages: opened.map((page, i) => [pages[i].split("/")[1], page.status, SECRETS_SENT.some((s) => page.html.includes(s))]),
+    })
+    retire(long.id, short.id, bare.id, clip.id, timed.id)
+  },
+
   async watch(f) {
     const hook = await addHook({ ...issueHook("watch", "/watched/ok", { trigger: { event: "watch.changed" }, conditions: [] }), action: { ...issueHook("watch", "/watched/ok").action, body: { resource: "{{event.resourceId}}", incidents: "{{event.payload.incidents}}" } } })
     const look = async (value: unknown) => {
@@ -697,7 +755,15 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     const before = state()
     const token = readFileSync(`${app}/.void/dev-trigger-token`, "utf8").trim()
     const tried = await fetch(`${base}/__void/scheduled`, { method: "POST", headers: { "content-type": "application/json", "x-void-dev-trigger": token }, body: JSON.stringify({ cron: "* * * * *", scheduledTime: Date.now() }) })
-    f.after = { tick: tried.status, unchanged: state() === before, calls: calls("/off").length, statuses: statuses(f.hook), add: refusal(await api("POST", "/api/hooks", { definition: issueHook("off", "/off/ok") })) }
+    const notify = await api("POST", "/api/hooks", { definition: { name: "off-notify", trigger: { event: "github.issue.created" }, conditions: [] } })
+    f.after = {
+      tick: tried.status,
+      unchanged: state() === before,
+      calls: calls("/off").length,
+      statuses: statuses(f.hook),
+      add: refusal(await api("POST", "/api/hooks", { definition: issueHook("off", "/off/ok") })),
+      notify: { status: notify.status, details: Array.isArray(notify.body?.details) ? notify.body.details.map((d: Row) => [d.path, /notify/.test(d.message)]) : null },
+    }
   },
   async "off:again"(f) {
     await settle(f.hook)
@@ -708,7 +774,7 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
 }
 
 function environment(dest: string, now: string): string {
-  const targets = dest ? JSON.stringify({ dest: { origin: dest }, bare: { origin: dest }, yonabe: { origin: dest }, guarded: { origin: dest, approval: true } }) : ""
+  const targets = dest ? JSON.stringify({ dest: { origin: dest }, bare: { origin: dest }, yonabe: { origin: dest }, guarded: { origin: dest, approval: true }, discord: { origin: dest } }) : ""
   const watches = dest === "" ? [] : [{ id: "state", target: "dest", path: "/watch.json", everyMinutes: 5, select: "incidents", headers: { authorization: "Bearer {{secret.token}}" } }]
   return [
     "DEV_NO_AUTH=1",
@@ -720,11 +786,13 @@ function environment(dest: string, now: string): string {
     `HOOK_TARGETS='${targets}'`,
     `HOOK_SECRETS='${JSON.stringify(SECRETS)}'`,
     `WATCHES='${JSON.stringify(watches)}'`,
+    // targets を空にしても残す。宛先の無い既定の通知先を、tick と API が未設定として扱うかを off の場面で見る
+    `HOOK_NOTIFY='${JSON.stringify(NOTIFY)}'`,
   ].join("\n")
 }
 
 if (scene === "init") watchFile({ incidents: [], at: "0" })
 else if (scene === "env") console.log(environment(rest[0] ?? "", rest[1] ?? ""))
-else if (scene === "finish") finish(Object.values(SECRETS).flatMap((s) => Object.values(s)))
+else if (scene === "finish") finish(SECRETS_SENT)
 else await play(scenes)
 close()

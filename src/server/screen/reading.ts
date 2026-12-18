@@ -1,8 +1,9 @@
 // Hook の定義の読み下しと、版の値の差（docs/design/phase-6-dashboard.md の8.3と8.5）。D1 に触らない
 import { DEFAULT_MAX_ATTEMPTS } from "../../core/hooks/dispatch"
 import { HOURLY_DEFAULT } from "../../core/hooks/send"
+import { isNotify, NOTIFY_UNSET, notifyHttp, targetOf } from "../../core/hooks/notify"
 import { actionPaths, isSecret, secretNames } from "../../core/hooks/template"
-import type { Condition, HookDefinition, Op, Targets } from "../../core/hooks/types"
+import type { Condition, HookDefinition, HttpAction, Notify, Op, Targets } from "../../core/hooks/types"
 import { needsApproval } from "../../core/interventions"
 import type { Json } from "../../core/types"
 
@@ -40,10 +41,12 @@ const secretParts = (place: string, names: string[]): Part[] => (names.length ==
 const joined = (items: Part[][], by: string): Part[] => items.flatMap((item, i) => (i === 0 ? item : [by, ...item]))
 
 /** 読み下しの行。定義だけから決まる */
-export function readDefinition(definition: HookDefinition, targets: Targets): ReadingLine[] {
-  const { trigger, conditions, action, policy = {} } = definition
-  const host = hostOf(Object.hasOwn(targets, action.target) ? targets[action.target].origin : undefined)
-  const paths = [...new Set(actionPaths(action))]
+export function readDefinition(definition: HookDefinition, targets: Targets, notify: Notify | null | undefined): ReadingLine[] {
+  const { trigger, conditions, action: written, policy = {} } = definition
+  const target = targetOf(written, notify)
+  const action: HttpAction | null = !isNotify(written) ? written : notify ? notifyHttp(written, notify, true) : null
+  const host = hostOf(target !== null && Object.hasOwn(targets, target) ? targets[target].origin : undefined)
+  const paths = [...new Set(actionPaths(written))]
   const outside = paths.filter((path) => !isSecret(path) && !OWN_VALUES.some((own) => path.startsWith(own)))
   const own = paths.filter((path) => OWN_VALUES.some((value) => path.startsWith(value)))
 
@@ -70,7 +73,17 @@ export function readDefinition(definition: HookDefinition, targets: Targets): Re
     {
       key: "action",
       label: "すること",
-      parts: [{ quoted: action.target }, host === null ? "（設定のtargetsに無い宛先）" : `（${host}）`, "へ", { code: `${action.method} ${action.path}` }, "を送る"],
+      parts: !isNotify(written)
+        ? [{ quoted: written.target }, host === null ? "（設定のtargetsに無い宛先）" : `（${host}）`, "へ", { code: `${written.method} ${written.path}` }, "を送る"]
+        : target === null
+          ? [`既定の通知先へ知らせる。${NOTIFY_UNSET}ので、送れない`]
+          : [
+              "既定の通知先",
+              { quoted: target },
+              host === null ? "（設定のtargetsに無い宛先）" : `（${host}）`,
+              "へ知らせる。",
+              ...(written.content === undefined ? ["文は、Hookの名前、Eventの種類、資源のURL"] : ["文:", { quoted: written.content }]),
+            ],
     },
     {
       key: "outbound",
@@ -79,8 +92,8 @@ export function readDefinition(definition: HookDefinition, targets: Targets): Re
         host === null ? "送り先は設定に無い" : `送り先は${host}`,
         ...(outside.length === 0 ? ["。外から来た値になりうるものは入れない"] : ["。外から来た値になりうるもの:", ...outside.flatMap((path, i): Part[] => [i === 0 ? " " : "、", { code: path }])]),
         ...(own.length === 0 ? [] : ["。Observationの値:", ...own.flatMap((path, i): Part[] => [i === 0 ? " " : "、", { code: path }])]),
-        ...secretParts("header", secretNames(Object.values(action.headers ?? {}))),
-        ...secretParts("path", secretNames([action.path])),
+        ...secretParts("header", secretNames(Object.values(action?.headers ?? {}))),
+        ...secretParts("path", secretNames(action ? [action.path] : [])),
       ],
     },
     {
@@ -89,7 +102,7 @@ export function readDefinition(definition: HookDefinition, targets: Targets): Re
       parts: [
         policy.approval === true
           ? "送る前に人の承認を待つ（policy.approval）"
-          : needsApproval(definition, targets)
+          : needsApproval(definition, targets, notify)
             ? "送る前に人の承認を待つ（宛先の設定）"
             : "承認は待たない",
       ],
@@ -97,7 +110,7 @@ export function readDefinition(definition: HookDefinition, targets: Targets): Re
     {
       key: "track",
       label: "終わりまで追う",
-      parts: action.track ? ["追う。", { code: `GET ${action.track.path}` }, "で状態を読む", ...(policy.review === true ? ["。成功した後に人の確認を待つ"] : [])] : ["追わない。相手が受け付けたら終わり"],
+      parts: action?.track ? ["追う。", { code: `GET ${action.track.path}` }, "で状態を読む", ...(policy.review === true ? ["。成功した後に人の確認を待つ"] : [])] : ["追わない。相手が受け付けたら終わり"],
     },
     {
       key: "limits",

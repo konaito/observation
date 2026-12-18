@@ -416,6 +416,17 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - 応答の本文は64KBまで読み、先頭の2,000文字を`executions`に残す
 - 要求は発火のときに組み立てて`executions.request`に残し、やり直しでも同じものを送る。途中でResourceやHookが変わっても、同じ鍵で違う中身を送らないためである
 
+### 6.5 既定の通知先
+
+設定の`notify`に既定の通知先を書くと、Hookは`action`を`{ "type": "notify", "content": "..." }`の短い形で書くか、省ける（#150）。いま使える`kind`は`discord`だけである。
+
+- 定義には短い形のまま残す。`GET /api/hooks`と画面には、書いた人が書いた形が出る。省いた`action`は、保存の前に`{ "type": "notify" }`を足す。省いたまま残すと、`action`を読む所が全部、無い値を扱うことになる
+- 要求は、組み立てるとき（`prepareWithin`）に`type: "http"`の形に直す。直した後は6.4のとおりで、`executions.request`、承認、やり直し、秘密の値を伏せる処理は、今の形の要求をそのまま扱う
+- `kind`が`discord`の要求は、`path`を`/api/webhooks/{{secret.webhookId}}/{{secret.webhookToken}}?wait=true`、`user-agent`を`DiscordBot (<自分のURL>, 1.0)`、本文を`{ "content": ..., "allowed_mentions": { "parse": [] } }`にする。秘密の値の名前は、すでに出している導入先に合わせて決めた
+- `content`を省いた文は、Hookの名前、Eventの種類、資源のURLである。URLは、Sourceの決まりで出してよい値にあるときだけ足す。テンプレートに`{{resource.url}}`を書くと、資源の無いEvent（時刻、Hookの停止）で値が無いために送れず、3回で止まる
+- `content`は、組み立てた後に2,000文字（UTF-16の長さ）で切り、`…`で終える。Discordは2,000文字を超えると400を返し、3回続くとHookが止まるからである。切るのは64KBの検査の前にする
+- 既定の通知先が無いか、その`target`が`targets`に無いときは、`notify`の形のHookを作る段で断る。前に作ったHookは、組み立てで`template`の失敗になる。`targets`を空にして全部を止めたときに、tickとAPIが落ちないよう、宛先の無い既定の通知先は例外にせず、無いものとして読む
+
 ## 7. 失敗
 
 ### 7.1 分け方

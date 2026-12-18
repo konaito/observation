@@ -2,7 +2,7 @@
 // 特定の人の値をこのファイルに書かない（test/no-private-values.test.ts が見る）
 import { existsSync, readFileSync } from "node:fs"
 import type { defineConfig } from "void/config"
-import type { Targets } from "../src/core/hooks/types"
+import type { Notify, Targets } from "../src/core/hooks/types"
 import { costCeiling, DATA_MAX_BYTES, nanoUsd, QUESTION_MAX_CHARS } from "../src/core/judge"
 import { AI_LIMITS, AI_PROVIDERS, withLimits, type AiProvider, type AiSetting } from "../src/judges/settings"
 import { KINDS, withDefaults, type SourceKind, type SourceSetting } from "../src/sources/kinds"
@@ -52,6 +52,8 @@ export type Settings = {
   }
   /** Hook と watch が要求を送ってよい相手。名前は Hook の action.target と HOOK_SECRETS の外側のキーになる */
   targets?: Targets
+  /** 既定の通知先。Hook の action を省くか type notify にすると、ここへ知らせる。target は targets の名前で、HOOK_SECRETS のその宛先に webhookId と webhookToken を入れる */
+  notify?: Pick<Notify, "kind" | "target">
   /** 定期に読み、変わったら Event にする URL */
   watches?: Watch[]
   /** 観測する外部サービス。書かなければ、どれも読まない */
@@ -73,6 +75,11 @@ export type Watch = {
 
 /** 設定ファイルが無いときの値。手元の開発とテストとビルドのためのもので、公開先は持たない。example は test/fixtures の送り主 */
 export const LOCAL_SETTINGS: Settings = { name: "observation", allowedAccounts: ["example"] }
+const NOTIFY_KINDS: readonly Notify["kind"][] = ["discord"]
+
+// Discord は user-agent に呼び手の URL を求める（https://discord.com/developers/docs/reference#user-agent）
+const siteOf = (s: Settings): { site?: string } =>
+  s.domain ? { site: `https://${s.domain}` } : s.workersSubdomain ? { site: `https://${s.name}.${s.workersSubdomain}.workers.dev` } : {}
 
 const TEAM_DOMAIN = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/
 const AUD = /^[0-9a-f]{64}$/
@@ -177,7 +184,7 @@ function checkAi(value: unknown): void {
 }
 
 export function parseSettings(input: unknown): Settings {
-  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "watches", "sources", "ai"])
+  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "notify", "watches", "sources", "ai"])
   text(s.name, "name", /^[a-z]([a-z0-9-]{0,52}[a-z0-9])?$/, "1-54 lowercase letters, digits or hyphens, starting with a letter")
   list(s.allowedAccounts, "allowedAccounts", LOGIN, "a GitHub user or organization name", 1)
   if (s.accountId !== undefined) text(s.accountId, "accountId", /^[0-9a-f]{32}$/, "32 hex characters")
@@ -255,6 +262,11 @@ export function parseSettings(input: unknown): Settings {
       if (approval !== undefined && typeof approval !== "boolean") fail(`targets.${name}.approval must be true or false`)
     }
   }
+  if (s.notify !== undefined) {
+    const n = object(s.notify, "notify", ["kind", "target"])
+    if (!NOTIFY_KINDS.includes(n.kind as Notify["kind"])) fail(`notify.kind must be one of: ${NOTIFY_KINDS.join(", ")}`)
+    if (typeof n.target !== "string" || !Object.hasOwn((s.targets ?? {}) as object, n.target)) fail("notify.target must be a name in targets")
+  }
   if (s.watches !== undefined) {
     const seen = new Set<unknown>()
     for (const [at, value] of each(s.watches, "watches")) {
@@ -308,6 +320,7 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         BARE_REF_REPOS: (s.links?.bareRefRepos ?? []).join(","),
         IGNORED_REF_PREFIXES: (s.links?.ignoredPrefixes ?? []).join(","),
         HOOK_TARGETS: Object.keys(s.targets ?? {}).length > 0 ? JSON.stringify(s.targets) : "",
+        HOOK_NOTIFY: s.notify ? JSON.stringify({ ...s.notify, ...siteOf(s) }) : "",
         WATCHES: s.watches?.length ? JSON.stringify(s.watches.map((w) => ({ ...w, everyMinutes: w.everyMinutes ?? WATCH_EVERY_MINUTES }))) : "",
         SOURCES: sourcesVar(s.sources),
         AI_SETTINGS: s.ai ? JSON.stringify(withLimits(s.ai)) : "",

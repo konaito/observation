@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { dispatch, prepareWaiting } from "../../../src/core/hooks/dispatch"
 import { sendDue } from "../../../src/core/hooks/send"
 import { createHook, deleteHook, retryExecution, runHook, updateHook } from "../../../src/core/hooks/store"
-import type { HookDefinition, HookDeps, Policy, PreparedRequest, Targets } from "../../../src/core/hooks/types"
+import type { HookDefinition, HookDeps, HttpAction, Policy, PreparedRequest, Targets } from "../../../src/core/hooks/types"
 import { ANSWER_WITHIN_MS, closeDue, readIntervention, readInterventions, respond, type Decision } from "../../../src/core/interventions"
 import { showAll } from "../../helpers/boundaries"
 import { migratedExecutor } from "../../helpers/sqlite"
@@ -16,7 +16,7 @@ const PERSON = "owner@example.com"
 
 type Call = { url: string; method: string; headers: Record<string, string>; body: string | undefined }
 
-const definitionOf = ({ target = "gate", policy, delay, body = { text: "{{event.after.title}}" }, name = "頼む" }: { target?: string; policy?: Policy; delay?: number; body?: HookDefinition["action"]["body"]; name?: string } = {}): HookDefinition => ({
+const definitionOf = ({ target = "gate", policy, delay, body = { text: "{{event.after.title}}" }, name = "頼む" }: { target?: string; policy?: Policy; delay?: number; body?: HttpAction["body"]; name?: string } = {}): HookDefinition => ({
   name,
   trigger: { event: "test.thing.updated", ...(delay ? { delayMinutes: delay } : {}) },
   conditions: [],

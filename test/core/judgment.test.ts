@@ -5,7 +5,7 @@ import { dispatch, prepareWaiting } from "../../src/core/hooks/dispatch"
 import { EXPIRED } from "../../src/core/hooks/send"
 import { createHook, deleteHook, readExecution, retryExecution, runHook, updateHook } from "../../src/core/hooks/store"
 import { tryHook } from "../../src/core/hooks/try"
-import type { HookDefinition, HookDeps, Policy, Scope } from "../../src/core/hooks/types"
+import type { HookDefinition, HookDeps, HttpAction, Policy, Scope } from "../../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../../src/core/interventions"
 import { costCeiling, costOf, DATA_MAX_BYTES, nanoUsd, promptBytes, worstCost, type Judge, type JudgeAnswer, type JudgeInput, type JudgeLimits, type JudgeSettings } from "../../src/core/judge"
 import {
@@ -831,7 +831,7 @@ describe("判定を通らずに送られる道（3.6の表）", () => {
     const w = await world()
     const id = w.event()
     await w.dispatch()
-    const changed = definitionOf({ conditions: [{ ...JUDGE_CONDITION, judge: { question: "新しい問い", fields: ["event.after.title"] } }], action: { ...definitionOf().action, path: "/new" } })
+    const changed = definitionOf({ conditions: [{ ...JUDGE_CONDITION, judge: { question: "新しい問い", fields: ["event.after.title"] } }], action: { ...(definitionOf().action as HttpAction), path: "/new" } })
     expect(await updateHook(w.exec, w.hookId, { version: 1, definition: changed, createdBy: null }, now)).toMatchObject({ ok: true })
     await w.judge()
     expect(w.fake.calls[0].question).toBe(JUDGE_CONDITION.judge.question)
@@ -840,7 +840,7 @@ describe("判定を通らずに送られる道（3.6の表）", () => {
   })
 
   test("承認が要る宛先は、判定で true になった後に承認を作り、期限を今から7日にする。false なら人に聞かない", async () => {
-    const definition = definitionOf({ action: { ...definitionOf().action, target: "gate" } })
+    const definition = definitionOf({ action: { ...(definitionOf().action as HttpAction), target: "gate" } })
     const w = await world({ definition })
     const asked = w.event("承認する")
     const refused = w.event("聞かない")
@@ -859,7 +859,7 @@ describe("判定を通らずに送られる道（3.6の表）", () => {
   test("同じ tick で両方 true になっても、承認は要る Hook の実行だけに付き、要らない Hook の実行は承認なしで送る", async () => {
     const plain = definitionOf()
     const asking: [name: string, definition: HookDefinition, later?: HookDefinition][] = [
-      ["宛先が承認を求める", definitionOf({ action: { ...plain.action, target: "gate" } })],
+      ["宛先が承認を求める", definitionOf({ action: { ...(plain.action as HttpAction), target: "gate" } })],
       ["作った版が承認を求める", definitionOf({}, { approval: true })],
       ["いまの版だけが承認を求める", plain, definitionOf({}, { approval: true })],
     ]
@@ -1128,7 +1128,7 @@ describe("台帳と記録の片づけ", () => {
 
 describe("付録Aの文が、10万行の台帳と判定を全部読まない", () => {
   test("段の全部の文の計画に、judgments と ai_calls を索引なしで読む段が無い", async () => {
-    const w = await world({ definition: definitionOf({ action: { ...definitionOf().action, target: "gate" } }, { cooldownMinutes: 10 }) })
+    const w = await world({ definition: definitionOf({ action: { ...(definitionOf().action as HttpAction), target: "gate" } }, { cooldownMinutes: 10 }) })
     const insertJudgment = w.db.prepare(
       "INSERT INTO judgments (execution_id, hook_id, hook_version, event_id, state, outcome, attempts, due_at, created_at, updated_at, finished_at) VALUES (?, ?, 1, 1, 'done', 'no', 1, ?, ?, ?, ?)",
     )

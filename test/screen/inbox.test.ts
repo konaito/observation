@@ -3,7 +3,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import * as itemRoute from "../../routes/(screen)/inbox/[id]"
 import * as listRoute from "../../routes/(screen)/inbox/index"
 import { createHook } from "../../src/core/hooks/store"
-import type { HookDefinition, Track } from "../../src/core/hooks/types"
+import type { HookDefinition, HttpAction, Track } from "../../src/core/hooks/types"
 import { purgeExpired } from "../../src/core/retention"
 import type { Caller } from "../../src/server/access"
 import { addHook, changeHook, startHook } from "../../src/server/hook-api"
@@ -38,7 +38,7 @@ const guarded: HookDefinition["action"] = {
   headers: { authorization: "Bearer {{secret.token}}" },
   body: { text: "{{event.after.title}}" },
 }
-const open: HookDefinition["action"] = { ...guarded, target: "open" }
+const open: HttpAction = { ...guarded, target: "open" }
 const track: Track = { id: "id", path: "/runs/{{run.id}}", state: "state", states: { running: ["running"], needs_input: ["asking"], succeeded: ["done"], failed: ["failed"] }, url: "url", artifactUrls: ["pr"], question: "ask" }
 const definition: HookDefinition = { name: "example", trigger: { event: "test.thing.updated" }, conditions: [], action: guarded }
 

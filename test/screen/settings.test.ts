@@ -386,3 +386,25 @@ describe("Source、宛先、Access の節", () => {
     expect(plan.map(({ detail }) => detail).filter((detail) => detail.startsWith("SCAN") && !detail.includes("VIRTUAL TABLE"))).toEqual(["SCAN h"])
   })
 })
+
+describe("既定の通知先（notify）の Hook", () => {
+  const WITH_NOTIFY: Settings = { ...SETTINGS, targets: { ...SETTINGS.targets, discord: { origin: "https://discord.com" } }, notify: { kind: "discord", target: "discord" } }
+  const withAction = (name: string): HookDefinition => ({ name, trigger: { event: "test.thing.updated" }, conditions: [], action: { type: "notify" } })
+  test("既定の通知先の宛先に、webhookId と webhookToken が無いと出る。入れれば足りないものは無い", async () => {
+    const db = migratedDatabase()
+    const id = await addHook(db, withAction("知らせる"))
+    const lacking = await open({ ...varsOf(WITH_NOTIFY), ...secretsOf("a") }, db)
+    expect([lacking.status, missingIn(lacking.html)]).toEqual([200, ["hook-secret discord.webhookId absent", "hook-secret discord.webhookToken absent"]])
+    expect(missingRow(lacking.html, "discord.webhookId")).toContain(`href="/hooks/${id}"`)
+    const secrets = secretsOf("a")
+    const filled = { ...secrets, HOOK_SECRETS: JSON.stringify({ ...JSON.parse(secrets.HOOK_SECRETS), discord: { webhookId: "1", webhookToken: "t" } }) }
+    expect(missingIn((await open({ ...varsOf(WITH_NOTIFY), ...filled }, db)).html)).toEqual([])
+  })
+  test("設定に notify が無くても開き、notify の Hook の行を宛先に数えない", async () => {
+    const db = migratedDatabase()
+    db.prepare("INSERT INTO hooks (id, version, enabled, after_event_id, active_since, created_at, updated_at) VALUES ('h_n', 1, 1, 0, 0, 0, 0)").run()
+    db.prepare("INSERT INTO hook_versions (hook_id, version, definition, created_at) VALUES ('h_n', 1, ?, 0)").run(JSON.stringify(withAction("前に作った")))
+    const { status, html } = await open(FULL, db)
+    expect([status, missingIn(html)]).toEqual([200, []])
+  })
+})

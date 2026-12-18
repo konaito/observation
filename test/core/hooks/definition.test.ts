@@ -28,7 +28,7 @@ const bugLabel = {
 
 const minimal = { name: "a", trigger: { event: "test.thing.updated" }, conditions: [], action: { type: "http", target: "notify", method: "POST", path: "/m" } }
 
-const parse = (over: object, action: object = {}) => parseDefinition({ ...minimal, ...over, action: { ...minimal.action, ...action } }, targets)
+const parse = (over: object, action: object = {}) => parseDefinition({ ...minimal, ...over, action: { ...minimal.action, ...action } }, targets, null)
 
 const wrongAt = (over: object, action: object = {}) => {
   const result = parse(over, action)
@@ -39,8 +39,8 @@ const condition = (over: object) => ({ conditions: [{ path: "event.type", op: "e
 
 describe("通る定義", () => {
   test("設計の例と、4つの要素だけの定義", () => {
-    expect(parseDefinition(bugLabel, targets)).toEqual({ ok: true, value: bugLabel as never })
-    expect(parseDefinition(minimal, targets)).toEqual({ ok: true, value: minimal as never })
+    expect(parseDefinition(bugLabel, targets, null)).toEqual({ ok: true, value: bugLabel as never })
+    expect(parseDefinition(minimal, targets, null)).toEqual({ ok: true, value: minimal as never })
   })
 
   test("時間を置く形、時刻で動かす形、Hook が止まったら知らせる形", () => {
@@ -77,7 +77,7 @@ describe("知らないキーは、どの段でも断る", () => {
   ])("%j %j", (over, action, path) => {
     const input = { ...minimal, action: { ...minimal.action, ...action } }
     for (const [key, value] of Object.entries(over)) Object.defineProperty(input, key, { value, enumerable: true, configurable: true })
-    const result = parseDefinition(input, targets)
+    const result = parseDefinition(input, targets, null)
     expect(result.ok ? [] : result.errors).toEqual([{ path, message: "知らないキー" }])
   })
 })
@@ -89,7 +89,7 @@ describe("断る値", () => {
     ["無い", undefined, [""]],
     ["空", {}, ["name", "trigger", "conditions", "action"]],
   ])("%s", (_, input, paths) => {
-    const result = parseDefinition(input, targets)
+    const result = parseDefinition(input, targets, null)
     expect(result.ok ? [] : result.errors.map((e) => e.path)).toEqual(paths)
   })
 
@@ -359,7 +359,7 @@ describe("大きさ", () => {
   test("16KB に収まるいちばん深い body でも投げない", () => {
     const depth = 8_000
     const input = `{"name":"a","trigger":{"event":"a"},"conditions":[],"action":{"type":"http","target":"notify","method":"POST","path":"/m","body":${"[".repeat(depth)}${"]".repeat(depth)}}}`
-    expect(() => parseDefinition(JSON.parse(input), targets)).not.toThrow()
+    expect(() => parseDefinition(JSON.parse(input), targets, null)).not.toThrow()
   })
 })
 

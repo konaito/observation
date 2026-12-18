@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { dispatch, EVENTS_PER_TICK, PAYLOADS_PER_READ, prepareWaiting, WAITING_PER_TICK, WRITE_BYTES_PER_TICK } from "../../../src/core/hooks/dispatch"
-import { CHECKABLE, type HookDefinition, type HookDeps, type SourceReader } from "../../../src/core/hooks/types"
+import { CHECKABLE, type HookDefinition, type HookDeps, type HttpAction, type SourceReader } from "../../../src/core/hooks/types"
 import type { Executor, Json, Statement } from "../../../src/core/types"
 import { showAll } from "../../helpers/boundaries"
 import { migratedDatabase, migratedExecutor, sqliteExecutor } from "../../helpers/sqlite"
@@ -549,7 +549,7 @@ describe("delayMinutes", () => {
   })
 
   test("組み立てられなければ、request が null の pending にする", async () => {
-    const { db, exec } = await waitingRow({ definition: { ...unassigned, action: { ...unassigned.action, body: "{{resource.data.missing}}" } } })
+    const { db, exec } = await waitingRow({ definition: { ...unassigned, action: { ...(unassigned.action as HttpAction), body: "{{resource.data.missing}}" } } })
     await prepareWaiting(exec, depsOf({}, {}, due))
     expect(executionsOf(db).map((e) => [e.status, e.request, e.error_code, e.error, e.finished_at])).toEqual([["pending", null, "template", "resource.data.missing の値が無い", null]])
   })
@@ -602,7 +602,7 @@ describe("delayMinutes", () => {
 
   test("1回に古い順の10件まで進め、問い合わせは5回まで。途中で落ちても次の tick が続ける", async () => {
     const { db, exec } = migratedExecutor()
-    addHook(db, { definition: { ...unassigned, action: { ...unassigned.action, body: "{{event.payload.n}}" } } })
+    addHook(db, { definition: { ...unassigned, action: { ...(unassigned.action as HttpAction), body: "{{event.payload.n}}" } } })
     putResource(db, "1", "open")
     const stored: Record<string, string> = {}
     for (let i = 0; i < WAITING_PER_TICK + 2; i++) {

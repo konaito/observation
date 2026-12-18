@@ -156,6 +156,27 @@ check("path-secret", "executions の要求、API の定義、API の実行には
 check("path-secret", "相手が返した URL は、path に入れた値を目印に戻して残す", (f) => f.result, (f: F) => ["sent", 200, `${f.origin}${PATH_TEMPLATE}`])
 check("path-secret", "path の形を変える値は入れずに、送らないで config で失敗にする。文には名前だけを書く", (f) => f.refused, ["failed", "config", "HOOK_SECRETS の dest の wide は path に入れられない。使える文字は、英数字と . _ ~ : - だけで、.. は使えない", 1])
 check("path-secret", "Hook と実行の画面は開け、Hook と送った実行の画面には目印が出る", (f) => f.pages, [["hooks", 200, true], ["executions", 200, true], ["executions", 200, false], ["hooks", 200, false], ["settings", 200, false]])
+const DISCORD_PATH = "/api/webhooks/{{secret.webhookId}}/{{secret.webhookToken}}?wait=true"
+const DISCORD_SENT = "/api/webhooks/112233445566778899/fake-notify-token_0123?wait=true"
+const DISCORD_AGENT = "DiscordBot (https://observation.example.com, 1.0)"
+// 長い形と短い形で違ってよいのは、届くポートと、実行ごとに違う id だけ
+const SAME_EXCEPT = ["host", "x-observation-execution", "idempotency-key"]
+const sameParts = (c: F | undefined) => c && { method: c.method, path: c.path, body: c.body, headers: Object.entries(c.headers).filter(([name]) => !SAME_EXCEPT.includes(name)).sort(([a], [b]) => (a < b ? -1 : 1)) }
+check("notify", "短い形は、同じ文を書いた長い形と、同じ method、path、本文、header で送る", (f) => [f.long.length, f.short.length, sameParts(f.short[0])], (f: F) => [1, 1, sameParts(f.long[0])])
+check("notify", "短い形は、既定の通知先の path に秘密の値を入れ、Discord の決まりの header と本文で送る", (f) => f.short.map((c: F) => [c.method, c.path, c.headers["user-agent"], c.body]), (f: F) => [["POST", DISCORD_SENT, DISCORD_AGENT, { content: `新しいissue: 通知 @everyone\nhttps://github.com/example/notify/issues/${f.number}`, allowed_mentions: { parse: [] } }]])
+check("notify", "action を省くと、Hook の名前、Event の種類、資源の URL の文で送る", (f) => f.bare.map((c: F) => [c.path, c.body]), (f: F) => [[DISCORD_SENT, { content: `notify-bare: github.issue.created\nhttps://github.com/example/notify-bare/issues/${f.plain}`, allowed_mentions: { parse: [] } }]])
+check("notify", "資源の無い Event（時刻）では、URL の無い文で送る", (f) => [f.scheduledType, f.timed], ["schedule.triggered", ["notify-schedule: schedule.triggered"]])
+check("notify", "2,000 文字を超える文は、2つで1文字の文字を割らずに切り、… で終える", (f) => f.clip, [`${"a".repeat(1998)}…`])
+check("notify", "どの実行も1回で sent になる", (f) => f.statuses, times(5, ["sent"]))
+check("notify", "executions の要求には、秘密の値の名前のまま残る", (f) => f.requests, times(3, DISCORD_PATH))
+check("notify", "API の定義は、書いた短い形のまま返る。action を省くと type notify だけになる", (f) => f.stored, { short: { type: "notify", content: "新しいissue: {{event.after.title}}\n{{resource.url}}" }, bare: { type: "notify" } })
+check("notify", "test は既定の通知先への要求を返し、秘密の値を差し込まない", (f) => f.tested, (f: F) => ({ path: DISCORD_PATH, content: `notify-bare: github.issue.created\nhttps://github.com/example/notify-bare/issues/${f.plain}`, agent: DISCORD_AGENT }))
+check("notify", "content の秘密の値、空の content、知らないキーを、場所を付けて 400 で断る", (f) => f.refused, {
+  secret: { status: 400, paths: ["definition.action.content"] },
+  target: { status: 400, paths: ["definition.action.target"] },
+  empty: { status: 400, paths: ["definition.action.content"] },
+})
+check("notify", "一覧、Hook、実行の画面は開け、秘密の値を出さない", (f) => f.pages, [["hooks", 200, false], ["hooks", 200, false], ["hooks", 200, false], ["executions", 200, false]])
 check("watch", "どの tick でも1回だけ読み、失敗に数えない", (f) => [looks(f, "fetched"), looks(f, "failures"), looks(f, "error")], [times(5, 1), times(5, 0), times(5, null)])
 check("watch", "次に読むのは5分後", (f) => looks(f, "waits").map((w: number) => between(w, 5 * MINUTE, 5 * MINUTE + 15_000)), times(5, true))
 check("watch", "初めてのときと、比べない部分だけが変わったときは Event を作らない", (f) => [f.start, f.steps.first.events, f.steps.same.events], [0, 0, 0])
@@ -191,6 +212,7 @@ check("in-flight", "maxAttempts が1の Hook は送り直さず、failed（lost�
 
 check("off", "targets と watches を空にすると、tick は D1 を変えず、待っている実行も送らない", (f) => [f.before, f.after.tick, f.after.unchanged, f.after.calls, f.after.statuses], [1, 200, true, 1, ["sent", "pending"]])
 check("off", "targets が空なら、Hook を作れない", (f) => f.after.add.status, 400)
+check("off", "既定の通知先の宛先が targets に無ければ、action を省いた Hook を、notify が無いと書いて断る", (f) => f.after.notify, { status: 400, details: [["definition.action", true]] })
 check("off", "targets を戻すと、待っていた実行と、止める前に届いた Event の分を1回ずつ送る", (f) => f.again, { calls: 3, keys: 3, statuses: times(3, "sent") })
 
 judge()

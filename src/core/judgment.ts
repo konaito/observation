@@ -400,7 +400,7 @@ function closeStatements(deps: HookDeps, settings: JudgeSettings, taken: Taken, 
           { sql: CLOSE_OTHER, params: [...key, settled.errorCode, settled.outcome, reason, settings.judge.model, detail] },
         ]
       const definition = taken.definition === null ? null : (JSON.parse(taken.definition) as HookDefinition)
-      const asks = definition !== null && (needsApproval(definition, deps.targets) || taken.current_approval === 1)
+      const asks = definition !== null && (needsApproval(definition, deps.targets, deps.notify) || taken.current_approval === 1)
       const cooldown = definition?.policy?.cooldownMinutes
       return [
         ...(cooldown === undefined ? [] : [{ sql: COOLDOWN_AFTER_YES, params: [...key, cooldown * MINUTE, taken.resource_id] }]),

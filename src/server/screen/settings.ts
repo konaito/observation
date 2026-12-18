@@ -1,7 +1,8 @@
 // /settings が読む値（docs/design/phase-6-dashboard.md の10章）。D1 は、ナビの1回のほかに1回の batch で読む
+import { DISCORD_SECRETS } from "../../core/hooks/notify"
 import { ENABLED_HOOKS_MAX } from "../../core/hooks/store"
 import { secretNames } from "../../core/hooks/template"
-import type { Targets } from "../../core/hooks/types"
+import type { Notify, Targets } from "../../core/hooks/types"
 import type { Executor, Json, Statement } from "../../core/types"
 import { sourcesIn } from "../../sources/kinds"
 import type { WatchSpec } from "../../sources/watch/adapter"
@@ -63,20 +64,24 @@ export type SettingsEnv = SourcesEnv & AiEnv & { CF_ACCESS_TEAM_DOMAIN?: string;
 
 // 秘密の値は path と headers にだけ書ける（src/core/hooks/definition.ts）。CROSS JOIN の理由は hooks.tsx の CURRENT_VERSION と同じ
 export const ENABLED_HOOKS: Statement = {
-  sql: `SELECT h.id, json_extract(v.definition, '$.name') AS name, json_extract(v.definition, '$.action.target') AS target, json_extract(v.definition, '$.action.path') AS path, json_extract(v.definition, '$.action.headers') AS headers,
+  sql: `SELECT h.id, json_extract(v.definition, '$.name') AS name, json_extract(v.definition, '$.action.type') AS type, json_extract(v.definition, '$.action.target') AS target, json_extract(v.definition, '$.action.path') AS path, json_extract(v.definition, '$.action.headers') AS headers,
   EXISTS (SELECT 1 FROM json_each(v.definition, '$.conditions') c WHERE json_extract(c.value, '$.judge') IS NOT NULL) AS judges
 FROM hooks h CROSS JOIN hook_versions v ON v.hook_id = h.id AND v.version = h.version
 WHERE h.enabled = 1 ORDER BY h.created_at, h.id LIMIT ${ENABLED_HOOKS_MAX}`,
   params: [],
 }
 
-type HookRow = HookName & { target: string; path: string; headers: string | null; judges: number }
+/** type が notify の行は、target、path、headers が null */
+type HookRow = HookName & { type: string; target: string | null; path: string | null; headers: string | null; judges: number }
 
 const countOf = (list: string | undefined) => (list ?? "").split(",").filter((entry) => entry.trim() !== "").length
 
-function targetRows(targets: Targets, hooks: HookRow[], watches: WatchSpec[], env: object): TargetRow[] {
+function targetRows(targets: Targets, notify: Notify | null | undefined, hooks: HookRow[], watches: WatchSpec[], env: object): TargetRow[] {
   const uses = [
-    ...hooks.map(({ id, name, target, path, headers }) => ({ target, hook: { id, name }, watch: null, secrets: secretNames([path, ...(headers === null ? [] : Object.values<string>(JSON.parse(headers)))]) })),
+    ...hooks.flatMap(({ id, name, type, target, path, headers }) => {
+      if (type === "notify") return notify ? [{ target: notify.target, hook: { id, name }, watch: null, secrets: [...DISCORD_SECRETS] }] : []
+      return [{ target: target ?? "", hook: { id, name }, watch: null, secrets: secretNames([path ?? "", ...(headers === null ? [] : Object.values<string>(JSON.parse(headers)))]) }]
+    }),
     ...watches.map(({ id, target, headers }) => ({ target, hook: null, watch: id, secrets: secretNames(Object.values(headers ?? {})) })),
   ]
   const stateOf = hookSecretStates(env)
@@ -97,13 +102,13 @@ function targetRows(targets: Targets, hooks: HookRow[], watches: WatchSpec[], en
 
 const lacking = ({ state, use }: SecretPresence) => use !== "unused" && (state === "malformed" || (state === "absent" && use === "needed"))
 
-export async function readSettings(exec: Executor, env: SettingsEnv, targets: Targets, now: number): Promise<SettingsView> {
+export async function readSettings(exec: Executor, env: SettingsEnv, targets: Targets, notify: Notify | null | undefined, now: number): Promise<SettingsView> {
   const x = together(exec)
   const [listed, [enabled], ai] = await Promise.all([listSources(x, env), x.batch([ENABLED_HOOKS]), readAi(x, env, now)])
   const hooks = enabled.rows as HookRow[]
   const sources = listed.sources as unknown as SourceRow[]
   const watches: WatchSpec[] = env.WATCHES ? JSON.parse(env.WATCHES) : []
-  const rows = targetRows(targets, hooks, watches, env)
+  const rows = targetRows(targets, notify, hooks, watches, env)
   const secrets = secretPresence(env)
   const access: AccessRow[] = [
     { key: "teamDomain", present: Boolean(env.CF_ACCESS_TEAM_DOMAIN), optional: false },

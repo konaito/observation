@@ -18,7 +18,7 @@ import {
   trackingDue,
   trackRuns,
 } from "../../../src/core/hooks/track"
-import type { HookDefinition, HookDeps, Policy, Targets, Track } from "../../../src/core/hooks/types"
+import type { HookDefinition, HookDeps, HttpAction, Policy, Targets, Track } from "../../../src/core/hooks/types"
 import { ANSWER_WITHIN_MS } from "../../../src/core/interventions"
 import { planRecord } from "../../../src/core/store"
 import type { Executor, Json, Statement } from "../../../src/core/types"
@@ -460,7 +460,7 @@ describe("読んだ結果（4.1の表）", () => {
     expect(w.results()).toMatchObject([{ type: "execution.succeeded", resource_id: null }])
 
     const next = definitionOf({ name: "次", event: "execution.succeeded", track: null, path: "/send" })
-    const withRun = { ...next.action, body: { run: "{{event.after.runId}}" } }
+    const withRun = { ...(next.action as HttpAction), body: { run: "{{event.after.runId}}" } }
     await w.hook({ ...next, conditions: [{ path: "resource.url", op: "exists" }], action: withRun })
     await w.hook({ ...next, conditions: [{ path: "resource.url", op: "exists", not: true }, { path: "event.payload.run.state", op: "eq", value: "done" }], action: withRun })
     w.db.exec("UPDATE hooks SET after_event_id = 0, active_since = 0")
@@ -621,7 +621,7 @@ describe("因果と連鎖（5.2）", () => {
     const w = world({ read: () => json(runOf({ state: "done", prUrl: "https://github.com/example/app/pull/7" })) })
     await w.hook()
     const next = definitionOf({ name: "知らせる", event: "execution.succeeded", track: null, path: "/send" })
-    await w.hook({ ...next, action: { ...next.action, body: { run: "{{event.after.runId}}", urls: "{{event.after.artifactUrls}}", state: "{{event.payload.run.state}}", resource: "{{event.resourceId}}" } } })
+    await w.hook({ ...next, action: { ...(next.action as HttpAction), body: { run: "{{event.after.runId}}", urls: "{{event.after.artifactUrls}}", state: "{{event.payload.run.state}}", resource: "{{event.resourceId}}" } } })
     w.event()
     for (let i = 0; i < 4; i++) {
       await w.track()

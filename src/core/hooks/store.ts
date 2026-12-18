@@ -315,10 +315,10 @@ export async function runHook(exec: Executor, deps: HookDeps, id: string, eventI
   const subject = { event, hook: { id, name: definition.name }, executionId, filter: [], needs: needs(definition) }
   const { value: matched } = await matchedScopes(exec, deps, [subject]).next()
   if (!matched) throw new Error("条件の無い組が返らなかった")
-  const prepared = prepareWithin(deps.boundaries, definition.action, matched.scope)
+  const prepared = prepareWithin(deps.boundaries, definition.action, matched.scope, deps.notify)
   if (!prepared.ok) return refuse(409, `要求を組み立てられない: ${prepared.error}`)
   // 判定と同じ関数で決める。明示した1回でも、承認は飛ばせない（docs/design/phase-3-executions.md の6.2）
-  const asks = needsApproval(definition, deps.targets)
+  const asks = needsApproval(definition, deps.targets, deps.notify)
   const until = now + ANSWER_WITHIN_MS
   const written = await exec.batch([
     {

@@ -1,10 +1,10 @@
 import { masker } from "../core/hooks/template"
-import type { HookDeps, SourceReader, Targets } from "../core/hooks/types"
+import type { HookDeps, Notify, SourceReader, Targets } from "../core/hooks/types"
 import { aiBoundaries, sourceBoundaries } from "../sources/boundaries"
 import { judgeSettings } from "./judge-env"
 
 /** HOOK_SECRETS、AI_API_KEY、DEV_NO_AUTH のほかは、lib/settings.ts が設定から作る文字列。設定に無ければ空 */
-export type HookEnv = { DB: D1Database; HOOK_TARGETS?: string; HOOK_SECRETS?: string; WATCHES?: string; SOURCES?: string; ACCESS_EVENT_CLIENTS?: string; AI_SETTINGS?: string; AI_API_KEY?: string; DEV_NO_AUTH?: string }
+export type HookEnv = { DB: D1Database; HOOK_TARGETS?: string; HOOK_NOTIFY?: string; HOOK_SECRETS?: string; WATCHES?: string; SOURCES?: string; ACCESS_EVENT_CLIENTS?: string; AI_SETTINGS?: string; AI_API_KEY?: string; DEV_NO_AUTH?: string }
 
 type Secrets = HookDeps["secrets"]
 
@@ -44,6 +44,17 @@ function readTargets(text: string | undefined, allowHttp: boolean): Targets {
   )
 }
 
+// targets だけを空にして全部を止めたときに、tick と API が落ちないよう、宛先の無い既定の通知先は無いものとして扱う
+function readNotify(text: string | undefined, targets: Targets): Notify | null {
+  if (!text) return null
+  const parsed = parseJson(text)
+  if (!isObject(parsed) || parsed.kind !== "discord" || typeof parsed.target !== "string" || (parsed.site !== undefined && typeof parsed.site !== "string")) {
+    throw new Error('HOOK_NOTIFY は {"kind":"discord","target":"<宛先>"} の形の JSON にする')
+  }
+  if (!Object.hasOwn(targets, parsed.target)) return null
+  return { kind: "discord", target: parsed.target, ...(parsed.site === undefined ? {} : { site: parsed.site as string }) }
+}
+
 function readSecrets(text: string | undefined): Secrets {
   if (!text) return table([])
   const parsed = parseJson(text)
@@ -73,6 +84,7 @@ export function hookDeps(env: HookEnv, readers: Record<string, SourceReader>): H
   const mask = masker(Object.fromEntries([...Object.values(secrets), ...(env.AI_API_KEY ? [{ key: env.AI_API_KEY }] : [])].entries()))
   return {
     targets,
+    notify: readNotify(env.HOOK_NOTIFY, targets),
     secrets,
     readers,
     boundaries: sourceBoundaries(env),

@@ -194,7 +194,7 @@ describe("needsApproval", () => {
   const targets = { gate: { origin: "https://gate.example.com", approval: true }, open: { origin: "https://open.example.com", approval: false }, plain: { origin: "https://plain.example.com" } }
   test("Hook の policy.approval か、宛先の approval が true なら要る。Hook の側の false では、宛先の承認を外せない", () => {
     expect(
-      [definition("gate"), definition("gate", false), definition("open"), definition("open", true), definition("plain"), definition("plain", false), definition("missing")].map((d) => needsApproval(d, targets)),
+      [definition("gate"), definition("gate", false), definition("open"), definition("open", true), definition("plain"), definition("plain", false), definition("missing")].map((d) => needsApproval(d, targets, null)),
     ).toEqual([true, true, false, true, false, false, false])
   })
 })

@@ -1,5 +1,6 @@
 // GET /hooks: Hook の一覧。自動で止まったものを先に並べる（docs/design/phase-6-dashboard.md の3.2）
 import { defineHandler } from "void"
+import { NOTIFY_UNSET, targetOf } from "../../../src/core/hooks/notify"
 import { screenOf } from "../../../src/server/screen/context"
 import { hookState, readHookList, State, triggerText } from "../../../src/server/screen/hooks"
 import { pathTo } from "../../../src/server/screen/nav"
@@ -7,7 +8,7 @@ import { renderScreen } from "../../../src/server/screen/page"
 import { Time, Title } from "../../../src/server/screen/parts"
 
 export const GET = defineHandler(async (c) => {
-  const { exec, now } = screenOf(c)
+  const { exec, now, deps } = screenOf(c)
   const { hooks, proposals } = await readHookList(exec)
   return renderScreen(
     c,
@@ -70,7 +71,7 @@ export const GET = defineHandler(async (c) => {
                   <Title text={triggerText(hook.definition)} />
                 </td>
                 <td>
-                  <Title text={hook.definition.action.target} />
+                  <Title text={targetOf(hook.definition.action, deps.notify) ?? NOTIFY_UNSET} />
                 </td>
                 <td class="num" data-testid="runs" data-count={runs}>
                   実行{runs}

@@ -36,8 +36,11 @@ export type HttpAction = {
   acceptStatus?: number[]
   track?: Track
 }
+/** 設定の notify（既定の通知先）へ知らせる短い形。送る前に HttpAction に直す（notify.ts） */
+export type NotifyAction = { type: "notify"; content?: string }
+export type Action = HttpAction | NotifyAction
 export type Policy = { maxPerHour?: number; maxAttempts?: number; approval?: boolean; review?: boolean; cooldownMinutes?: number }
-export type HookDefinition = { name: string; trigger: Trigger; conditions: ConditionGroup[]; action: HttpAction; policy?: Policy }
+export type HookDefinition = { name: string; trigger: Trigger; conditions: ConditionGroup[]; action: Action; policy?: Policy }
 
 export type Hook = {
   id: string
@@ -96,9 +99,13 @@ export type SourceReader = {
 
 /** approval が true の宛先へは、人の承認なしに送らない */
 export type Targets = Record<string, { origin: string; approval?: boolean }>
+/** 既定の通知先。target は targets の名前。site は user-agent に入れる自分の URL */
+export type Notify = { kind: "discord"; target: string; site?: string }
 
 export type HookDeps = {
   targets: Targets
+  /** 無いか null なら、設定に notify が無いか、その宛先が targets に無い */
+  notify?: Notify | null
   secrets: Record<string, Record<string, string>>
   readers: Record<string, SourceReader>
   boundaries: Boundaries

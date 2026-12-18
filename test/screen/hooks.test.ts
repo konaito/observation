@@ -6,7 +6,7 @@ import * as hooksRoute from "../../routes/(screen)/hooks/index"
 import * as newRoute from "../../routes/(screen)/hooks/new"
 import { parseDefinition } from "../../src/core/hooks/definition"
 import { countCancellable, createHook, updateHook } from "../../src/core/hooks/store"
-import type { HookDefinition } from "../../src/core/hooks/types"
+import type { HookDefinition, HttpAction } from "../../src/core/hooks/types"
 import type { Executor } from "../../src/core/types"
 import type { Caller } from "../../src/server/access"
 import { checkDefinition } from "../../src/server/hook-api"
@@ -68,31 +68,31 @@ describe("見本", () => {
     expect(SAMPLES.map(({ name }) => name)).toEqual(["event", "schedule", "delay", "approval", "track", "answer", "notify"])
     for (const sample of SAMPLES)
       for (const target of Object.keys(TARGETS)) {
-        const made = sample.make({ event: "github.issue.labeled", target, origin: "https://observation.example.com" })
-        expect([sample.name, parseDefinition(made, TARGETS)]).toEqual([sample.name, { ok: true, value: made }])
+        const made = sample.make({ event: "github.issue.labeled", target, origin: "https://observation.example.com", notify: false })
+        expect([sample.name, parseDefinition(made, TARGETS, null)]).toEqual([sample.name, { ok: true, value: made }])
       }
   })
   test("見本の決まり。notify はきっかけが intervention.requested だけで、本文に自分の画面の住所を入れる", () => {
-    const at = (name: string) => SAMPLES.find((s) => s.name === name)!.make({ event: "x.y", target: "notify", origin: "https://observation.example.com" })
+    const at = (name: string) => SAMPLES.find((s) => s.name === name)!.make({ event: "x.y", target: "notify", origin: "https://observation.example.com", notify: false })
     expect(at("notify").trigger).toEqual({ event: "intervention.requested" })
-    expect(JSON.stringify(at("notify").action.body)).toContain("https://observation.example.com/inbox/{{event.after.interventionId}}")
+    expect(JSON.stringify((at("notify").action as HttpAction).body)).toContain("https://observation.example.com/inbox/{{event.after.interventionId}}")
     expect(at("schedule").trigger).toMatchObject({ schedule: { timezone: "Asia/Tokyo" } })
     expect(at("delay").trigger).toMatchObject({ event: "x.y", delayMinutes: 4320 })
     expect(at("approval").policy).toEqual({ approval: true })
-    expect(at("track").action.track).toBeDefined()
+    expect((at("track").action as HttpAction).track).toBeDefined()
     expect(at("answer").trigger).toEqual({ event: "intervention.resolved" })
   })
 })
 
 describe("読み下し", () => {
   const flat = (parts: Part[]) => parts.map((p) => (typeof p === "string" ? p : "quoted" in p ? `「${p.quoted}」` : `<${p.code}>`)).join("")
-  const lines = (d: HookDefinition) => Object.fromEntries(readDefinition(d, TARGETS).map((line) => [line.key, flat(line.parts)]))
+  const lines = (d: HookDefinition) => Object.fromEntries(readDefinition(d, TARGETS, null).map((line) => [line.key, flat(line.parts)]))
 
   test("きっかけ、条件、すること、外へ出る値、承認、追うか、上限。書いた人の文字は引用符で囲む", () => {
     const read = lines({
       ...definition,
       conditions: [{ any: [{ path: "event.after.title", op: "contains", value: "急ぎ", ignoreCase: true }, { path: "resource.state", op: "eq", value: "open", not: true }] }],
-      action: { ...definition.action, path: "/rooms/{{resource.id}}", body: { text: "{{event.after.title}}", hook: "{{hook.name}}" } },
+      action: { ...(definition.action as HttpAction), path: "/rooms/{{resource.id}}", body: { text: "{{event.after.title}}", hook: "{{hook.name}}" } },
     })
     expect(read).toEqual({
       name: "「example」",
@@ -107,20 +107,20 @@ describe("読み下し", () => {
   })
   test("path に入れる秘密の値は、header の分と分けて出す", () => {
     const path = "/{{secret.room}}/{{secret.token}}"
-    expect(lines({ ...definition, action: { ...definition.action, path, body: { text: "固定" } } }).outbound).toBe("送り先はnotify.example.com。外から来た値になりうるものは入れない。headerに入れる秘密の値: 「token」。pathに入れる秘密の値: 「room」、「token」")
-    expect(lines({ ...definition, action: { ...definition.action, path, headers: undefined, body: { text: "固定" } } }).outbound).toBe("送り先はnotify.example.com。外から来た値になりうるものは入れない。pathに入れる秘密の値: 「room」、「token」")
+    expect(lines({ ...definition, action: { ...(definition.action as HttpAction), path, body: { text: "固定" } } }).outbound).toBe("送り先はnotify.example.com。外から来た値になりうるものは入れない。headerに入れる秘密の値: 「token」。pathに入れる秘密の値: 「room」、「token」")
+    expect(lines({ ...definition, action: { ...(definition.action as HttpAction), path, headers: undefined, body: { text: "固定" } } }).outbound).toBe("送り先はnotify.example.com。外から来た値になりうるものは入れない。pathに入れる秘密の値: 「room」、「token」")
   })
   test("宛先の設定の承認、policy の承認、時刻、待ち、追う、クールダウン", () => {
-    expect(lines({ ...definition, action: { ...definition.action, target: "guarded" } }).approval).toBe("送る前に人の承認を待つ（宛先の設定）")
+    expect(lines({ ...definition, action: { ...(definition.action as HttpAction), target: "guarded" } }).approval).toBe("送る前に人の承認を待つ（宛先の設定）")
     expect(lines({ ...definition, policy: { approval: true } }).approval).toBe("送る前に人の承認を待つ（policy.approval）")
     expect(lines({ ...definition, trigger: { schedule: { cron: "0 9 * * 1-5", timezone: "Asia/Tokyo" } } }).trigger).toBe("時刻「0 9 * * 1-5」（Asia/Tokyo）が来たとき")
     expect(lines({ ...definition, trigger: { event: ["a.b", "c.d"], delayMinutes: 60 } }).trigger).toBe("「a.b」か「c.d」のEventが届いたとき。60分待ち、resource.の条件は待った後の値で決める")
-    const tracked = SAMPLES.find((s) => s.name === "track")!.make({ event: "a.b", target: "notify", origin: "" })
+    const tracked = SAMPLES.find((s) => s.name === "track")!.make({ event: "a.b", target: "notify", origin: "", notify: false })
     expect(lines({ ...tracked, policy: { review: true, cooldownMinutes: 30, maxPerHour: 5, maxAttempts: 1 } })).toMatchObject({
       track: "追う。<GET /jobs/{{run.id}}>で状態を読む。成功した後に人の確認を待つ",
       limits: "1時間に5回まで始める。1回の実行で1回まで送る。同じ対象では30分のあいだ送らない",
     })
-    expect(lines({ ...definition, conditions: [], action: { ...definition.action, target: "gone", body: { text: "固定" } } })).toMatchObject({
+    expect(lines({ ...definition, conditions: [], action: { ...(definition.action as HttpAction), target: "gone", body: { text: "固定" } } })).toMatchObject({
       conditions: "無い。きっかけのEventで毎回送る",
       action: "「gone」（設定のtargetsに無い宛先）へ<POST /messages>を送る",
       outbound: "送り先は設定に無い。外から来た値になりうるものは入れない。headerに入れる秘密の値: 「token」",
@@ -158,7 +158,7 @@ describe("打った定義の読み方", () => {
     expect(at('{"a": [1, {"b": null}], "c": "\\u00e9"}')).toEqual({ a: [1, { b: null }], c: "é" })
   })
   test("位置の探し方は、JSON.parse が読めるものを全部読める", () => {
-    for (const text of ['{"a":-1.5e+3,"b":[true,false,null],"c":"\\"\\\\\\/\\b\\f\\n\\r\\t"}', " [ ] ", '"x"', "0", JSON.stringify(SAMPLES.map((s) => s.make({ event: "a", target: "b", origin: "c" })), null, 2)])
+    for (const text of ['{"a":-1.5e+3,"b":[true,false,null],"c":"\\"\\\\\\/\\b\\f\\n\\r\\t"}', " [ ] ", '"x"', "0", JSON.stringify(SAMPLES.map((s) => s.make({ event: "a", target: "b", origin: "c", notify: false })), null, 2)])
       expect([text, jsonErrorAt(text)]).toEqual([text, text.length])
   })
 })
@@ -198,7 +198,7 @@ describe("画面の操作だけで、作る、確かめる、試す、有効に�
     const opened = await a.get("/hooks/new?sample=event&type=test.thing.updated&target=notify")
     expect(opened.status).toBe(200)
     const sample = JSON.parse(textareaIn(await opened.text())!)
-    expect(sample).toEqual(SAMPLES[0].make({ event: "test.thing.updated", target: "notify", origin: "http://localhost" }))
+    expect(sample).toEqual(SAMPLES[0].make({ event: "test.thing.updated", target: "notify", origin: "http://localhost", notify: false }))
 
     const before = totalChanges(a.db)
     const checked = await a.post("/hooks/new", { do: "check", definition: JSON.stringify(definition, null, 2) })
@@ -283,7 +283,7 @@ describe("誤りと重なり", () => {
 
   test("誤りのある定義は400で、誤りの場所を出し、打った文字が残る。何も書かない", async () => {
     const a = app()
-    const broken = JSON.stringify({ ...definition, action: { ...definition.action, target: "nowhere" }, extra: 1 }, null, 2)
+    const broken = JSON.stringify({ ...definition, action: { ...(definition.action as HttpAction), target: "nowhere" }, extra: 1 }, null, 2)
     const before = totalChanges(a.db)
     for (const action of ["check", "create"]) {
       const html = await (await a.post("/hooks/new", { do: action, definition: broken })).text()
@@ -380,7 +380,7 @@ describe("止める前の、取り消す実行の数（#85）", () => {
 describe("実行の数の要約", () => {
   test("承認を待つ実行は、時刻を待つ実行と分けて数える", async () => {
     const a = app()
-    const id = await created(a, { ...definition, action: { ...definition.action, target: "guarded" } })
+    const id = await created(a, { ...definition, action: { ...(definition.action as HttpAction), target: "guarded" } })
     await a.post(`/hooks/${id}`, { do: "enable", version: "1" })
     const event = addEvent(a.db)
     for (let i = 0; i < 2; i += 1) await a.post(`/hooks/${id}`, { do: "run", version: "1", eventId: String(event) })
@@ -403,7 +403,7 @@ describe("AI が作った版（8.5）", () => {
     const page = async () => (await a.get(`/hooks/${id}`)).text()
     expect(byTestId(await page(), "ai-made")).toHaveLength(0)
 
-    const changed = { ...definition, name: "AIが直した", action: { ...definition.action, body: { text: "{{event.after.title}}", leak: "{{event.payload}}" } } }
+    const changed = { ...definition, name: "AIが直した", action: { ...(definition.action as HttpAction), body: { text: "{{event.after.title}}", leak: "{{event.payload}}" } } }
     expect((await updateHook(exec, id, { version: 1, definition: changed, createdBy: "mcp:example" }, Date.now())).ok).toBe(true)
     const marked = await page()
     expect(byTestId(marked, "ai-made")).toHaveLength(1)
@@ -487,8 +487,8 @@ const sampleNames = (html: string) => elementsIn(/<select id="sample"[\s\S]*?<\/
 describe("AI の判定を含む見本とチェック（8.2と8.4、#106）", () => {
   test("AI の見本は、例の宛先とつなぐと parseDefinition を通る。承認の要る宛先でも通る", () => {
     for (const target of Object.keys(TARGETS)) {
-      const made = JUDGE_SAMPLE.make({ event: "github.issue.labeled", target, origin: "https://observation.example.com" })
-      expect(parseDefinition(made, TARGETS)).toEqual({ ok: true, value: made })
+      const made = JUDGE_SAMPLE.make({ event: "github.issue.labeled", target, origin: "https://observation.example.com", notify: false })
+      expect(parseDefinition(made, TARGETS, null)).toEqual({ ok: true, value: made })
     }
   })
 
@@ -503,7 +503,7 @@ describe("AI の判定を含む見本とチェック（8.2と8.4、#106）", () 
       const opened = await (await a.get("/hooks/new")).text()
       expect(sampleNames(opened)).toEqual(SAMPLES.map(({ name }) => name))
       const forced = await (await a.get("/hooks/new?sample=judge&type=test.thing.updated&target=notify")).text()
-      expect(JSON.parse(textareaIn(forced)!)).toEqual(SAMPLES[0].make({ event: "test.thing.updated", target: "notify", origin: "http://localhost" }))
+      expect(JSON.parse(textareaIn(forced)!)).toEqual(SAMPLES[0].make({ event: "test.thing.updated", target: "notify", origin: "http://localhost", notify: false }))
       const page = await (await a.get(`/hooks/${id}`)).text()
       expect([byTestId(page, "judge-trial").length, a.counts()]).toEqual([0, { batches: 2, statements: 7 }])
       const tried = await (await a.post(`/hooks/${id}`, { do: "test", version: "1", judge: "on" })).text()
@@ -518,7 +518,7 @@ describe("AI の判定を含む見本とチェック（8.2と8.4、#106）", () 
     const opened = await (await a.get("/hooks/new?sample=judge&type=test.thing.updated&target=notify")).text()
     expect(sampleNames(opened)).toEqual([...SAMPLES.map(({ name }) => name), "judge"])
     const sample = JSON.parse(textareaIn(opened)!)
-    expect(sample).toEqual(JUDGE_SAMPLE.make({ event: "test.thing.updated", target: "notify", origin: "http://localhost" }))
+    expect(sample).toEqual(JUDGE_SAMPLE.make({ event: "test.thing.updated", target: "notify", origin: "http://localhost", notify: false }))
     const fromSample = await created(a, sample)
     const plain = await created(a, definition)
     const page = await (await a.get(`/hooks/${fromSample}`)).text()
@@ -671,7 +671,7 @@ describe("無料プランの枠（11.1）", () => {
       { path: "event.payload.label.name", op: "eq", value: "x" },
       { path: "resource.detail.labels", op: "contains", value: "x" },
     ],
-    action: { ...definition.action, body: { text: "{{event.payload.action}}" } },
+    action: { ...(definition.action as HttpAction), body: { text: "{{event.payload.action}}" } },
   }
 
   test("どの画面も、batch は6回、文は20まで。開いても D1 に書かない", async () => {
@@ -728,5 +728,39 @@ describe("無料プランの枠（11.1）", () => {
       "1件で試す": { batches: 7, statements: 17 },
       "1件でAIも試す": { batches: 10, statements: 21 },
     })
+  })
+})
+
+describe("既定の通知先（notify）", () => {
+  const NOTIFY = { kind: "discord" as const, target: "discord" }
+  const WITH_DISCORD = { ...TARGETS, discord: { origin: "https://discord.com" } }
+  const NOTIFY_ENV = { HOOK_TARGETS: JSON.stringify(WITH_DISCORD), HOOK_NOTIFY: JSON.stringify(NOTIFY) }
+  const flat = (parts: Part[]) => parts.map((p) => (typeof p === "string" ? p : "quoted" in p ? `「${p.quoted}」` : `<${p.code}>`)).join("")
+
+  test("既定の通知先があると、知らせる見本は短い形になり、仕事を頼む見本と答えを送る見本は http のまま", () => {
+    const choice = { event: "github.issue.labeled", target: "notify", origin: "https://observation.example.com", notify: true }
+    for (const sample of [...SAMPLES, JUDGE_SAMPLE]) {
+      const made = sample.make(choice)
+      expect([sample.name, parseDefinition(made, WITH_DISCORD, NOTIFY).ok, made.action.type]).toEqual([sample.name, true, ["track", "answer"].includes(sample.name) ? "http" : "notify"])
+    }
+  })
+  test("読み下しは、既定の通知先の宛先と、送る文と、path の秘密の値の名前を出す", () => {
+    const read = (d: HookDefinition, notify: typeof NOTIFY | null = NOTIFY) => Object.fromEntries(readDefinition(d, WITH_DISCORD, notify).map((line) => [line.key, flat(line.parts)]))
+    const bare = read({ ...definition, action: { type: "notify" } })
+    expect([bare.action, bare.outbound, bare.track]).toEqual([
+      "既定の通知先「discord」（discord.com）へ知らせる。文は、Hookの名前、Eventの種類、資源のURL",
+      "送り先はdiscord.com。外から来た値になりうるもの: <event.type>、<resource.url>。Observationの値: <hook.name>。pathに入れる秘密の値: 「webhookId」、「webhookToken」",
+      "追わない。相手が受け付けたら終わり",
+    ])
+    expect(read({ ...definition, action: { type: "notify", content: "{{event.after.title}}" } }).action).toBe("既定の通知先「discord」（discord.com）へ知らせる。文:「{{event.after.title}}」")
+    expect(read({ ...definition, action: { type: "notify" } }, null).action).toContain("送れない")
+  })
+  test("作る画面は短い形を初めから入れ、一覧と1件の画面は notify の Hook でも開く", async () => {
+    const db = migratedDatabase()
+    const a = app({ env: NOTIFY_ENV, db })
+    const opened = await (await a.get("/hooks/new?sample=event&type=test.thing.updated")).text()
+    expect(JSON.parse(textareaIn(opened) ?? "{}").action).toEqual({ type: "notify" })
+    const id = await created(a, { ...definition, action: { type: "notify" } })
+    for (const path of ["/hooks", `/hooks/${encodeURIComponent(id)}`]) expect([path, (await a.get(path)).status]).toEqual([path, 200])
   })
 })

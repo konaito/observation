@@ -39,7 +39,7 @@ const samplesOf = (screen: Screen): Sample[] => samplesFor(screen.deps.judge != 
 function filled(c: Context, screen: Screen, pick: Picked, choices: Choices): HookDefinition {
   if (pick.sample.startsWith(COPY) && choices.copied) return { ...choices.copied, name: `${choices.copied.name}の写し` }
   const sample = samplesOf(screen).find(({ name }) => name === pick.sample) ?? SAMPLES[0]
-  const made = sample.make({ event: pick.type, target: pick.target, origin: new URL(c.req.url).origin })
+  const made = sample.make({ event: pick.type, target: pick.target, origin: new URL(c.req.url).origin, notify: screen.deps.notify != null })
   const resourceId = choices.event?.resourceId ?? null
   return sample.choosesEvent && resourceId !== null ? { ...made, conditions: [{ path: "event.resourceId", op: "eq", value: resourceId }, ...made.conditions] } : made
 }
@@ -145,7 +145,7 @@ async function page(c: Context, screen: Screen, choices: Choices, typed: Typed, 
 
 const checkedOf = (reply: Reply, screen: Screen): Checked => {
   const definition = reply.body.definition as HookDefinition
-  return { definition, lines: readDefinition(definition, screen.deps.targets), results: reply.body.results as TryResult[] }
+  return { definition, lines: readDefinition(definition, screen.deps.targets, screen.deps.notify), results: reply.body.results as TryResult[] }
 }
 
 const problemsOf = (reply: Reply) => typedProblems((reply.body.details as Problem[] | undefined) ?? [])
