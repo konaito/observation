@@ -25,7 +25,8 @@ const keysOf = (value: unknown): unknown => (Array.isArray(value) ? value.map(ke
 
 for (const name of ["README.md", "README.ja.md"]) {
   const examples = jsonExamples(`${root}/${name}`)
-  const isSettings = ({ value }: Example) => Object.keys(value).length > 0 && Object.keys(value).every((key) => SETTINGS.includes(key))
+  // HOOK_SECRETS の例も、宛先の名前に notify を使う。設定の notify には kind がある
+  const isSettings = ({ value }: Example) => Object.keys(value).length > 0 && Object.keys(value).every((key) => SETTINGS.includes(key)) && (value.notify === undefined || Object.hasOwn(value.notify, "kind"))
   const targets: Record<string, { origin: string; approval?: boolean }> = Object.assign({}, ...examples.filter(isSettings).map((e) => e.value.targets ?? {}))
   const notify = examples.filter(isSettings).map((e) => e.value.notify).find((n) => n !== undefined) ?? null
   const isSecrets = ({ value }: Example) => Object.keys(value).every((key) => Object.hasOwn(targets, key))
