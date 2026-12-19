@@ -13,13 +13,14 @@ const byIssue = new Map<string, any>()
 const runs = new Map<string, any>()
 let seq = 0
 
-// 応え方が step か ask の run は、Hook が読むたびに進む。画面（/item）の読み直しでは進めない
+// 応え方が step、ask、fail の run は、Hook が読むたびに進む。画面（/item）の読み直しでは進めない
 function advance(run: any) {
   const pr = { state: "done", prNumber: 99, prUrl: `https://github.com/${run.repo}/pull/99` }
   const mode = run.repo.split("-").pop()
   if (run.answers) Object.assign(run, pr)
   else if (mode === "step") Object.assign(run, run.state === "queued" ? { state: "running" } : pr)
   else if (mode === "ask") Object.assign(run, { state: "failed", error: { kind: "needs-input", message: "A と B のどちらにするか" } })
+  else if (mode === "fail") Object.assign(run, { state: "failed", error: { kind: "exit", message: "終了コード 1" } })
 }
 
 function newRun(repo: string, issue: number) {

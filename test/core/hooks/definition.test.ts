@@ -276,6 +276,45 @@ describe("policy の承認、確認、クールダウンの検査", () => {
     expect(errorsOf({ policy: { review: true } })).toContainEqual({ path: "policy.review", message: "action.track の無い定義には書けない" })
     expect(checked({ policy: { review: false } })).toEqual([])
   })
+
+  test("stopOnRunFailures は true か false で、true は track の無い定義では断る", () => {
+    for (const value of [true, false]) expect(checked({ policy: { stopOnRunFailures: value } }, { track })).toEqual([])
+    for (const value of ["true", 1, null]) expect(checked({ policy: { stopOnRunFailures: value } }, { track })).toEqual(["policy.stopOnRunFailures"])
+    expect(errorsOf({ policy: { stopOnRunFailures: true } })).toContainEqual({ path: "policy.stopOnRunFailures", message: "action.track の無い定義には書けない" })
+    expect(checked({ policy: { stopOnRunFailures: false } })).toEqual([])
+  })
+
+  test("時刻で決まった命令の run を頼み、run の失敗で止める定義が通る", () => {
+    const scheduledRun = {
+      name: "日報の送信の回",
+      trigger: { schedule: { cron: "0 10,20 * * *", timezone: "Asia/Tokyo" } },
+      conditions: [],
+      action: {
+        type: "http",
+        target: "runner",
+        method: "POST",
+        path: "/api/runs",
+        headers: {
+          "cf-access-client-id": "{{secret.clientId}}",
+          "cf-access-client-secret": "{{secret.clientSecret}}",
+          authorization: "Bearer {{secret.token}}",
+          "accept-language": "ja",
+          "idempotency-key": "{{event.deduplicationKey}}",
+        },
+        body: { repo: "example/report", task: "send", source: "observation-schedule" },
+        acceptStatus: [409],
+        track: {
+          id: "run.id",
+          path: "/api/runs/{{run.id}}",
+          state: ["run.error.kind", "run.state"],
+          states: { queued: ["queued"], running: ["starting", "running"], succeeded: ["done"], failed: ["failed"], cancelled: ["cancelled"] },
+          error: "run.error.message",
+        },
+      },
+      policy: { maxPerHour: 2, stopOnRunFailures: true },
+    }
+    expect(parseDefinition(scheduledRun, { runner: { origin: "https://runner.example.com" } }, null)).toEqual({ ok: true, value: scheduledRun as never })
+  })
 })
 
 describe("AI が真偽を答える条件（judge）の検査", () => {

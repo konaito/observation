@@ -3,7 +3,7 @@
 # 版を一時ディレクトリに出し、空の D1、偽の Yonabe、偽の Cloudflare Access、偽の宛先、開発サーバーを立て、webhook と API と tick で動かす。
 # 流すのは executions-drive.ts、判定は executions-check.ts。Hook の定義は README.ja.md の例をそのまま使う。
 set -euo pipefail
-SCENES="result chain question review recheck race access limits"
+SCENES="result chain question review recheck race access limits runfail"
 MOVE="move"
 usage() {
   echo "usage: executions-local.sh [--only <場面>[,<場面>…]] [版]"

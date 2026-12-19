@@ -1171,6 +1171,12 @@ describe.each([
     }
   })
 
+  test("期限切れの Event を書く文は、期限の来た行を送る時刻の範囲で引き、元の Event と版は主キーで引く", async () => {
+    const plan = planOf(db, first(await flowing(), "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)\nSELECT 'execution', 'execution.expired'"))
+    expect(plan.filter((d) => d.startsWith("SCAN "))).toEqual([])
+    expect(plan.find((d) => d.startsWith("SEARCH e "))).toMatch(/USING INDEX executions_(active_idx|hook_active_idx) \(.*due_at<\?\)$/)
+  })
+
   test("止め置いた行を戻す文は、その Hook の行を送る時刻の範囲で引き、並べ替えない", async () => {
     const plan = planOf(db, first(await releasing(), "UPDATE executions SET due_at = ?2"))
     expect(plan.filter((d) => d.startsWith("SEARCH") || d.includes("TEMP B-TREE"))).toEqual([

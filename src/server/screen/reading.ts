@@ -1,6 +1,6 @@
 // Hook の定義の読み下しと、版の値の差（docs/design/phase-6-dashboard.md の8.3と8.5）。D1 に触らない
 import { DEFAULT_MAX_ATTEMPTS } from "../../core/hooks/dispatch"
-import { HOURLY_DEFAULT } from "../../core/hooks/send"
+import { HOURLY_DEFAULT, STOP_AFTER_FAILURES } from "../../core/hooks/send"
 import { isNotify, NOTIFY_UNSET, notifyHttp, targetOf } from "../../core/hooks/notify"
 import { actionPaths, isSecret, secretNames } from "../../core/hooks/template"
 import type { Condition, HookDefinition, HttpAction, Notify, Op, Targets } from "../../core/hooks/types"
@@ -110,7 +110,7 @@ export function readDefinition(definition: HookDefinition, targets: Targets, not
     {
       key: "track",
       label: "終わりまで追う",
-      parts: action?.track ? ["追う。", { code: `GET ${action.track.path}` }, "で状態を読む", ...(policy.review === true ? ["。成功した後に人の確認を待つ"] : [])] : ["追わない。相手が受け付けたら終わり"],
+      parts: action?.track ? ["追う。", { code: `GET ${action.track.path}` }, "で状態を読む", ...(policy.review === true ? ["。成功した後に人の確認を待つ"] : []), ...(policy.stopOnRunFailures === true ? [`。仕事が${STOP_AFTER_FAILURES}回続けて失敗したらHookを止める`] : [])] : ["追わない。相手が受け付けたら終わり"],
     },
     {
       key: "limits",

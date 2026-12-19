@@ -120,6 +120,7 @@ describe("読み下し", () => {
       track: "追う。<GET /jobs/{{run.id}}>で状態を読む。成功した後に人の確認を待つ",
       limits: "1時間に5回まで始める。1回の実行で1回まで送る。同じ対象では30分のあいだ送らない",
     })
+    expect(lines({ ...tracked, policy: { stopOnRunFailures: true } }).track).toBe("追う。<GET /jobs/{{run.id}}>で状態を読む。仕事が3回続けて失敗したらHookを止める")
     expect(lines({ ...definition, conditions: [], action: { ...(definition.action as HttpAction), target: "gone", body: { text: "固定" } } })).toMatchObject({
       conditions: "無い。きっかけのEventで毎回送る",
       action: "「gone」（設定のtargetsに無い宛先）へ<POST /messages>を送る",

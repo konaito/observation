@@ -74,7 +74,15 @@ const missing = (c: Context) =>
     </div>,
   )
 
-const stoppedWhy = (data: Data) => (data.hook.stoppedReason === "consecutive_failures" ? `${data.hook.consecutiveFailures}回続けて失敗した` : data.hook.stoppedReason === "hourly_limit" ? "1時間の上限に達した" : (data.hook.stoppedReason ?? ""))
+const STOPPED_WHY: Record<string, (failures: number) => string> = {
+  consecutive_failures: (failures) => `${failures}回続けて失敗した`,
+  consecutive_run_failures: (failures) => `頼んだ仕事が${failures}回続けて失敗した`,
+  hourly_limit: () => "1時間の上限に達した",
+}
+const stoppedWhy = ({ hook }: Data) => {
+  const reason = hook.stoppedReason ?? ""
+  return Object.hasOwn(STOPPED_WHY, reason) ? STOPPED_WHY[reason](hook.consecutiveFailures) : reason
+}
 
 const Stopped: FC<{ data: Data }> = ({ data }) => {
   const failed = data.executions.find((execution) => execution.status === "failed")

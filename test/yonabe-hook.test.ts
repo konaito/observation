@@ -258,6 +258,7 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     }
     expect(await at(() => addHook({ enabled: 0, stoppedReason: "consecutive_failures" }))).toEqual({ state: "stopped", text: "Hook が止まっている（3件続けて失敗）" })
     expect(await at(() => addHook({ enabled: 0, stoppedReason: "hourly_limit" }))).toEqual({ state: "stopped", text: "Hook が止まっている（1時間の上限）" })
+    expect(await at(() => addHook({ enabled: 0, stoppedReason: "consecutive_run_failures" }))).toEqual({ state: "stopped", text: "Hook が止まっている（頼んだ仕事が3件続けて失敗）" })
     expect(await at(() => addHook({ enabled: 0 }))).toEqual({ state: "stopped", text: "Hook が止まっている" })
     expect(await at(() => {})).toEqual({ state: "no-hook", text: `Hook ${HOOK} が無い` })
     expect(await at(() => addHook({ afterEventId: 5 }))).toEqual({ state: "before-hook", text: "Hook を有効にする前のラベル" })

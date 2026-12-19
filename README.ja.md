@@ -699,6 +699,7 @@ api "hooks/$HOOK" -X DELETE
 | `action.track` | 追わない | 頼んだ仕事が終わるまで、相手のAPIで状態を読みます。[頼んだ仕事の結果を読む](#頼んだ仕事の結果を読む)を見てください |
 | `policy.approval` | `false` | `true`にすると、送る前に人の承認を待ちます。[人の承認、確認、答えを待つ](#人の承認確認答えを待つ)を見てください |
 | `policy.review` | `false` | `true`にすると、頼んだ仕事が成功した後に、人の確認を待ちます。`action.track`が要ります |
+| `policy.stopOnRunFailures` | `false` | `true`にすると、頼んだ仕事が3件続けて失敗したときもHookを止めます。`action.track`が要ります。[頼んだ仕事の失敗で止める](#頼んだ仕事の失敗で止める)を見てください |
 | `policy.cooldownMinutes` | なし | 1から1440までの分数。同じissueなどの同じ対象でこのHookが動いてから、この時間の中に起きた次のイベントでは送りません。後の分は`skipped`として残ります。自分で呼ぶ`run`には当てはめません |
 
 [AIの判定](#aiの判定)の条件のあるHookでは、`policy.cooldownMinutes`を次のように数えます。
@@ -718,6 +719,7 @@ api "hooks/$HOOK" -X DELETE
 | `watch.changed` | [`watches`](#hookのためのキー)のURLの中身が変わったとき |
 | `hook.stopped` | Hookが[自動で止まった](#止まるときと止まったことの知らせ)とき |
 | `execution.succeeded`、`execution.failed`、`execution.cancelled`、`execution.needs_input`、`execution.unknown` | `track`のあるHookが頼んだ[仕事が終わったか、止まった](#頼んだ仕事の結果を読む)とき |
+| `execution.expired` | `track`の無いHookの実行が、送る前に待つ間（429、送り直し、承認、AIの判定）に期限を過ぎたとき。`track`のあるHookでは`execution.failed`になります |
 | `intervention.requested`、`intervention.resolved`、`intervention.expired` | [人の番](#人の承認確認答えを待つ)が来たとき、人が答えたとき、答えの無いまま7日たったとき |
 | 自分で決めた名前 | [`/api/events`](#自分の道具からイベントを送る)に送ったとき |
 
@@ -998,9 +1000,10 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 | つながらない、10秒で終わらない、408、5xx | 1分後と、その5分後にもう一度送ります |
 | 3xx、ほかの4xx | 送り直さずに失敗にします |
 
-次の2つのとき、Hookは自動で止まり、待っている実行を取り消します。
+次の3つのとき、Hookは自動で止まり、待っている実行を取り消します。
 
 - 実行が3件続けて失敗したとき。`stoppedReason`は`consecutive_failures`です
+- `policy.stopOnRunFailures`が`true`のHookで、頼んだ仕事が3件続けて失敗したとき。`stoppedReason`は`consecutive_run_failures`です。[頼んだ仕事の失敗で止める](#頼んだ仕事の失敗で止める)を見てください
 - 1時間の上限を超えて送ろうとしたとき。`stoppedReason`は`hourly_limit`です
 
 原因を直したら、`{"version": ..., "enabled": true}`で有効に戻します。止まっていた間のイベントでは動きません。要る分は`retry`か`run`で送ります。
@@ -1028,6 +1031,49 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 ```
 
 `HOOK_SECRETS`の形が違うときは、毎分の処理の全体が止まり、このHookも動きません。`GET /api/hooks`の`tick.lastError`で分かります。
+
+#### 頼んだ仕事の失敗で止める
+
+`track`のあるHookでは、相手が要求を受け付ければ、その後で仕事が失敗しても、上の失敗には数えません。相手が毎回受け付けてから仕事が失敗すると、Hookは止まらず、`execution.failed`が回ごとにできるだけです。`policy.stopOnRunFailures`を`true`にすると、頼んだ仕事の結果も数えます。
+
+- `execution.failed`と`execution.unknown`で1つ足し、`execution.succeeded`で0に戻します。`execution.cancelled`と`execution.needs_input`では変えません
+- 送った要求の失敗も、これまでどおり1つ足します。要求が受け付けられただけでは0に戻しません
+- 期限が切れて送れなかった実行は数えません。429で待つ間を失敗に数えないのと同じです
+- 2つの実行が同じ仕事を読んだときは、1回だけ数えます。`acceptStatus`に409を入れ、相手が動いている仕事を返したときに起きます
+
+次は、毎日10時と20時に相手の`POST /api/runs`で決まった仕事を頼み、仕事が3回続けて失敗したら止まる例です。宛先は設定の`targets`に足します。
+
+```json
+"targets": { "jobs": { "origin": "https://jobs.example.com" } }
+```
+
+```json
+{
+  "definition": {
+    "name": "毎日の報告",
+    "trigger": { "schedule": { "cron": "0 10,20 * * *", "timezone": "Asia/Tokyo" } },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "jobs",
+      "method": "POST",
+      "path": "/api/runs",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "task": "report" },
+      "acceptStatus": [409],
+      "track": {
+        "id": "run.id",
+        "path": "/api/runs/{{run.id}}",
+        "state": "run.state",
+        "states": { "queued": ["queued"], "running": ["running"], "succeeded": ["done"], "failed": ["failed"], "cancelled": ["cancelled"] },
+        "error": "run.error.message"
+      }
+    },
+    "policy": { "maxPerHour": 2, "stopOnRunFailures": true }
+  },
+  "enabled": true
+}
+```
 
 自分で止めるときは、次のどちらかにします。
 
@@ -1059,7 +1105,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 - **差し込む値は、ほかの人が書いた文章です。** 公開のリポジトリでは、誰でもissueの題と本文を書けます。相手がAIなら、指示として読まれないよう、`body`の中で自分の指示とは別のキーに入れます。例は`{"instruction": "要約する", "untrusted_title": "{{event.after.title}}"}`です。条件で、`event.payload.sender.login`を自分に絞ることもできます
 - **ほかの人が書けた値の位置は、`x-observation-untrusted`のheaderで分かります。** `body`に差し込んだ値のうち、ほかの人が中身を決められたものの位置が、`/untrusted_title,/context/log`のように`,`区切りで入ります。位置の書き方はJSON Pointer（RFC 6901）で、各段は`encodeURIComponent`を通してあります。値が空なら、`body`の全体がそうです。相手がAIなら、この位置の値を指示と分けて渡してください。そういう値が1つも無い要求には、このheaderが付きません。`path`と`headers`に差し込んだ値は、ここに入りません。GitHubの値では、番号、ID、`action`、`repository.full_name`、`sender.login`などを除く、`event.payload`の全部と、題とラベルが入ります。`watches`と`/api/events`から来た値は、全部が入ります
 - **同じ要求が2回届くことがあります。** 相手が受け取った後、応答に10秒より長くかかったときや、こちらが結果を書けなかったときです。送り直しでも変わらない`idempotency-key`のheaderを付けるので、相手はこれで見分けられます。2回届くと困るなら、`policy.maxAttempts`を1にします
-- **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです
+- **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです。送る前に待つ間に期限が切れた実行は、`track`のあるHookでは`execution.failed`（`event.after.status`が`expired`）、無いHookでは`execution.expired`のイベントになります。届いた時点で24時間を過ぎていたイベントの実行は、`track`の無いHookではイベントになりません
 - **`scripts/backfill-core.ts`を流すと、Hookが動くことがあります。** 24時間以内に届き、まだ共通の形の表に無かったイベントがあれば、有効なHookが送ります。困るときは、先にHookを止めてください。`scripts/backfill-items.ts`が足すissueでは動きません
 
 ## Source

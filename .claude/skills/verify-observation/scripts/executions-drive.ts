@@ -1,7 +1,7 @@
 // executions-local.sh が場面ごとに呼ぶ。webhook、API、tick、人とトークンの答えを送り、起きたことを facts.json に書く。良し悪しは executions-check.ts が決める。
 // 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> bun executions-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
 import { readFileSync } from "node:fs"
-import { accessHeaders, addHook, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, HOUR, must, one, out, patch, person, play, refusal, rest, retire, rows, run, scene, settle, statuses, tick, ticks, token, unread, until, webhook, WEBHOOK_SECRET, type Answer, type Facts, type Issue, type Row } from "./drive-lib"
+import { accessHeaders, ACTIVE, addHook, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, HOUR, must, one, out, patch, person, play, refusal, rest, retire, rows, run, scene, settle, statuses, tick, ticks, token, unread, until, webhook, WEBHOOK_SECRET, type Answer, type Facts, type Issue, type Row } from "./drive-lib"
 import { readmeHook as readme } from "./readme-json"
 
 const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "" } = process.env
@@ -36,6 +36,13 @@ const seen = (): Seen[] =>
     .map((line) => JSON.parse(line))
 const posts = (key: string) => seen().filter((c) => c.method === "POST" && c.path === "/api/runs" && c.key === key)
 const postsTo = (repo: string) => seen().filter((c) => c.method === "POST" && c.body?.repo === `example/${repo}`)
+const atAttr = async (path: string, selector: string, name: string): Promise<string | null> => {
+  let value: string | null = null
+  const res = await fetch(`${base}${path}`)
+  if (res.status !== 200) throw new Error(`${path} が ${res.status}`)
+  await new HTMLRewriter().on(selector, { element: (e) => void (value = e.getAttribute(name)) }).transform(res).text()
+  return value
+}
 const runsOf = async (repo: string): Promise<Row[]> => ((await (await fetch(`${YONABE_AT}/api/runs?repo=example/${repo}`)).json()) as { runs: Row[] }).runs
 const told = () => callsOf("dest", "/messages").map((c) => JSON.parse(c.raw))
 
@@ -346,6 +353,70 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     clear(hook.id)
   },
 
+  async runfail(f) {
+    const tell = await addHook(readme(TELL_STOP))
+    const expiredPath = "/runfail-expired/ok"
+    const tellExpired = await addHook({
+      name: "期限切れを知らせる",
+      trigger: { event: "execution.expired" },
+      conditions: [],
+      action: { type: "http", target: "notify", method: "POST", path: expiredPath, headers: { authorization: "Bearer {{secret.token}}" }, body: { hookName: "{{event.after.hookName}}", status: "{{event.after.status}}" } },
+      policy: { maxPerHour: 50 },
+    })
+    const asking = readme(ASK_YONABE)
+    const hook = await addHook({ ...asking, name: "runfail", policy: { ...asking.policy, stopOnRunFailures: true } })
+    const seq: Row[] = []
+    for (const mode of ["fail", "fail", "done", "fail", "fail", "fail"]) {
+      const { eventId } = await label(`runfail-${mode}`)
+      await settle(hook.id)
+      const id = `${hook.id}:${eventId}`
+      await follow(hook.id, id)
+      const row = hookRow(hook.id)
+      seq.push({ mode, runState: (await shown(id)).runState, failures: row.consecutive_failures, enabled: row.enabled })
+    }
+    await settle(tell.id)
+    await ticks(2)
+    const after = await label("runfail-fail")
+    const shownHook = (await must("GET", `/api/hooks/${hook.id}`)).hook
+    const stopped = rows("SELECT after FROM observation_events WHERE type = 'hook.stopped' AND resource_id = ?", `hook:${hook.id}`).map((e) => JSON.parse(e.after))
+    const lastId = executions(hook.id).at(-1)?.id
+
+    const slow = await addHook({
+      name: "runfail-429",
+      trigger: { event: "github.issue.created" },
+      conditions: [{ path: "event.payload.repository.full_name", op: "eq", value: "example/runfail-429" }],
+      action: { type: "http", target: "notify", method: "POST", path: "/runfail/s429", headers: { authorization: "Bearer {{secret.token}}" }, body: { text: "{{event.after.title}}" } },
+      policy: { maxPerHour: 10 },
+    })
+    const opened = await webhook({ repo: "example/runfail-429" })
+    await tick()
+    const limited = statuses(slow.id)
+    // 24時間を待つ代わりに、期限を過ぎた行にする
+    run(`UPDATE executions SET due_at = ?1, expires_at = ?1 WHERE hook_id = ?2 AND ${ACTIVE}`, Date.now() - 1, slow.id)
+    await tick()
+    await settle(tellExpired.id)
+    await ticks(2)
+    const slowId = `${slow.id}:${opened.eventId}`
+    Object.assign(f, {
+      seq,
+      row: (({ enabled, consecutive_failures, stopped_reason }) => ({ enabled, consecutive_failures, stopped_reason }))(hookRow(hook.id)),
+      api: { enabled: shownHook.enabled, stoppedReason: shownHook.stoppedReason, consecutiveFailures: shownHook.consecutiveFailures },
+      stopped: stopped.map(({ reason, consecutiveFailures, executionId, errorCode, name }) => ({ reason, consecutiveFailures, executionId, errorCode, name })),
+      lastId,
+      afterStop: { label: after.eventId !== null, made: executions(hook.id).length },
+      told: told().filter((m) => typeof m.text === "string" && m.text.startsWith("Hookが止まった") && m.hookId === hook.id).map((m) => m.text),
+      screen: { list: await atAttr("/hooks", `tr[data-id="${hook.id}"]`, "data-state"), detail: await atAttr(`/hooks/${hook.id}`, '[data-testid="stopped"]', "data-reason") },
+      expired: {
+        limited,
+        statuses: statuses(slow.id),
+        events: eventsFrom(slowId).map((e) => ({ type: e.type, depth: e.depth, status: e.after.status, hookName: e.after.hookName, responseStatus: e.after.responseStatus })),
+        failedEvents: rows("SELECT 1 FROM observation_events WHERE type = 'execution.failed' AND cause_execution_id = ?", slowId).length,
+        told: callsOf("dest", expiredPath).map((c) => JSON.parse(c.raw)),
+      },
+    })
+    clear(hook.id, tell.id, tellExpired.id, slow.id)
+  },
+
   async "move:now"(f) {
     const first = await label("move")
     keep(f, "now", "move", first)
@@ -495,7 +566,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.early.posts = posts(f.early.delivery).length
     await count(f)
     f.orphans = seen().filter((c) => c.method === "POST" && c.path === "/api/runs" && c.key === null).length
-    f.stops = told().filter((m) => m.text.startsWith("Hookが止まった")).length
+    f.stops = told().filter((m) => m.text.startsWith("Hookが止まった") && m.hookId === f.hook).length
     clear(f.hook, ...f.tells)
   },
 }

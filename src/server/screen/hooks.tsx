@@ -169,6 +169,7 @@ export function hookState(hook: Hook, now: number): HookState {
   if (hook.enabled && hook.pausedUntil !== null && hook.pausedUntil > now) return { key: "paused", word: "429で待っている", until: hook.pausedUntil }
   if (hook.enabled) return { key: "enabled", word: "動いている", tone: "good" }
   if (hook.stoppedReason === "consecutive_failures") return { key: "auto-stopped", word: `止まっている（${hook.consecutiveFailures}回続けて失敗）`, tone: "bad" }
+  if (hook.stoppedReason === "consecutive_run_failures") return { key: "auto-stopped", word: `止まっている（頼んだ仕事が${hook.consecutiveFailures}回続けて失敗）`, tone: "bad" }
   if (hook.stoppedReason === "hourly_limit") return { key: "auto-stopped", word: "止まっている（1時間の上限）", tone: "bad" }
   if (hook.stoppedReason !== null) return { key: "auto-stopped", word: `止まっている（${hook.stoppedReason}）`, tone: "bad" }
   return { key: "stopped", word: "止まっている" }

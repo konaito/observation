@@ -39,7 +39,7 @@ export type HttpAction = {
 /** 設定の notify（既定の通知先）へ知らせる短い形。送る前に HttpAction に直す（notify.ts） */
 export type NotifyAction = { type: "notify"; content?: string }
 export type Action = HttpAction | NotifyAction
-export type Policy = { maxPerHour?: number; maxAttempts?: number; approval?: boolean; review?: boolean; cooldownMinutes?: number }
+export type Policy = { maxPerHour?: number; maxAttempts?: number; approval?: boolean; review?: boolean; cooldownMinutes?: number; stopOnRunFailures?: boolean }
 export type HookDefinition = { name: string; trigger: Trigger; conditions: ConditionGroup[]; action: Action; policy?: Policy }
 
 export type Hook = {

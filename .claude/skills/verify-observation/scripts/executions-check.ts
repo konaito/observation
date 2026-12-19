@@ -53,6 +53,13 @@ check("limits", "1回の tick で送るのは SENDS_PER_TICK 件まで。残り�
 check("limits", "1回の tick で状態を読むのは CHECKS_PER_TICK 件まで。残りは次の tick が読む", (f) => [within(f.checks, f.checksPerTick), f.checks.length >= 2, sum(f.checks)], (f: F) => [true, true, f.total])
 check("limits", "枠を超えた分も含めて、結果の Event が1件に1つずつできる", (f) => f.events, (f: F) => times(f.total, ["execution.succeeded"]))
 
+check("runfail", "stopOnRunFailures の Hook は、run の失敗で1つ足し、成功で0に戻し、3回続けて失敗すると止まる", (f) => f.seq.map((s: F) => [s.mode, s.runState, s.failures, s.enabled]), [["fail", "failed", 1, 1], ["fail", "failed", 2, 1], ["done", "succeeded", 0, 1], ["fail", "failed", 1, 1], ["fail", "failed", 2, 1], ["fail", "failed", 3, 0]])
+check("runfail", "止まった理由と失敗の数が、D1、API、画面の data 属性で consecutive_run_failures と読める", (f) => [f.row, f.api, f.screen], [{ enabled: 0, consecutive_failures: 3, stopped_reason: "consecutive_run_failures" }, { enabled: false, stoppedReason: "consecutive_run_failures", consecutiveFailures: 3 }, { list: "auto-stopped", detail: "consecutive_run_failures" }])
+check("runfail", "hook.stopped の Event を1つ書き、README の Hook が1回だけ知らせる", (f) => [f.stopped, f.told], (f: F) => [[{ reason: "consecutive_run_failures", consecutiveFailures: 3, executionId: f.lastId, errorCode: null, name: "runfail" }], ["Hookが止まった: runfail（consecutive_run_failures）"]])
+check("runfail", "止まった後のラベルでは実行を作らない", (f) => f.afterStop, { label: true, made: 6 })
+check("runfail", "track の無い Hook が Retry-After の無い 429 で待ったまま期限が切れると、execution.expired を1つ書く", (f) => [f.expired.limited, f.expired.statuses, f.expired.events, f.expired.failedEvents], [["pending/limited"], ["expired/limited"], [{ type: "execution.expired", depth: 1, status: "expired", hookName: "runfail-429", responseStatus: 429 }], 0])
+check("runfail", "execution.expired で動く Hook が1回だけ知らせる", (f) => f.expired.told, [{ hookName: "runfail-429", status: "expired" }])
+
 // ラベルごとの、Yonabe に届く要求の数。2は、いまの経路と Hook の両方が頼む期間
 const POSTS: Record<string, number> = { now: 1, beforeEnable: 1, both: 2, overlap: 2, beforeHookOnly: 2, cut: 2, hookOnly: 1, approved: 1, unopened: 1, beforeBack: 1, backBoth: 2, backNow: 1 }
 const numberOf = (f: F, name: string): number => f.labels[name].number

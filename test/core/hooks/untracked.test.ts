@@ -64,6 +64,9 @@ const RECORDED_SENDS_PER_TICK = 8
 const READ_LIMITS = "SELECT h.id, json_extract(v.definition, '$.policy.maxPerHour') AS max_per_hour"
 const SHIFTED = "UPDATE executions SET due_at = ?1"
 const HELD = "UPDATE executions SET due_at = expires_at"
+// #152 で、期限の来た track の無い実行を execution.expired の Event にする文を、expired にする文の直前に足した。この記録には期限の来た行が無いので、何も書かない
+const EXPIRED_EVENT = "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)\nSELECT 'execution', 'execution.expired'"
+const EXPIRING = "UPDATE executions SET status = 'expired'"
 
 test("track の無い Hook では、送信の段の batch の数、書く文と値、送る要求、残る行が、track を読む前の版（main の 876f080）と同じ", async () => {
   const fewer = RECORDED_SENDS_PER_TICK - SENDS_PER_TICK
@@ -73,10 +76,16 @@ test("track の無い Hook では、送信の段の batch の数、書く文と�
   const now = (start: string) => after.batches.flat().filter(({ sql }) => sql.startsWith(start))
   const then = (start: string) => before.batches.flat().filter(({ sql }) => sql.startsWith(start))
   expect([now(READ_LIMITS).length, then(READ_LIMITS).length, now(HELD).length, then(SHIFTED).length]).toEqual([1, 1, 1, 1])
+  expect([now(EXPIRED_EVENT).map((s) => s.params), then(EXPIRED_EVENT).length, then(EXPIRING).length]).toEqual([[[NOW]], 0, 1])
   expect(now(READ_LIMITS)[0].sql).toBe(then(READ_LIMITS)[0].sql.replace(" AS max_per_hour\n", " AS max_per_hour, h.paused_until\n"))
   const replaced = { [then(READ_LIMITS)[0].sql]: now(READ_LIMITS)[0].sql }
   const recorded = before.batches
     .slice(0, before.batches.length - fewer)
-    .map((statements) => statements.map((s) => (s.sql.startsWith(SHIFTED) ? { sql: now(HELD)[0].sql, params: s.params } : { sql: replaced[s.sql] ?? s.sql, params: s.params })))
+    .map((statements) =>
+      statements.flatMap((s) => [
+        ...(s.sql.startsWith(EXPIRING) ? now(EXPIRED_EVENT) : []),
+        s.sql.startsWith(SHIFTED) ? { sql: now(HELD)[0].sql, params: s.params } : { sql: replaced[s.sql] ?? s.sql, params: s.params },
+      ]),
+    )
   expect(after).toEqual({ ...before, batches: recorded })
 })

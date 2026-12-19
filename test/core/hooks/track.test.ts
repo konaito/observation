@@ -635,6 +635,235 @@ describe("因果と連鎖（5.2）", () => {
   })
 })
 
+describe("仕事の失敗で Hook を止める（policy.stopOnRunFailures）", () => {
+  const stopping = definitionOf({ policy: { stopOnRunFailures: true } })
+  const hookRow = (w: Pick<World, "db">) => w.db.query("SELECT enabled, consecutive_failures AS failures, stopped_reason AS reason, stopped_at AS stoppedAt FROM hooks").get() as Row
+  const stoppedEvents = (w: Pick<World, "all">) => w.all("SELECT dedup_key, after FROM observation_events WHERE type = 'hook.stopped'").map((e): Row => ({ ...e, after: JSON.parse(e.after as string) }))
+  const readAs = (state: string | Respond): Respond => (typeof state === "string" ? () => json(runOf({ state })) : state)
+
+  /** 頼むたびに別の仕事の id を返す。once は、Event を1つ作って送り、次の分に読む */
+  async function runner(definition = stopping) {
+    let n = 0
+    const w = world({ accept: () => json(runOf({ id: `r${++n}` }), 202) })
+    const hookId = await w.hook(definition)
+    const lines: string[] = []
+    w.deps.log = (line) => void lines.push(line)
+    const once = async (state: string | Respond) => {
+      w.answers.read = readAs(state)
+      w.event()
+      await w.send()
+      w.clock.t += MINUTE
+      await w.track()
+      w.clock.t += MINUTE
+    }
+    return { ...w, hookId, lines, once }
+  }
+
+  test("送る、読むを交互に3回くり返し、3回目の failed で止め、待っている実行を取り消す", async () => {
+    const w = await runner()
+    await w.once("failed")
+    expect(hookRow(w)).toMatchObject({ enabled: 1, failures: 1 })
+    await w.once("failed")
+    expect(hookRow(w)).toMatchObject({ enabled: 1, failures: 2 })
+    w.answers.read = readAs("failed")
+    w.event()
+    await w.send()
+    w.event()
+    await dispatch(w.exec, w.deps)
+    w.clock.t += MINUTE
+    await w.track()
+    const [, , third, waiting] = w.executions()
+    expect(hookRow(w)).toEqual({ enabled: 0, failures: 3, reason: "consecutive_run_failures", stoppedAt: w.clock.t })
+    expect([waiting.status, waiting.error_code]).toEqual(["cancelled", "hook_stopped"])
+    expect(stoppedEvents(w)).toEqual([
+      {
+        dedup_key: `${w.hookId}:${w.clock.t}`,
+        after: { hookId: w.hookId, name: "頼む", version: 1, reason: "consecutive_run_failures", consecutiveFailures: 3, executionId: third.id, errorCode: null },
+      },
+    ])
+    expect([typesOf(w), w.lines]).toEqual([["execution.failed", "execution.failed", "execution.failed"], [`hook ${w.hookId} を止めた: consecutive_run_failures`]])
+  })
+
+  test("succeeded で0に戻す。unknown は足し、cancelled と needs_input では変えない", async () => {
+    const w = await runner()
+    const counts: number[] = []
+    for (const state of ["failed", "failed", "done", () => json({}, 404), "cancelled", "needs-input", "failed"] as (string | Respond)[]) {
+      await w.once(state)
+      counts.push(hookRow(w).failures as number)
+    }
+    expect([counts, hookRow(w).enabled]).toEqual([[1, 2, 0, 1, 1, 1, 2], 1])
+    expect(typesOf(w)).toEqual(["execution.failed", "execution.failed", "execution.succeeded", "execution.unknown", "execution.cancelled", "execution.needs_input", "execution.failed"])
+  })
+
+  test("送る段の失敗はこれまでどおり1回だけ数え、期限切れは数えない。受け付けただけでは0に戻さない", async () => {
+    const w = await runner()
+    const accept = w.answers.accept
+    w.answers.accept = () => json({ error: "no" }, 400)
+    w.event()
+    await w.send()
+    expect(hookRow(w).failures).toBe(1)
+    w.clock.t += MINUTE
+    await w.track()
+    expect(hookRow(w).failures).toBe(1)
+    w.answers.accept = accept
+    w.event()
+    await dispatch(w.exec, w.deps)
+    w.db.exec("UPDATE executions SET expires_at = due_at WHERE status = 'pending'")
+    await w.send()
+    w.clock.t += MINUTE
+    await w.track()
+    expect(hookRow(w).failures).toBe(1)
+    w.answers.read = readAs("failed")
+    w.event()
+    await w.send()
+    expect(hookRow(w).failures).toBe(1)
+    w.clock.t += MINUTE
+    await w.track()
+    expect(w.executions().map((e) => e.status)).toEqual(["failed", "expired", "sent"])
+    expect([hookRow(w).failures, typesOf(w)]).toEqual([2, ["execution.failed", "execution.failed", "execution.failed"]])
+  })
+
+  test("stopOnRunFailures の無い Hook は、仕事が続けて失敗しても止めず、受け付けで0に戻す", async () => {
+    for (const definition of [definitionOf(), definitionOf({ policy: { stopOnRunFailures: false } })]) {
+      const w = await runner(definition)
+      for (let i = 0; i < 4; i++) await w.once("failed")
+      expect([hookRow(w), stoppedEvents(w)]).toEqual([{ enabled: 1, failures: 0, reason: null, stoppedAt: null }, []])
+    }
+  })
+
+  test("409 で2つの実行が同じ仕事を追うとき、1回の失敗は1回だけ数える。別の tick で読んでも同じ", async () => {
+    for (const together of [true, false]) {
+      let n = 0
+      const w = world({
+        accept: () => (++n === 1 ? json(runOf({ id: "r1" }), 202) : json({ error: "動いている", code: "run_exists", ...runOf({ id: "r1", state: "running" }) }, 409)),
+        read: () => json(runOf({ state: "failed" })),
+      })
+      await w.hook(definitionOf({ acceptStatus: [409], policy: { stopOnRunFailures: true } }))
+      w.event()
+      w.event()
+      await w.send()
+      const [, second] = w.executions()
+      if (!together) w.db.prepare("UPDATE executions SET check_at = ? WHERE id = ?").run(w.clock.t + 2 * MINUTE, second.id as string)
+      w.clock.t += MINUTE
+      await w.track()
+      w.clock.t += MINUTE
+      await w.track()
+      expect(w.executions().map((e) => [e.status, e.run_id, e.run_state])).toEqual([["sent", "r1", "failed"], ["sent", "r1", "failed"]])
+      expect([typesOf(w), hookRow(w).failures]).toEqual([["execution.failed"], 1])
+    }
+  })
+
+  test("遅れて戻った tick は数えない。取り直した側の1回だけを数える", async () => {
+    for (const writesFirst of [true, false]) {
+      const gates = [deferred<Response>(), deferred<Response>()]
+      let reads = 0
+      const w = await asked({ definition: stopping, read: () => gates[reads++].promise })
+      const late = w.track()
+      await until(() => reads === 1)
+      w.clock.t += RECHECK_AFTER_MS
+      const again = w.track()
+      await until(() => reads === 2)
+      const settle = [async () => (gates[1].resolve(json(runOf({ state: "failed" }))), again), async () => (gates[0].resolve(json(runOf({ state: "failed" }))), late)]
+      for (const step of writesFirst ? settle : settle.reverse()) await step()
+      expect([typesOf(w), hookRow(w).failures]).toEqual([["execution.failed"], 1])
+    }
+  })
+})
+
+describe("期限切れの Event", () => {
+  test("track の無い Hook の実行が、Retry-After の無い 429 のまま24時間たつと、execution.expired を1つ書く。知らせの Hook が1回だけ送る", async () => {
+    const w = world({ accept: (call) => (call.url.endsWith("/notify") ? json({}, 200) : json({}, 429)) })
+    const hookId = await w.hook(definitionOf({ track: null }))
+    await w.hook(definitionOf({ name: "期限切れを知らせる", event: "execution.expired", track: null, path: "/notify" }))
+    w.event()
+    await w.send()
+    const { id } = w.run()
+    expect([w.run().status, w.run().error_code]).toEqual(["pending", "limited"])
+    w.clock.t += 25 * HOUR
+    await w.send()
+    expect(w.run().status).toBe("expired")
+    expect(w.results()).toEqual([
+      {
+        type: "execution.expired",
+        dedup_key: `${id}:expired:${w.clock.t}`,
+        resource_id: "test:1",
+        cause_execution_id: id,
+        depth: 1,
+        after: { executionId: id, hookId, hookName: "頼む", status: "expired", runState: null, runId: null, url: null, artifactUrls: [], error: null, responseStatus: 429 },
+        payload: null,
+      },
+    ])
+    for (let i = 0; i < 3; i++) {
+      w.clock.t += MINUTE
+      await w.send()
+    }
+    expect(w.calls.filter((c) => c.url.endsWith("/notify")).length).toBe(1)
+  })
+
+  test("既定の通知先へ知らせる短い形（type notify）が、execution.expired と、仕事の失敗で止まった hook.stopped を1回ずつ送る", async () => {
+    const DISCORD = "https://discord.com"
+    let n = 0
+    const w = world({
+      accept: (call) => (call.url.startsWith(DISCORD) ? json({ id: "m1" }) : call.url.endsWith("/api/runs") ? json(runOf({ id: `r${++n}` }), 202) : json({}, 429)),
+      read: () => json(runOf({ state: "failed" })),
+    })
+    w.deps.targets.discord = { origin: DISCORD }
+    w.deps.secrets.discord = { webhookId: "hook-id-123", webhookToken: "hook-token-abc" }
+    w.deps.notify = { kind: "discord", target: "discord" }
+    await w.hook({ name: "知らせる", trigger: { event: ["execution.expired", "hook.stopped"] }, conditions: [], action: { type: "notify" } })
+    const slow = await w.hook(definitionOf({ name: "待つ", event: "test.slow", track: null, path: "/slow" }))
+    const failing = await w.hook(definitionOf({ name: "頼む", policy: { stopOnRunFailures: true } }))
+    w.event("test.slow")
+    await w.send()
+    w.clock.t += 25 * HOUR
+    await w.send()
+    for (let i = 0; i < 3; i++) {
+      w.event()
+      await w.send()
+      w.clock.t += MINUTE
+      await w.track()
+    }
+    for (let i = 0; i < 3; i++) {
+      w.clock.t += MINUTE
+      await w.send()
+    }
+    const sent = w.calls.filter((c) => c.url.startsWith(DISCORD)).map((c) => JSON.parse(c.body as string).content)
+    expect(sent).toEqual(["知らせる: execution.expired", "知らせる: hook.stopped"])
+    expect(w.all("SELECT status, error_code FROM executions WHERE hook_id NOT IN (?, ?) ORDER BY rowid", slow, failing)).toEqual([
+      { status: "sent", error_code: null },
+      { status: "sent", error_code: null },
+    ])
+    expect(w.all("SELECT json_extract(after, '$.reason') AS reason FROM observation_events WHERE type = 'hook.stopped'")).toEqual([{ reason: "consecutive_run_failures" }])
+  })
+
+  test("retry の後にまた期限が切れれば、別の Event になる", async () => {
+    const w = world({ accept: () => json({}, 429) })
+    await w.hook(definitionOf({ track: null }))
+    w.event()
+    await w.send()
+    w.clock.t += 25 * HOUR
+    await w.send()
+    expect(await retry(w.exec, w.run().id as string, w.clock.t, w.deps.targets)).toMatchObject({ ok: true })
+    w.clock.t += 25 * HOUR
+    await w.send()
+    await w.send()
+    expect([w.run().status, typesOf(w), new Set(w.results().map((e) => e.dedup_key)).size]).toEqual(["expired", ["execution.expired", "execution.expired"], 2])
+  })
+
+  test("track のある Hook の期限切れは、これまでどおり execution.failed だけになる", async () => {
+    const w = world({ accept: () => json({}, 429) })
+    await w.hook()
+    w.event()
+    await w.send()
+    w.clock.t += 25 * HOUR
+    await w.send()
+    w.clock.t += MINUTE
+    await w.track()
+    await w.send()
+    expect([w.run().status, w.results()]).toMatchObject(["expired", [{ type: "execution.failed", after: { status: "expired" } }]])
+  })
+})
+
 describe("相手の応答がおかしいとき", () => {
   const big = JSON.stringify({ run: { id: "x", state: "done", pad: "a".repeat(70_000) } })
   const deep = (n: number) => `{"run":{"id":"x","state":"done"},"x":${"[".repeat(n)}${"]".repeat(n)}}`
@@ -787,10 +1016,10 @@ describe("介入の期限と、読むものの有無", () => {
 const ROWS = 100_000
 
 function filled(analyze: boolean): World & { seen: Statement[] } {
-  const w = world({ read: (call) => json(runOf({ state: call.url.endsWith("1") ? "done" : "needs-input" })) })
+  const w = world({ read: (call) => json(runOf({ state: call.url.endsWith("/99003") ? "failed" : call.url.endsWith("/98003") ? "done" : "needs-input" })) })
   const numbers = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${ROWS})`
   w.db.prepare("INSERT INTO hooks (id, version, enabled, after_event_id, active_since, created_at, updated_at) VALUES ('h', 1, 1, 0, 0, 0, 0)").run()
-  w.db.prepare("INSERT INTO hook_versions (hook_id, version, definition, created_at) VALUES ('h', 1, ?, 0)").run(JSON.stringify(definitionOf({ policy: { review: true } })))
+  w.db.prepare("INSERT INTO hook_versions (hook_id, version, definition, created_at) VALUES ('h', 1, ?, 0)").run(JSON.stringify(definitionOf({ policy: { review: true, stopOnRunFailures: true } })))
   w.db.exec(`${numbers} INSERT INTO observation_events (source, type, dedup_key, resource_id, occurred_at, received_at) SELECT 'test', 't', i, 'test:' || (i % 100), i, i FROM n`)
   const request = JSON.stringify({ target: "jobs", method: "POST", path: "/api/runs", headers: {}, body: null, acceptStatus: [] })
   w.db
@@ -824,6 +1053,7 @@ describe.each([
       "UPDATE executions SET run_state",
       "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)\nSELECT 'execution'",
       "INSERT INTO interventions",
+      "UPDATE hooks SET\n  consecutive_failures = CASE WHEN ?1 = 1",
       "UPDATE interventions SET status = CASE",
       "UPDATE executions SET status = 'sending'",
       "UPDATE executions SET status = ?1",
