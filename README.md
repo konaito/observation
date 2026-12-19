@@ -699,6 +699,7 @@ The message is the name of the hook and the event type, like `A bug came in: git
 | `action.track` | not followed | Reads the state from the receiver's API until the work you asked for ends. See [Following the work you asked for](#following-the-work-you-asked-for) |
 | `policy.approval` | `false` | With `true`, a person has to approve before the request is sent. See [Waiting for a person](#waiting-for-a-person) |
 | `policy.review` | `false` | With `true`, waits for a person to check the work after it succeeded. Needs `action.track` |
+| `policy.stopOnRunFailures` | `false` | With `true`, the hook also stops when the work it asked for failed three times in a row. Needs `action.track`. See [Stopping when the work fails](#stopping-when-the-work-fails) |
 | `policy.cooldownMinutes` | none | Minutes, from 1 to 1440. After this hook acted on something, such as an issue, it does not send for later events on the same thing within this time. Those end as `skipped`. It does not apply to `run`, which you call yourself |
 
 For a hook with an [AI judgment](#ai-judgments) condition, `policy.cooldownMinutes` is counted like this:
@@ -718,6 +719,7 @@ Events have these names:
 | `watch.changed` | The content of a URL in [`watches`](#keys-for-hooks) changed |
 | `hook.stopped` | A hook [stopped by itself](#when-a-hook-stops-and-how-to-hear-about-it) |
 | `execution.succeeded`, `execution.failed`, `execution.cancelled`, `execution.needs_input`, `execution.unknown` | [Work a hook asked for](#following-the-work-you-asked-for) ended or stopped. Only for hooks with `track` |
+| `execution.expired` | A request of a hook without `track` was not sent before its 24 hours ran out. For hooks with `track`, this is `execution.failed` |
 | `intervention.requested`, `intervention.resolved`, `intervention.expired` | It became [a person's turn](#waiting-for-a-person), the person answered, or 7 days passed without an answer |
 | A name you choose | You sent it to [`/api/events`](#sending-events-from-your-own-tools) |
 
@@ -998,9 +1000,10 @@ Then create a hook with this content.
 | No connection, no full answer in 10 seconds, 408, 5xx | It is sent again after 1 minute, and again 5 minutes after that |
 | 3xx, any other 4xx | It fails and is not sent again |
 
-In two cases a hook stops by itself and its waiting requests are cancelled:
+In three cases a hook stops by itself and its waiting requests are cancelled:
 
 - Three requests in a row failed. `stoppedReason` is `consecutive_failures`
+- In a hook with `policy.stopOnRunFailures` set to `true`, the work it asked for failed three times in a row. `stoppedReason` is `consecutive_run_failures`. See [Stopping when the work fails](#stopping-when-the-work-fails)
 - It tried to send more than its hourly limit. `stoppedReason` is `hourly_limit`
 
 After fixing the cause, turn it on again with `{"version": ..., "enabled": true}`. It does not act on events that arrived while it was stopped. Use `retry` or `run` for the ones you need.
@@ -1028,6 +1031,49 @@ When a hook stops, an event `hook.stopped` is written. Another hook like this on
 ```
 
 If `HOOK_SECRETS` is malformed, the whole every-minute job stops, and this hook with it. `tick.lastError` in `GET /api/hooks` shows that.
+
+#### Stopping when the work fails
+
+In a hook with `track`, once the receiver accepts the request, the work failing later does not count as a failure above. If the receiver accepts every time and the work fails every time, the hook does not stop, and you only get an `execution.failed` each time. With `policy.stopOnRunFailures` set to `true`, the result of the work counts too.
+
+- `execution.failed` and `execution.unknown` add one, and `execution.succeeded` sets it back to 0. `execution.cancelled` and `execution.needs_input` leave it as it is
+- A request that failed to be sent still adds one, as before. A request that was only accepted does not set it back to 0
+- A request whose 24 hours ran out before it was sent does not count, in the same way that waiting on a 429 does not count
+- When two requests read the same work, it counts once. This happens when `acceptStatus` has 409 and the receiver answers with the work that is already running
+
+This example asks the receiver's `POST /api/runs` for a fixed job at 10:00 and 20:00 every day, and stops when the job fails three times in a row. Add the target to `targets` in your settings.
+
+```json
+"targets": { "jobs": { "origin": "https://jobs.example.com" } }
+```
+
+```json
+{
+  "definition": {
+    "name": "Daily report",
+    "trigger": { "schedule": { "cron": "0 10,20 * * *", "timezone": "Asia/Tokyo" } },
+    "conditions": [],
+    "action": {
+      "type": "http",
+      "target": "jobs",
+      "method": "POST",
+      "path": "/api/runs",
+      "headers": { "authorization": "Bearer {{secret.token}}" },
+      "body": { "task": "report" },
+      "acceptStatus": [409],
+      "track": {
+        "id": "run.id",
+        "path": "/api/runs/{{run.id}}",
+        "state": "run.state",
+        "states": { "queued": ["queued"], "running": ["running"], "succeeded": ["done"], "failed": ["failed"], "cancelled": ["cancelled"] },
+        "error": "run.error.message"
+      }
+    },
+    "policy": { "maxPerHour": 2, "stopOnRunFailures": true }
+  },
+  "enabled": true
+}
+```
 
 To stop hooks yourself:
 
@@ -1059,7 +1105,7 @@ The body can be up to 256 KB.
 - **Inserted values are written by other people.** Anyone can write the title and text of an issue in a public repository. If the receiver is an AI, put them under a different key from your instructions, so that they are not read as instructions. For example, `{"instruction": "Summarize this", "untrusted_title": "{{event.after.title}}"}`. You can also add a condition that `event.payload.sender.login` is you
 - **The header `x-observation-untrusted` shows where those values are.** It lists the places in `body` where you inserted a value that someone else could have written, separated by commas, like `/untrusted_title,/context/log`. Each place is a JSON Pointer (RFC 6901), with every part passed through `encodeURIComponent`. An empty value means the whole `body`. If the receiver is an AI, keep the values at these places apart from your instructions. A request without such values does not have this header. Values inserted in `path` and `headers` are not listed. For GitHub, the list covers titles, labels, and everything in `event.payload` except numbers, IDs, `action`, `repository.full_name`, `sender.login` and the like. It covers every value that came from `watches` or `/api/events`
 - **The same request can arrive twice.** This happens when the receiver got it but took more than 10 seconds to answer, or when the result could not be saved here. The header `idempotency-key` stays the same when a request is sent again, so the receiver can tell. If twice is not acceptable, set `policy.maxAttempts` to 1
-- **Requests more than 24 hours after their event are not sent.** This keeps old requests from going out together after a long stop
+- **Requests more than 24 hours after their event are not sent.** This keeps old requests from going out together after a long stop. A request whose time ran out before it was sent becomes an `execution.failed` event (`event.after.status` is `expired`) for a hook with `track`, and an `execution.expired` event for a hook without it
 - **Running `scripts/backfill-core.ts` can start hooks.** If it copies an event that arrived in the last 24 hours and was missing from the shared tables, active hooks act on it. If you do not want that, stop the hooks first. The issues that `scripts/backfill-items.ts` adds start nothing
 
 ## Sources

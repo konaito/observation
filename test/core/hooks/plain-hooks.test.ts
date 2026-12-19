@@ -8,7 +8,8 @@ import type { Executor, Statement } from "../../../src/core/types"
 import { showAll } from "../../helpers/boundaries"
 import { migratedExecutor } from "../../helpers/sqlite"
 
-// 承認とクールダウンを足す前（main の 2e4041d）に数えた値。承認もクールダウンも使わない Hook では、D1 を呼ぶ回数と、1回に流す文の数を変えない。retry だけは文が3から5に増える
+// 承認とクールダウンを足す前（main の 2e4041d）に数えた値。承認もクールダウンも使わない Hook では、D1 を呼ぶ回数と、1回に流す文の数を変えない。retry だけは文が3から5に増える。
+// #152 で、送信の段の片づけの batch に、期限切れを execution.expired の Event にする文を足し、4文から5文になった。D1 を呼ぶ回数は変わらない
 
 const NOW = Date.parse("2026-12-17T00:00:00Z")
 const MINUTE = 60_000
@@ -80,7 +81,7 @@ test("sendDue は、片づけの1回、取るたびに1回、送った結果ご�
     await hookOf(exec)
     for (const key of ["a", "b"]) addEvent(db, key)
     await dispatch(exec, deps)
-    expect((await shape(() => sendDue(counted, deps))).sort()).toEqual([1, 1, 1, 1, 1, 4, results, results].sort())
+    expect((await shape(() => sendDue(counted, deps))).sort()).toEqual([1, 1, 1, 1, 1, 5, results, results].sort())
   }
 })
 

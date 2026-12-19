@@ -72,6 +72,7 @@ WHERE delivery_id = ?7 AND outcome = 'pending'`
 
 const STOPPED: Record<string, string> = {
   consecutive_failures: "Hook が止まっている（3件続けて失敗）",
+  consecutive_run_failures: "Hook が止まっている（頼んだ仕事が3件続けて失敗）",
   hourly_limit: "Hook が止まっている（1時間の上限）",
 }
 

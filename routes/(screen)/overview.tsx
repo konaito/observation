@@ -11,7 +11,7 @@ import { Notice, Time, Title } from "../../src/server/screen/parts"
 import { screenOf } from "../../src/server/screen/context"
 import { errorWord, executionTone, executionWord } from "../../src/server/screen/words"
 
-const HOOK_STOPS: Record<string, string> = { consecutive_failures: "失敗が続いた", hourly_limit: "1時間の上限に達した" }
+const HOOK_STOPS: Record<string, string> = { consecutive_failures: "失敗が続いた", consecutive_run_failures: "頼んだ仕事の失敗が続いた", hourly_limit: "1時間の上限に達した" }
 const stopWord = (reason: string) => (Object.hasOwn(HOOK_STOPS, reason) ? `${HOOK_STOPS[reason]}（${reason}）` : reason)
 
 const Tick: FC<{ at: number | null; now: number }> = ({ at, now }) => {

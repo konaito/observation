@@ -5,6 +5,8 @@ import { migratedDatabase, sqliteD1 } from "./helpers/sqlite"
 const NOW = Date.parse("2026-12-17T00:00:00Z")
 const MINUTE = 60_000
 const FIXTURE = `${import.meta.dir}/fixtures/tick-no-ai-before.json`
+// 記録の後に #152 で、送信の段の片づけの batch に足した文。期限の来た行が無ければ何も書かないので、外して比べ、残る行で確かめる
+const EXPIRED_EVENT = "INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)\nSELECT 'execution', 'execution.expired'"
 
 const action = (path: string, extra: object = {}) => ({ type: "http", target: "notify", method: "POST", path, headers: { authorization: "Bearer {{secret.token}}" }, body: { text: "{{event.after.title}}" }, ...extra })
 const TRACK = { id: "id", path: "/jobs/{{run.id}}", state: "state", states: { running: ["running"], succeeded: ["done"], failed: ["failed"] } }
@@ -61,9 +63,13 @@ async function threeTicks() {
   }
   const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\' ORDER BY name").all() as { name: string }[]).map((t) => t.name)
   const rows = Object.fromEntries(tables.map((table) => [table, db.query(`SELECT * FROM ${table} ORDER BY rowid`).all()]))
-  const written = batches.map((statements) => statements.map(({ params }) => params))
+  const expiredEvents = batches.flat().filter(({ sql }) => sql.startsWith(EXPIRED_EVENT)).length
+  const written = batches.map((statements) => statements.filter(({ sql }) => !sql.startsWith(EXPIRED_EVENT)).map(({ params }) => params))
   // watch の本文の sha256 は、ID の形の値を断る scripts/private-values.ts に当たるので伏せる
-  return JSON.parse(JSON.stringify({ perTick, written, sent, rows }).replace(/[0-9a-f]{64}/g, "<sha256>")) as { perTick: number[]; written: unknown[][][]; sent: object[]; rows: Record<string, unknown[]> }
+  return {
+    ...(JSON.parse(JSON.stringify({ perTick, written, sent, rows }).replace(/[0-9a-f]{64}/g, "<sha256>")) as { perTick: number[]; written: unknown[][][]; sent: object[]; rows: Record<string, unknown[]> }),
+    expiredEvents,
+  }
 }
 
 const sendsPerTick = ({ sent }: { sent: object[] }) => [0, 1, 2].map((i) => (sent as { tick: number; url: string }[]).filter((s) => s.tick === i && !s.url.endsWith(".json")).length)
@@ -71,8 +77,9 @@ const sendsPerTick = ({ sent }: { sent: object[] }) => [0, 1, 2].map((i) => (sen
 // 記録は、判定の段を足す前の main（1959e40）で、このファイルを RECORD=1 で流して取った。
 // 文の字面は比べない。判定待ちを除く句が足されても、書く値と結果が同じなら、AI を使わない導入先の動きは変わらない
 test("設定に ai の無い導入先では、3回の tick の batch の数、書く値、送る要求、残る行が、判定の段を足す前と同じ。違いは、動いた印の batch に足した判定の段を動かすかの1文だけ", async () => {
-  const now = await threeTicks()
+  const { expiredEvents, ...now } = await threeTicks()
   if (process.env.RECORD === "1") return void (await Bun.write(FIXTURE, JSON.stringify(now, null, 2)))
+  expect(expiredEvents).toBe(3)
   const before = (await Bun.file(FIXTURE).json()) as typeof now
   const marks = now.written.flatMap((params, i) => (params.length === before.written[i]?.length + 1 ? [i] : []))
   expect(marks).toEqual([0, now.perTick[0], now.perTick[0] + now.perTick[1]])

@@ -1,7 +1,7 @@
 import { closeDue, openAfterResult, PENDING } from "../interventions"
 import type { Executor, Json, Statement } from "../types"
 import { classify } from "./classify"
-import { deliver, EXCERPT_CHARS, firstChars, parseRequest } from "./send"
+import { COUNT_RUN, deliver, EXCERPT_CHARS, firstChars, parseRequest, stopStatements } from "./send"
 import { JSON_DEPTH_MAX, masker, pathProblem, readPath, splitTemplate } from "./template"
 import { CHECKABLE, type ExecutionStatus, type HookDeps, type RunResult, type RunState, type Track } from "./types"
 
@@ -128,12 +128,13 @@ const inVersion = (path: string) =>
 
 const CLAIM_CHECKS = `UPDATE executions SET check_at = ?2
 WHERE id IN (SELECT id FROM executions WHERE ${CHECKABLE} AND check_at <= ?1 ORDER BY check_at LIMIT ${CHECKS_PER_TICK})
-RETURNING status, id, request, response_excerpt, run_id, run_state, result, finished_at, check_at,
-  ${inVersion("$.action.track")} AS track, ${inVersion("$.policy.review")} AS review`
+RETURNING status, id, hook_id, request, response_excerpt, run_id, run_state, result, finished_at, check_at,
+  ${inVersion("$.action.track")} AS track, ${inVersion("$.policy.review")} AS review, ${inVersion("$.policy.stopOnRunFailures")} AS stop_on_run_failures`
 
 type Claimed = {
   status: Extract<ExecutionStatus, "sent" | "failed" | "expired">
   id: string
+  hook_id: string
   request: string | null
   response_excerpt: string | null
   run_id: string | null
@@ -143,6 +144,7 @@ type Claimed = {
   check_at: number
   track: string
   review: number | null
+  stop_on_run_failures: number | null
 }
 
 // 取り直された実行と、知らせで早められた実行は check_at が変わる。取ったときと違えば、遅れた結果で書き換えない
@@ -162,6 +164,8 @@ LEFT JOIN observation_events o ON o.id = e.event_id
 JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version
 WHERE e.id = ?5 AND e.check_at IS NULL AND e.run_state IS ?6 AND e.updated_at = ?3
 ON CONFLICT(source, dedup_key) DO NOTHING`
+
+const RUN_FAILED: readonly (RunState | null)[] = ["failed", "unknown"]
 
 type Finding = {
   state: RunState | null
@@ -252,7 +256,18 @@ async function inParallel<T, R>(items: T[], width: number, run: (item: T) => Pro
   return results
 }
 
-function resultStatements(row: Claimed, found: Finding, now: number): Statement[] {
+/** 送る段で数えた失敗と、送れずに期限の切れた実行は数えない。count は結果を書く文より前に、stop は結果の Event の後に流す */
+function runCount(row: Claimed, state: RunState | null, eventKey: string, now: number): { count: Statement[]; stop: Statement[] } {
+  const decided = state === "succeeded" || RUN_FAILED.includes(state)
+  if (row.status !== "sent" || row.stop_on_run_failures !== 1 || !decided) return { count: [], stop: [] }
+  const failed = state === "succeeded" ? 0 : 1
+  return {
+    count: [{ sql: COUNT_RUN, params: [failed, now, row.hook_id, eventKey, row.id, row.check_at] }],
+    stop: failed === 1 ? stopStatements(row.hook_id, now, { executionId: row.id, errorCode: null }, "hook_stopped") : [],
+  }
+}
+
+function resultStatements(row: Claimed, found: Finding, now: number): { statements: Statement[]; stopsAt: number | null } {
   const next = found.ended ? null : nextCheckAt(row.finished_at ?? 0, now)
   const gaveUp = !found.ended && next === null
   const { state, result, question, body, subject } = gaveUp
@@ -263,13 +278,14 @@ function resultStatements(row: Claimed, found: Finding, now: number): Statement[
     sql: WRITE_CHECK,
     params: [state, result && JSON.stringify(result), checkAt, checkAt === null && state !== null ? now : null, now, row.id, row.check_at],
   }
-  if (checkAt !== null) return [write]
+  if (checkAt !== null) return { statements: [write], stopsAt: null }
 
   const eventKey = subject === null ? `${row.id}:${row.finished_at}` : `${subject}:${state}`
-  const statements = [write, { sql: RESULT_EVENT, params: [`execution.${state ?? "failed"}`, eventKey, now, body === undefined ? null : JSON.stringify(body), row.id, state] }]
+  const { count, stop } = runCount(row, state, eventKey, now)
+  const statements = [...count, write, { sql: RESULT_EVENT, params: [`execution.${state ?? "failed"}`, eventKey, now, body === undefined ? null : JSON.stringify(body), row.id, state] }]
   if (state === "needs_input") statements.push(...openAfterResult({ executionId: row.id, kind: "question", question, eventKey }, now))
   if (state === "succeeded" && row.review === 1) statements.push(...openAfterResult({ executionId: row.id, kind: "review", question: null, eventKey }, now))
-  return statements
+  return { statements: [...statements, ...stop], stopsAt: stop.length > 0 ? statements.length : null }
 }
 
 /** 読む時刻の来た実行の状態を読んで書き、期限の来た介入を閉じる（同じ4.1） */
@@ -281,5 +297,13 @@ export async function trackRuns(exec: Executor, deps: HookDeps): Promise<void> {
   const mask = masker(deps.secrets)
   const found = await inParallel(rows, PARALLEL_CHECKS, (row) => checkAlone(row, deps, mask))
   const now = deps.now()
-  await exec.batch(rows.flatMap((row, i) => resultStatements(row, found[i], now)))
+  const statements: Statement[] = []
+  const stops: { at: number; hookId: string }[] = []
+  rows.forEach((row, i) => {
+    const result = resultStatements(row, found[i], now)
+    if (result.stopsAt !== null) stops.push({ at: statements.length + result.stopsAt, hookId: row.hook_id })
+    statements.push(...result.statements)
+  })
+  const results = await exec.batch(statements)
+  for (const stop of stops) if (results[stop.at].changes > 0) deps.log(`hook ${stop.hookId} を止めた: consecutive_run_failures`)
 }

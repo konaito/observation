@@ -37,6 +37,8 @@ async function answer(mode: string, nth: number, authorization: string | null, r
       return json(401, { error: "no" })
     case "s502":
       return json(502, { error: "bad gateway" })
+    case "s429":
+      return json(429, { error: "busy" })
     case "redirect":
       return new Response(null, { status: 302, headers: { location: "/landed/ok" } })
     case "hang-once":

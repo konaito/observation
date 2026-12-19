@@ -38,7 +38,7 @@ type Outcome = {
   received?: string
 }
 
-type Tracked = { track: string | null }
+type Tracked = { track: string | null; stop_on_run_failures: number | null }
 
 export type Delivery = { kind: "config"; error: string } | { kind: "failure"; error: string } | { kind: "response"; status: number; headers: Headers; text: string }
 
@@ -47,6 +47,18 @@ WHERE ${ACTIVE} AND due_at <= ? AND status = 'sending' AND lease_until < ? AND a
 
 export const EXPIRED = `UPDATE executions SET status = 'expired', finished_at = ?, updated_at = ?
 WHERE ${ACTIVE} AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR lease_until < ?)`
+
+// EXPIRED と同じ batch で、その直前に流す。track のある実行は、読み取りの段が execution.failed にするので書かない
+const EXPIRED_EVENT = `INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)
+SELECT 'execution', 'execution.expired', e.id || ':expired:' || ?1, o.resource_id, NULL, ?1, ?1, NULL,
+  json_object('executionId', e.id, 'hookId', e.hook_id, 'hookName', json_extract(v.definition, '$.name'),
+    'status', 'expired', 'runState', NULL, 'runId', NULL, 'url', NULL, 'artifactUrls', json('[]'), 'error', e.error, 'responseStatus', e.response_status),
+  NULL, e.id, e.depth + 1
+FROM executions e
+LEFT JOIN observation_events o ON o.id = e.event_id
+JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version
+WHERE e.${ACTIVE} AND e.due_at <= ?1 AND e.expires_at <= ?1 AND (e.status <> 'sending' OR e.lease_until < ?1) AND e.check_at IS NULL
+ON CONFLICT(source, dedup_key) DO NOTHING`
 
 const STARTED = `SELECT hook_id FROM executions WHERE started_at > ? LIMIT ${HOURLY_TOTAL + 1}`
 
@@ -66,7 +78,8 @@ WHERE id = (
 RETURNING id, hook_id, attempts, max_attempts, request, error, lease_until, started_at, approval`
 
 const CLAIMED_TRACK = `,
-  (SELECT json_extract(v.definition, '$.action.track') FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS track`
+  (SELECT json_extract(v.definition, '$.action.track') FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS track,
+  (SELECT json_extract(v.definition, '$.policy.stopOnRunFailures') FROM hook_versions v WHERE v.hook_id = executions.hook_id AND v.version = executions.hook_version) AS stop_on_run_failures`
 
 // 取り直された実行は attempts と lease_until が変わる。遅れて戻った tick の結果で書き換えない
 const writeResult = (run: string) => `UPDATE executions SET status = ?1, response_status = ?2, response_excerpt = ?3, error_code = ?4, error = ?5,
@@ -76,16 +89,32 @@ const WRITE_RESULT = writeResult("")
 const WRITE_ACCEPTED_RUN = writeResult(", run_id = ?13, run_state = ?14, result = ?15, check_at = ?16")
 
 const STOPS_NOW = `?2 = 1 AND enabled = 1 AND consecutive_failures + 1 >= ${STOP_AFTER_FAILURES}`
-const COUNT_FAILURE = `UPDATE hooks SET
-  consecutive_failures = CASE WHEN ?1 = 'sent' THEN 0 ELSE consecutive_failures + ?2 END,
+const countFailure = (whenSent: string) => `UPDATE hooks SET
+  consecutive_failures = CASE WHEN ?1 = 'sent' THEN ${whenSent} ELSE consecutive_failures + ?2 END,
   paused_until = coalesce(?3, paused_until),
   enabled = CASE WHEN ${STOPS_NOW} THEN 0 ELSE enabled END,
   stopped_reason = CASE WHEN ${STOPS_NOW} THEN 'consecutive_failures' ELSE stopped_reason END,
   stopped_at = CASE WHEN ${STOPS_NOW} THEN ?4 ELSE stopped_at END
 WHERE id = ?5 AND (?1 <> 'pending' OR ?3 IS NOT NULL)`
+const COUNT_FAILURE = countFailure("0")
+// track の結果で数える。読み取りの段が、結果を書く文より前に流す。取ったときの check_at が残っていれば、この tick が結果を書く。
+// 同じ鍵の Event が既にあれば、結果の Event は書かれないので数えない。409 で同じ仕事を追う2つ目の実行は、ここで外れる
+const RUN_STOPS = `?1 = 1 AND consecutive_failures + 1 >= ${STOP_AFTER_FAILURES}`
+export const COUNT_RUN = `UPDATE hooks SET
+  consecutive_failures = CASE WHEN ?1 = 1 THEN consecutive_failures + 1 ELSE 0 END,
+  enabled = CASE WHEN ${RUN_STOPS} THEN 0 ELSE enabled END,
+  stopped_reason = CASE WHEN ${RUN_STOPS} THEN 'consecutive_run_failures' ELSE stopped_reason END,
+  stopped_at = CASE WHEN ${RUN_STOPS} THEN ?2 ELSE stopped_at END
+WHERE id = ?3 AND enabled = 1
+  AND EXISTS (SELECT 1 FROM executions WHERE id = ?5 AND status = 'sent' AND check_at = ?6)
+  AND NOT EXISTS (SELECT 1 FROM observation_events WHERE source = 'execution' AND dedup_key = ?4)`
+
 // 同じ batch の1つ目の文がこの実行を書いたときだけ数える。時刻が偶然そろっても、取り直した側の行は attempts か status が違う
-const AFTER_RESULT = `${COUNT_FAILURE}
+const WROTE_RESULT = `
   AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = ?1 AND error_code IS ?7 AND attempts = ?8 AND updated_at = ?4 AND lease_until IS NULL)`
+const AFTER_RESULT = `${COUNT_FAILURE}${WROTE_RESULT}`
+// 仕事の結果で数える Hook で受け付けを0に戻すと、受け付けで0、仕事の失敗で1をくり返し、止めるところまで数えない
+const AFTER_RESULT_RUN_DECIDES = `${countFailure("consecutive_failures")}${WROTE_RESULT}`
 const AFTER_LOST = `${COUNT_FAILURE}
   AND EXISTS (SELECT 1 FROM executions WHERE id = ?6 AND status = 'failed' AND error_code = ?7 AND finished_at = ?4)`
 
@@ -125,7 +154,7 @@ const HOURLY_STOP = `UPDATE hooks SET enabled = 0, stopped_reason = 'hourly_limi
 WHERE id = ?2 AND enabled = 1
   AND EXISTS (SELECT 1 FROM executions WHERE ${ACTIVE} AND hook_id = ?2 AND status = 'pending' AND due_at <= ?1 AND started_at IS NULL)`
 
-function stopStatements(hookId: string, now: number, cause: { executionId: string; errorCode: ErrorCode } | null, cancelCode: ErrorCode): Statement[] {
+export function stopStatements(hookId: string, now: number, cause: { executionId: string; errorCode: ErrorCode | null } | null, cancelCode: ErrorCode): Statement[] {
   return [
     { sql: STOPPED_EVENT, params: [cause?.executionId ?? null, cause?.errorCode ?? null, hookId, now] },
     { sql: CANCEL, params: [cancelCode, now, hookId] },
@@ -254,7 +283,7 @@ function runOf({ track }: Tracked, { status, responseStatus, received }: Outcome
 // id の無い仕事は読む先が無い。次の tick が、決めた状態のまま結果の Event にする
 const runParams = ({ runId, runState, result }: AcceptedRun, now: number) => [runId, runState, JSON.stringify(result), runId === null ? now : nextCheckAt(now, now)]
 
-function resultStatements(claimed: Claimed, outcome: Outcome, run: AcceptedRun | null, now: number): { statements: Statement[]; stoppedEventAt: number | null } {
+function resultStatements(claimed: Claimed & Tracked, outcome: Outcome, run: AcceptedRun | null, now: number): { statements: Statement[]; stoppedEventAt: number | null } {
   const attempts = claimed.attempts - outcome.refund
   // 宛先を承認必須にした設定を出し直しただけで Hook を止めない（docs/design/phase-3-executions.md の6.2）
   const countsAsFailure = outcome.status === "failed" && outcome.errorCode !== "approval_required" ? 1 : 0
@@ -277,7 +306,10 @@ function resultStatements(claimed: Claimed, outcome: Outcome, run: AcceptedRun |
         ...(run === null ? [] : runParams(run, now)),
       ],
     },
-    { sql: AFTER_RESULT, params: [outcome.status, countsAsFailure, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts] },
+    {
+      sql: claimed.stop_on_run_failures === 1 ? AFTER_RESULT_RUN_DECIDES : AFTER_RESULT,
+      params: [outcome.status, countsAsFailure, outcome.pausedUntil, now, claimed.hook_id, claimed.id, outcome.errorCode, attempts],
+    },
   ]
   // 取り消しの文は Hook が有効でもその Hook の動いている行を全部たどるので、失敗のときだけ入れる（15.6）
   const stoppedEventAt = countsAsFailure ? statements.length : null
@@ -291,8 +323,9 @@ type HookLimit = { id: string; max_per_hour: number | null; paused_until: number
 type Budget = { claims: number; claiming: number; total: number; perHook: Map<string, number>; limits: Map<string, number>; overLimit: Set<string> }
 
 async function sweep(exec: Executor, deps: HookDeps, now: number): Promise<Budget> {
-  const [lost, , started, limits] = await exec.batch([
+  const [lost, , , started, limits] = await exec.batch([
     { sql: LOST, params: [now, now, now, now] },
+    { sql: EXPIRED_EVENT, params: [now] },
     { sql: EXPIRED, params: [now, now, now, now, now] },
     { sql: STARTED, params: [now - HOUR] },
     { sql: LIMITS, params: [] },

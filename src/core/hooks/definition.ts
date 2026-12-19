@@ -282,12 +282,12 @@ export function parseDefinition(input: unknown, targets: Targets, notify: Notify
   }
 
   const policy = (value: unknown, at: string, tracked: boolean) => {
-    const p = object(value, at, ["maxPerHour", "maxAttempts", "approval", "review", "cooldownMinutes"])
+    const p = object(value, at, ["maxPerHour", "maxAttempts", "approval", "review", "cooldownMinutes", "stopOnRunFailures"])
     if (!p) return
     if (p.maxPerHour !== undefined) integer(p.maxPerHour, under(at, "maxPerHour"), 1, 300)
     if (p.maxAttempts !== undefined) integer(p.maxAttempts, under(at, "maxAttempts"), 1, 3)
-    for (const key of ["approval", "review"]) if (p[key] !== undefined && typeof p[key] !== "boolean") fail(under(at, key), "true か false にする")
-    if (p.review === true && !tracked) fail(under(at, "review"), "action.track の無い定義には書けない")
+    for (const key of ["approval", "review", "stopOnRunFailures"]) if (p[key] !== undefined && typeof p[key] !== "boolean") fail(under(at, key), "true か false にする")
+    for (const key of ["review", "stopOnRunFailures"]) if (p[key] === true && !tracked) fail(under(at, key), "action.track の無い定義には書けない")
     if (p.cooldownMinutes !== undefined) integer(p.cooldownMinutes, under(at, "cooldownMinutes"), 1, COOLDOWN_MAX_MINUTES)
   }
 
