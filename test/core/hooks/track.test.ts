@@ -800,6 +800,42 @@ describe("期限切れの Event", () => {
     expect(w.calls.filter((c) => c.url.endsWith("/notify")).length).toBe(1)
   })
 
+  test("既定の通知先へ知らせる短い形（type notify）が、execution.expired と、仕事の失敗で止まった hook.stopped を1回ずつ送る", async () => {
+    const DISCORD = "https://discord.com"
+    let n = 0
+    const w = world({
+      accept: (call) => (call.url.startsWith(DISCORD) ? json({ id: "m1" }) : call.url.endsWith("/api/runs") ? json(runOf({ id: `r${++n}` }), 202) : json({}, 429)),
+      read: () => json(runOf({ state: "failed" })),
+    })
+    w.deps.targets.discord = { origin: DISCORD }
+    w.deps.secrets.discord = { webhookId: "hook-id-123", webhookToken: "hook-token-abc" }
+    w.deps.notify = { kind: "discord", target: "discord" }
+    await w.hook({ name: "知らせる", trigger: { event: ["execution.expired", "hook.stopped"] }, conditions: [], action: { type: "notify" } })
+    const slow = await w.hook(definitionOf({ name: "待つ", event: "test.slow", track: null, path: "/slow" }))
+    const failing = await w.hook(definitionOf({ name: "頼む", policy: { stopOnRunFailures: true } }))
+    w.event("test.slow")
+    await w.send()
+    w.clock.t += 25 * HOUR
+    await w.send()
+    for (let i = 0; i < 3; i++) {
+      w.event()
+      await w.send()
+      w.clock.t += MINUTE
+      await w.track()
+    }
+    for (let i = 0; i < 3; i++) {
+      w.clock.t += MINUTE
+      await w.send()
+    }
+    const sent = w.calls.filter((c) => c.url.startsWith(DISCORD)).map((c) => JSON.parse(c.body as string).content)
+    expect(sent).toEqual(["知らせる: execution.expired", "知らせる: hook.stopped"])
+    expect(w.all("SELECT status, error_code FROM executions WHERE hook_id NOT IN (?, ?) ORDER BY rowid", slow, failing)).toEqual([
+      { status: "sent", error_code: null },
+      { status: "sent", error_code: null },
+    ])
+    expect(w.all("SELECT json_extract(after, '$.reason') AS reason FROM observation_events WHERE type = 'hook.stopped'")).toEqual([{ reason: "consecutive_run_failures" }])
+  })
+
   test("retry の後にまた期限が切れれば、別の Event になる", async () => {
     const w = world({ accept: () => json({}, 429) })
     await w.hook(definitionOf({ track: null }))

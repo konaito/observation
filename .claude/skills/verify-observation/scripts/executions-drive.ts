@@ -404,7 +404,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       stopped: stopped.map(({ reason, consecutiveFailures, executionId, errorCode, name }) => ({ reason, consecutiveFailures, executionId, errorCode, name })),
       lastId,
       afterStop: { label: after.eventId !== null, made: executions(hook.id).length },
-      told: told().filter((m) => typeof m.text === "string" && m.text.startsWith("Hookが止まった: runfail")).map((m) => m.text),
+      told: told().filter((m) => typeof m.text === "string" && m.text.startsWith("Hookが止まった") && m.hookId === hook.id).map((m) => m.text),
       screen: { list: await atAttr("/hooks", `tr[data-id="${hook.id}"]`, "data-state"), detail: await atAttr(`/hooks/${hook.id}`, '[data-testid="stopped"]', "data-reason") },
       expired: {
         limited,
@@ -566,7 +566,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.early.posts = posts(f.early.delivery).length
     await count(f)
     f.orphans = seen().filter((c) => c.method === "POST" && c.path === "/api/runs" && c.key === null).length
-    f.stops = told().filter((m) => m.text.startsWith("Hookが止まった")).length
+    f.stops = told().filter((m) => m.text.startsWith("Hookが止まった") && m.hookId === f.hook).length
     clear(f.hook, ...f.tells)
   },
 }
