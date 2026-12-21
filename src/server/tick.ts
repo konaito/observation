@@ -1,6 +1,7 @@
 import { d1Executor } from "../core/d1"
 import { dispatch, prepareWaiting } from "../core/hooks/dispatch"
 import { emitSchedules } from "../core/hooks/schedule"
+import { HAS_HELD } from "../core/hooks/overdue"
 import { sendDue } from "../core/hooks/send"
 import { masker } from "../core/hooks/template"
 import { trackingDue, trackRuns } from "../core/hooks/track"
@@ -22,14 +23,14 @@ function describe(error: unknown): string {
   return [error.name, ...frames.slice(0, 3).map((frame) => frame.trim())].join(" ")
 }
 
-async function markTick(exec: Executor, now: number): Promise<{ hasHooks: boolean; hasDue: boolean; judging: boolean; lastError: string | null }> {
+async function markTick(exec: Executor, now: number): Promise<{ hasHooks: boolean; holding: boolean; hasDue: boolean; judging: boolean; lastError: string | null }> {
   const [marked, hooks, tracking, judged] = await exec.batch([
     { sql: "INSERT INTO jobs (name, updated_at) VALUES ('tick', ?) ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at RETURNING last_error", params: [now] },
-    { sql: "SELECT EXISTS (SELECT 1 FROM hooks WHERE enabled = 1) AS enabled", params: [] },
+    { sql: `SELECT EXISTS (SELECT 1 FROM hooks WHERE enabled = 1) AS enabled, ${HAS_HELD} AS held`, params: [] },
     trackingDue(now),
     judgingDue(now),
   ])
-  return { hasHooks: hooks.rows[0].enabled === 1, hasDue: tracking.rows[0].due === 1, judging: judged.rows[0].due === 1, lastError: marked.rows[0].last_error as string | null }
+  return { hasHooks: hooks.rows[0].enabled === 1, holding: hooks.rows[0].held === 1, hasDue: tracking.rows[0].due === 1, judging: judged.rows[0].due === 1, lastError: marked.rows[0].last_error as string | null }
 }
 
 async function writeLastError(exec: Executor, lastError: string | null, now: number): Promise<void> {
@@ -56,14 +57,15 @@ export async function tick(env: HookEnv & SourceEnv, now: number): Promise<void>
   const sendsHooks = Object.keys(deps.targets).length > 0
   if (!sendsHooks && sourcesIn(env).length === 0) return
   const exec = d1Executor(env.DB)
-  const { hasHooks, hasDue, judging, lastError } = await markTick(exec, now)
+  const { hasHooks, holding, hasDue, judging, lastError } = await markTick(exec, now)
   const stages = [
     ...catchUps.map((catchUp) => ({ name: "catch-up", needsHooks: true, run: () => catchUp(exec, now) })),
     { name: "schedule", needsHooks: true, run: () => emitSchedules(exec, now) },
     { name: "poll", needsHooks: false, run: async () => runPollers(exec, await pollers(env, deps), now, pollFetch(env)) },
     // 有効な Hook が無くなっても、頼んだ仕事は読み終える
     ...(hasDue ? [{ name: "track", needsHooks: false, run: () => trackRuns(exec, deps) }] : []),
-    { name: "dispatch", needsHooks: true, run: () => dispatch(exec, deps) },
+    // 最後の Hook を止めるか消した後も、溜めた期限切れの件数を Event にする
+    { name: "dispatch", needsHooks: !holding, run: () => dispatch(exec, deps) },
     { name: "waiting", needsHooks: true, run: () => prepareWaiting(exec, deps) },
     { name: "send", needsHooks: true, run: () => sendDue(exec, deps) },
     // AI の待ち時間で送信を遅らせないよう、送信の後に置く。最後の Hook を止めた後も、取り消された判定を締める

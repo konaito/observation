@@ -719,7 +719,7 @@ api "hooks/$HOOK" -X DELETE
 | `watch.changed` | [`watches`](#hookのためのキー)のURLの中身が変わったとき |
 | `hook.stopped` | Hookが[自動で止まった](#止まるときと止まったことの知らせ)とき |
 | `execution.succeeded`、`execution.failed`、`execution.cancelled`、`execution.needs_input`、`execution.unknown` | `track`のあるHookが頼んだ[仕事が終わったか、止まった](#頼んだ仕事の結果を読む)とき |
-| `execution.expired` | `track`の無いHookの実行が、送る前に待つ間（429、送り直し、承認、AIの判定）に期限を過ぎたとき。`track`のあるHookでは`execution.failed`になります |
+| `execution.expired` | `track`の無いHookの実行が、送る前に待つ間（429、送り直し、承認、AIの判定）に期限を過ぎたときと、届いた時点で[24時間を過ぎていたイベント](#期限を過ぎた要求の知らせ)の実行があったとき。`track`のあるHookでは`execution.failed`になります |
 | `intervention.requested`、`intervention.resolved`、`intervention.expired` | [人の番](#人の承認確認答えを待つ)が来たとき、人が答えたとき、答えの無いまま7日たったとき |
 | 自分で決めた名前 | [`/api/events`](#自分の道具からイベントを送る)に送ったとき |
 
@@ -1075,6 +1075,20 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 }
 ```
 
+#### 期限を過ぎた要求の知らせ
+
+毎分の処理が24時間より長く止まると、再開したときに、期限を過ぎたイベントがまとめて見つかります。その実行は送らずに`expired`にし、次のように知らせます。
+
+| Hook | イベント |
+| --- | --- |
+| `track`がある | `execution.failed`を1件ずつ。`event.after.status`は`expired` |
+| `track`が無い | `execution.expired`を、続いた古いイベントの全体で、Hookごとに1つ |
+
+- `execution.expired`の`event.after.count`に件数が入ります。送る前に待つ間に期限が切れた実行は、1件ずつイベントになり、`count`は1です
+- まとめたイベントの`event.after.executionId`は、最後の実行のidです。`count`が2以上なら、対象が1つに決まらないので、`event.resourceId`は空です。`resource.`の値を差し込むHookでは送れず、失敗に数えます。3つ以上のHookの分が続くと、そのHookは止まります
+- イベントを書くのは、古いイベントを読み終えたときです。毎分50件ずつ読むので、3,000件なら約1時間かかります。その途中で毎分の処理がまた止まると、知らせは再開した後になります
+- イベントの数は、Hookの数だけになります。`track`の無いHookが21個以上同時に期限切れになると、知らせるHookは既定の`policy.maxPerHour`（20）を超えて止まります。そういう使い方では`policy.maxPerHour`を大きくしてください
+
 自分で止めるときは、次のどちらかにします。
 
 - 1つだけ止めるには、`PATCH`で`enabled`を`false`にします。待っている実行は取り消します。送っている途中の1件は止まりません
@@ -1105,7 +1119,7 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 - **差し込む値は、ほかの人が書いた文章です。** 公開のリポジトリでは、誰でもissueの題と本文を書けます。相手がAIなら、指示として読まれないよう、`body`の中で自分の指示とは別のキーに入れます。例は`{"instruction": "要約する", "untrusted_title": "{{event.after.title}}"}`です。条件で、`event.payload.sender.login`を自分に絞ることもできます
 - **ほかの人が書けた値の位置は、`x-observation-untrusted`のheaderで分かります。** `body`に差し込んだ値のうち、ほかの人が中身を決められたものの位置が、`/untrusted_title,/context/log`のように`,`区切りで入ります。位置の書き方はJSON Pointer（RFC 6901）で、各段は`encodeURIComponent`を通してあります。値が空なら、`body`の全体がそうです。相手がAIなら、この位置の値を指示と分けて渡してください。そういう値が1つも無い要求には、このheaderが付きません。`path`と`headers`に差し込んだ値は、ここに入りません。GitHubの値では、番号、ID、`action`、`repository.full_name`、`sender.login`などを除く、`event.payload`の全部と、題とラベルが入ります。`watches`と`/api/events`から来た値は、全部が入ります
 - **同じ要求が2回届くことがあります。** 相手が受け取った後、応答に10秒より長くかかったときや、こちらが結果を書けなかったときです。送り直しでも変わらない`idempotency-key`のheaderを付けるので、相手はこれで見分けられます。2回届くと困るなら、`policy.maxAttempts`を1にします
-- **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです。送る前に待つ間に期限が切れた実行は、`track`のあるHookでは`execution.failed`（`event.after.status`が`expired`）、無いHookでは`execution.expired`のイベントになります。届いた時点で24時間を過ぎていたイベントの実行は、`track`の無いHookではイベントになりません
+- **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです。送る前に待つ間に期限が切れた実行は、`track`のあるHookでは`execution.failed`（`event.after.status`が`expired`）、無いHookでは`execution.expired`のイベントになります。届いた時点で24時間を過ぎていたイベントの実行も同じ名前のイベントになりますが、`track`の無いHookでは[1つにまとめます](#期限を過ぎた要求の知らせ)
 - **`scripts/backfill-core.ts`を流すと、Hookが動くことがあります。** 24時間以内に届き、まだ共通の形の表に無かったイベントがあれば、有効なHookが送ります。困るときは、先にHookを止めてください。`scripts/backfill-items.ts`が足すissueでは動きません
 
 ## Source

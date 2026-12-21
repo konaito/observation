@@ -360,7 +360,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       name: "期限切れを知らせる",
       trigger: { event: "execution.expired" },
       conditions: [],
-      action: { type: "http", target: "notify", method: "POST", path: expiredPath, headers: { authorization: "Bearer {{secret.token}}" }, body: { hookName: "{{event.after.hookName}}", status: "{{event.after.status}}" } },
+      action: { type: "http", target: "notify", method: "POST", path: expiredPath, headers: { authorization: "Bearer {{secret.token}}" }, body: { hookName: "{{event.after.hookName}}", status: "{{event.after.status}}", count: "{{event.after.count}}" } },
       policy: { maxPerHour: 50 },
     })
     const asking = readme(ASK_YONABE)
@@ -397,6 +397,30 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     await settle(tellExpired.id)
     await ticks(2)
     const slowId = `${slow.id}:${opened.eventId}`
+
+    const OLD = 60
+    const old = await addHook({
+      name: "runfail-old",
+      trigger: { event: "runfail.old" },
+      conditions: [],
+      action: { type: "http", target: "notify", method: "POST", path: "/runfail-old/ok", headers: { authorization: "Bearer {{secret.token}}" }, body: { type: "{{event.type}}" } },
+    })
+    // Hook を有効にしたまま Cron が25時間止まっていた代わりに、時刻をさかのぼらせる
+    const longAgo = Date.now() - 25 * 3_600_000
+    run("UPDATE hooks SET active_since = ? WHERE id = ?", longAgo - 1, old.id)
+    run(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2) INSERT INTO observation_events (source, type, dedup_key, resource_id, occurred_at, received_at) SELECT 'push', 'runfail.old', 'runfail-old-' || i, 'push:' || i, ?1, ?1 FROM n",
+      longAgo,
+      OLD,
+    )
+    const heldRows = () => rows("SELECT position FROM jobs WHERE name = ?", `expired:${old.id}`).map((j) => JSON.parse(j.position).count)
+    const oldEvents = () => rows("SELECT resource_id, depth, after FROM observation_events WHERE type = 'execution.expired' AND json_extract(after, '$.hookId') = ?", old.id).map((e) => ({ resource: e.resource_id, depth: e.depth, count: JSON.parse(e.after).count, last: JSON.parse(e.after).executionId }))
+    await tick()
+    const halfway = { held: heldRows(), events: oldEvents().length }
+    await tick()
+    const finished = { held: heldRows(), events: oldEvents() }
+    await settle(tellExpired.id)
+    await ticks(2)
     Object.assign(f, {
       seq,
       row: (({ enabled, consecutive_failures, stopped_reason }) => ({ enabled, consecutive_failures, stopped_reason }))(hookRow(hook.id)),
@@ -413,8 +437,9 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
         failedEvents: rows("SELECT 1 FROM observation_events WHERE type = 'execution.failed' AND cause_execution_id = ?", slowId).length,
         told: callsOf("dest", expiredPath).map((c) => JSON.parse(c.raw)),
       },
+      old: { halfway, finished, lastId: executions(old.id).at(-1)?.id, statuses: [...new Set(statuses(old.id))], made: executions(old.id).length, sent: callsOf("dest", "/runfail-old/ok").length },
     })
-    clear(hook.id, tell.id, tellExpired.id, slow.id)
+    clear(hook.id, tell.id, tellExpired.id, slow.id, old.id)
   },
 
   async "move:now"(f) {

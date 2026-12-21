@@ -789,7 +789,7 @@ describe("期限切れの Event", () => {
         resource_id: "test:1",
         cause_execution_id: id,
         depth: 1,
-        after: { executionId: id, hookId, hookName: "頼む", status: "expired", runState: null, runId: null, url: null, artifactUrls: [], error: null, responseStatus: 429 },
+        after: { executionId: id, hookId, hookName: "頼む", status: "expired", runState: null, runId: null, url: null, artifactUrls: [], error: null, responseStatus: 429, count: 1 },
         payload: null,
       },
     ])

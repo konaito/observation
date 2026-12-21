@@ -8,7 +8,7 @@ Hook が要求を送った後、相手の仕事が終わるまで状態を読み
 - 読み取り: 毎分の tick が、`check_at` の来た実行を `CHECKS_PER_TICK` 件まで取り、`track.path` を GET する。間隔は、受け付けられてからの時間の1割で、1分から60分。24時間でやめる
 - 結果の Event: 仕事が終わると `execution.<状態>` を1行書く。`after` に `hookId`、`runId`、`artifactUrls`、`error` が入り、元の Event の Resource を引き継ぐ。深さは実行の深さに1を足す
 - 仕事の失敗で止める: `policy.stopOnRunFailures` が `true` の Hook は、送った後の結果の `failed` と `unknown` で `consecutive_failures` を1つ足し、`succeeded` で0に戻す。受け付けられただけでは0に戻さない。3で止め、`stoppedReason` は `consecutive_run_failures`。数える文は `src/core/hooks/send.ts` の `COUNT_RUN`
-- 期限切れ: 送れないまま期限の切れた実行は、`track` のある Hook では結果の段が `execution.failed`（`after.status` が `expired`）にする。`track` の無い Hook では、送信の段の片づけが `execution.expired` を書く。届いた時点で期限を過ぎていた Event の実行は、dispatch が最初から expired で作るので、`track` の無い Hook では Event にならない
+- 期限切れ: 送れないまま期限の切れた実行は、`track` のある Hook では結果の段が `execution.failed`（`after.status` が `expired`）にする。`track` の無い Hook では、送信の段の片づけが `execution.expired` を書く。届いた時点で期限を過ぎていた Event の実行は、dispatch が最初から expired で作る。`track` の無い Hook では、件数を `jobs` の `expired:<Hook の id>` の行に溜め、古い Event を読み終えた回に、Hook ごとに1つの `execution.expired`（`after.count` は合計）を書いて行を消す。処理は `src/core/hooks/overdue.ts`
 - 介入: `approval`（送る前）、`review`（`policy.review` の仕事が成功した後）、`question`（`needs_input` で止まったとき）。id は `<実行の id>:<kind>`。`intervention.requested`、`resolved`、`expired` の Event を書く。7日で期限が切れる
 - 答え: `POST /api/interventions/:id/respond` は人だけ。先の1人が 200、後の人は 409 と先の答え。人の答えの Event は深さが0に戻る
 - 見直し: `delayMinutes` の待ちが終わったときに `resource.` の条件を見直し、合えば承認を頼む。承認待ちの間は、後の tick が拾わない

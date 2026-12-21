@@ -58,7 +58,9 @@ check("runfail", "止まった理由と失敗の数が、D1、API、画面の da
 check("runfail", "hook.stopped の Event を1つ書き、README の Hook が1回だけ知らせる", (f) => [f.stopped, f.told], (f: F) => [[{ reason: "consecutive_run_failures", consecutiveFailures: 3, executionId: f.lastId, errorCode: null, name: "runfail" }], ["Hookが止まった: runfail（consecutive_run_failures）"]])
 check("runfail", "止まった後のラベルでは実行を作らない", (f) => f.afterStop, { label: true, made: 6 })
 check("runfail", "track の無い Hook が Retry-After の無い 429 で待ったまま期限が切れると、execution.expired を1つ書く", (f) => [f.expired.limited, f.expired.statuses, f.expired.events, f.expired.failedEvents], [["pending/limited"], ["expired/limited"], [{ type: "execution.expired", depth: 1, status: "expired", hookName: "runfail-429", responseStatus: 429 }], 0])
-check("runfail", "execution.expired で動く Hook が1回だけ知らせる", (f) => f.expired.told, [{ hookName: "runfail-429", status: "expired" }])
+check("runfail", "execution.expired で動く Hook が1回だけ知らせる", (f) => f.expired.told.filter((m: F) => m.hookName === "runfail-429"), [{ hookName: "runfail-429", status: "expired", count: 1 }])
+check("runfail", "届いた時点で期限を過ぎていた60件は、1回目の tick で50件を溜めて Event を書かず、2回目で合計60件の execution.expired を1つ書き、溜めた行を消す", (f) => [f.old.halfway, f.old.finished], (f: F) => [{ held: [50], events: 0 }, { held: [], events: [{ resource: null, depth: 1, count: 60, last: f.old.lastId }] }])
+check("runfail", "その60件は送らずに expired のまま残し、知らせる Hook は1回だけ送る", (f) => [f.old.statuses, f.old.made, f.old.sent, f.expired.told.filter((m: F) => m.hookName === "runfail-old")], [["expired"], 60, 0, [{ hookName: "runfail-old", status: "expired", count: 60 }]])
 
 // ラベルごとの、Yonabe に届く要求の数。2は、いまの経路と Hook の両方が頼む期間
 const POSTS: Record<string, number> = { now: 1, beforeEnable: 1, both: 2, overlap: 2, beforeHookOnly: 2, cut: 2, hookOnly: 1, approved: 1, unopened: 1, beforeBack: 1, backBoth: 2, backNow: 1 }

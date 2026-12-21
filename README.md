@@ -719,7 +719,7 @@ Events have these names:
 | `watch.changed` | The content of a URL in [`watches`](#keys-for-hooks) changed |
 | `hook.stopped` | A hook [stopped by itself](#when-a-hook-stops-and-how-to-hear-about-it) |
 | `execution.succeeded`, `execution.failed`, `execution.cancelled`, `execution.needs_input`, `execution.unknown` | [Work a hook asked for](#following-the-work-you-asked-for) ended or stopped. Only for hooks with `track` |
-| `execution.expired` | A request of a hook without `track` ran out of time while waiting to be sent (on a 429, a retry, an approval or an AI judgment). For hooks with `track`, this is `execution.failed` |
+| `execution.expired` | A request of a hook without `track` ran out of time while waiting to be sent (on a 429, a retry, an approval or an AI judgment), or it was for an event that was [already more than 24 hours old](#hearing-about-requests-that-ran-out-of-time) when it arrived. For hooks with `track`, this is `execution.failed` |
 | `intervention.requested`, `intervention.resolved`, `intervention.expired` | It became [a person's turn](#waiting-for-a-person), the person answered, or 7 days passed without an answer |
 | A name you choose | You sent it to [`/api/events`](#sending-events-from-your-own-tools) |
 
@@ -1075,6 +1075,20 @@ This example asks the receiver's `POST /api/runs` for a fixed job at 10:00 and 2
 }
 ```
 
+#### Hearing about requests that ran out of time
+
+When the every-minute job has been stopped for more than 24 hours, it finds many events that are already too old when it starts again. Their requests are not sent and become `expired`. You hear about them like this.
+
+| Hook | Events |
+| --- | --- |
+| With `track` | One `execution.failed` for each request. `event.after.status` is `expired` |
+| Without `track` | One `execution.expired` for each hook, covering the whole run of old events |
+
+- `event.after.count` of `execution.expired` is the number of requests. A request whose time ran out while it waited to be sent gets its own event, and `count` is 1
+- In an event that covers several requests, `event.after.executionId` is the id of the last one. When `count` is 2 or more, `event.resourceId` is empty, because there is no single resource. A hook that inserts a `resource.` value cannot send for it, and that counts as a failure. Three in a row, one from each of three hooks, stop it
+- The event is written when the last of the old events has been read. The job reads 50 events a minute, so 3,000 events take about an hour. If the job stops again on the way, you hear about them after it starts again
+- There are as many events as hooks. When 21 or more hooks without `track` run out of time together, the hook that tells you goes over the default `policy.maxPerHour` (20) and stops. Raise `policy.maxPerHour` if you use it that way
+
 To stop hooks yourself:
 
 - To stop one, `PATCH` it with `"enabled": false`. Its waiting requests are cancelled. A request that is already being sent is not stopped
@@ -1105,7 +1119,7 @@ The body can be up to 256 KB.
 - **Inserted values are written by other people.** Anyone can write the title and text of an issue in a public repository. If the receiver is an AI, put them under a different key from your instructions, so that they are not read as instructions. For example, `{"instruction": "Summarize this", "untrusted_title": "{{event.after.title}}"}`. You can also add a condition that `event.payload.sender.login` is you
 - **The header `x-observation-untrusted` shows where those values are.** It lists the places in `body` where you inserted a value that someone else could have written, separated by commas, like `/untrusted_title,/context/log`. Each place is a JSON Pointer (RFC 6901), with every part passed through `encodeURIComponent`. An empty value means the whole `body`. If the receiver is an AI, keep the values at these places apart from your instructions. A request without such values does not have this header. Values inserted in `path` and `headers` are not listed. For GitHub, the list covers titles, labels, and everything in `event.payload` except numbers, IDs, `action`, `repository.full_name`, `sender.login` and the like. It covers every value that came from `watches` or `/api/events`
 - **The same request can arrive twice.** This happens when the receiver got it but took more than 10 seconds to answer, or when the result could not be saved here. The header `idempotency-key` stays the same when a request is sent again, so the receiver can tell. If twice is not acceptable, set `policy.maxAttempts` to 1
-- **Requests more than 24 hours after their event are not sent.** This keeps old requests from going out together after a long stop. A request whose time ran out while it waited to be sent becomes an `execution.failed` event (`event.after.status` is `expired`) for a hook with `track`, and an `execution.expired` event for a hook without it. A request for an event that was already more than 24 hours old when it arrived becomes no event for a hook without `track`
+- **Requests more than 24 hours after their event are not sent.** This keeps old requests from going out together after a long stop. A request whose time ran out while it waited to be sent becomes an `execution.failed` event (`event.after.status` is `expired`) for a hook with `track`, and an `execution.expired` event for a hook without it. Requests for events that were already more than 24 hours old when they arrived become events with the same names, but for a hook without `track` they are [put into one](#hearing-about-requests-that-ran-out-of-time)
 - **Running `scripts/backfill-core.ts` can start hooks.** If it copies an event that arrived in the last 24 hours and was missing from the shared tables, active hooks act on it. If you do not want that, stop the hooks first. The issues that `scripts/backfill-items.ts` adds start nothing
 
 ## Sources

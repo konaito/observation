@@ -293,6 +293,8 @@ D1は書き込みを1つずつ順に流すので、`observation_events`のidは�
 - 要求を組み立てられない（差し込む値が無い）ときは、`request`をnullにし、理由を`error`に書いた`pending`の行を作る。送信の段は、この行を送らずに`failed`（`template`）で終える。連続の失敗を数えてHookを止める処理と、止まったことのEventを書く処理を、送信の結果を書く1か所にまとめるためである（7.3）
 - 1回に書く文字の合計が8MBを超えたら、そのEventまでで止め、読み終える位置をそのEventのidにする。残りは次のtickが読み直す。大きすぎる`batch`が断られると、位置が進まず、判定が止まったままになるためである。1件のEventは最大で約3.2MB（Hook 50個、要求64KB）なので、`batch`は約11MBに収まり、必ず1件は進む
 - 1回のtickで、この手順を1回だけ行う。1分に50件、1日に7万2千件まで追いつける。それより多く届いた分は、次のtickに回る
+- `track`の無いHookで、届いた時点で期限を過ぎていた実行は、件数、最後の実行のid、いちばん深い深さを`jobs`の`expired:<HookのID>`の行に足す。古いEventを読み終えた回（50件に達しないか、最後のEventが受けてから24時間以内）に、Hookごとに1つの`execution.expired`を書き、行を消す。有効なHookが無いときも、残った行はEventにして消す。1回の判定ごとに書くと、古いEventが1,050件で21個になり、知らせるHookが1時間20件の上限で止まる。文は`src/core/hooks/overdue.ts`にある
+- 件数を足す文は、`dispatch`の位置より後のEventだけを数え、位置を進める文と同じ`batch`で先に流す。2つのtickが重なっても、二重に足さない
 
 ### 5.4 eventsとCoreの間で落ちたとき
 
@@ -314,7 +316,7 @@ tickは5分ごとに、`events`の前に見たidより後の行のうち、Core�
 逆に、過去の行を写すと、新しい行より大きいidを持つ古いEventができる。数万件が発火の候補になるのを、次の2つで防ぐ。
 
 - `received_at`が、Hookを有効にした時刻（`active_since`）より前のEventでは動かない。既存の行を写したときの`received_at`は、元の`events`の値のままである
-- 受けてから24時間を過ぎたEventでは送らない。合った分は`expired`の行を残す。要るものは`retry`で送る
+- 受けてから24時間を過ぎたEventでは送らない。合った分は`expired`の行を残す。要るものは`retry`で送る。`track`の無いHookでは、続いた古いEventの全体で、Hookごとに1つの`execution.expired`を書く（5.3）
 
 24時間の決まりは、前の版に戻していた間のEventを後から写したときにも当てはまる。戻していた間の分は、24時間以内なら送り、過ぎた分は記録だけを残す。
 
@@ -882,7 +884,7 @@ Phase 2で置き換えると、`yonabe_requests`に行が入らなくなり、�
 
 明示した再実行が主キーに当たらないよう、`m`で始まる別の形のidを最初から決めておく。主キーと一意の索引は、後から変えると表の作り直しになるためである。
 
-`jobs`は、位置を進めながらくり返す仕事を持つ。主キーは`name`で、値は`tick`、`dispatch`、`catchup:github`、`poll:<name>`である。列は`position`（text）、`next_at`（integer）、`lease_until`（integer）、`failures`（integer NOT NULL、既定0）、`last_error`（text）、`updated_at`（integer NOT NULL）にする。
+`jobs`は、位置を進めながらくり返す仕事を持つ。主キーは`name`で、値は`tick`、`dispatch`、`catchup:github`、`poll:<name>`、`expired:<HookのID>`（5.3）である。列は`position`（text）、`next_at`（integer）、`lease_until`（integer）、`failures`（integer NOT NULL、既定0）、`last_error`（text）、`updated_at`（integer NOT NULL）にする。
 
 `observation_events`には、`cause_execution_id`（text）と`depth`（integer）を足す。
 
