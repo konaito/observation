@@ -4,6 +4,7 @@ import type { Executor, Json, Statement } from "../types"
 import { conditionPaths, evaluate, groupNeeds, needsOf, splitJudge, type Needs } from "./conditions"
 import { SCHEDULE_SOURCE, scheduleEvent } from "./schedule"
 import { isNotify } from "./notify"
+import { HAS_HELD, hold, type Overdue, releaseHeld } from "./overdue"
 import { actionPaths, byteLength, prepareWithin } from "./template"
 import { ACTIVE, aiBoundariesOf, type ConditionGroup, type ErrorCode, type ExecutionStatus, type HookDefinition, type HookDeps, type JudgeSpec, type Scope } from "./types"
 
@@ -250,8 +251,7 @@ WHERE id = ?2 AND created_at = ?1 AND status IN ('waiting', 'pending') AND EXIST
 export const firstCheckAt = ({ action }: HookDefinition, now: number) => (isNotify(action) || action.track === undefined ? null : now)
 
 /** 承認もクールダウンも使わない Hook では、INSERT の1文だけを返す */
-function insertExecution(deps: HookDeps, f: Firing, scope: Scope, now: number): Statement[] {
-  const { status, dueAt, request, errorCode, error, approval, judging } = fate(deps, f, scope, now)
+function insertExecution(f: Firing, { status, dueAt, request, errorCode, error, approval, judging }: Fate, now: number): Statement[] {
   const statements: Statement[] = [
     {
       sql:
@@ -303,7 +303,7 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
       params: [],
     },
     // WHERE を付けると、最大値を端から取れず全部の行を読む（docs/design/phase-2-hooks.md の8.3）
-    { sql: "SELECT max(id) AS m FROM observation_events", params: [] },
+    { sql: `SELECT max(id) AS m, ${HAS_HELD} AS held FROM observation_events`, params: [] },
     {
       sql:
         `SELECT ${EVENT_COLUMNS.join(", ")} FROM observation_events ` +
@@ -324,12 +324,17 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
   )
   const events = eventRows.rows as EventRow[]
   const lastRead = events.length === EVENTS_PER_TICK ? events[EVENTS_PER_TICK - 1].id : (newest.rows[0].m as number | null)
-  if (hooks.length === 0 || lastRead === null) return
+  const holding = newest.rows[0].held === 1
+  if (hooks.length === 0 || lastRead === null) {
+    if (holding) await exec.batch(releaseHeld(now))
+    return
+  }
 
   const firings = events.flatMap((event) =>
     hooks.filter((h) => event.id > h.afterEventId && event.received_at >= h.activeSince && matchesTrigger(h, event)).map((h) => firingOf(h, event)),
   )
   const statements: Statement[] = []
+  const overdue: Overdue[] = []
   let written = 0
   let lastWritten = lastRead
   let readTo = lastRead
@@ -339,11 +344,16 @@ export async function dispatch(exec: Executor, deps: HookDeps): Promise<void> {
       readTo = lastWritten
       break
     }
-    const inserted = insertExecution(deps, subject, scope, now)
+    const decided = fate(deps, subject, scope, now)
+    // track のある実行は、読み取りの段が1件ずつ execution.failed にする
+    if (decided.status === "expired" && firstCheckAt(subject.firing.definition, now) === null) overdue.push({ hookId: subject.hook.id, eventId: subject.event.id, depth: subject.depth })
+    const inserted = insertExecution(subject, decided, now)
     written += textBytes(inserted)
     lastWritten = subject.event.id
     statements.push(...inserted)
   }
+  const caughtUp = readTo === lastRead && (events.length < EVENTS_PER_TICK || events[EVENTS_PER_TICK - 1].received_at + EXPIRES_AFTER_MS > now)
+  statements.push(...hold(overdue, now), ...(caughtUp && (holding || overdue.length > 0) ? releaseHeld(now) : []))
   statements.push({
     sql:
       "INSERT INTO jobs (name, position, updated_at) VALUES ('dispatch', ?, ?) " +

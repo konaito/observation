@@ -101,7 +101,7 @@ const STAGES: [name: string, sql: string][] = [
   ["schedule", "h.next_run_at <= ?"],
   ["poll", "FROM jobs WHERE name IN (SELECT value FROM json_each(?))"],
   ["track", "UPDATE executions SET check_at = ?2"],
-  ["dispatch", "SELECT max(id) AS m FROM observation_events"],
+  ["dispatch", "SELECT max(id) AS m, "],
   ["waiting", "e.status = 'waiting' AND e.due_at <= ?"],
   ["send", "RETURNING id, hook_id"],
   ["judge", "AND e.status <> 'waiting' LIMIT"],

@@ -52,7 +52,7 @@ WHERE ${ACTIVE} AND due_at <= ? AND expires_at <= ? AND (status <> 'sending' OR 
 const EXPIRED_EVENT = `INSERT INTO observation_events (source, type, dedup_key, resource_id, actor, occurred_at, received_at, before, after, payload, cause_execution_id, depth)
 SELECT 'execution', 'execution.expired', e.id || ':expired:' || ?1, o.resource_id, NULL, ?1, ?1, NULL,
   json_object('executionId', e.id, 'hookId', e.hook_id, 'hookName', json_extract(v.definition, '$.name'),
-    'status', 'expired', 'runState', NULL, 'runId', NULL, 'url', NULL, 'artifactUrls', json('[]'), 'error', e.error, 'responseStatus', e.response_status),
+    'status', 'expired', 'runState', NULL, 'runId', NULL, 'url', NULL, 'artifactUrls', json('[]'), 'error', e.error, 'responseStatus', e.response_status, 'count', 1),
   NULL, e.id, e.depth + 1
 FROM executions e
 LEFT JOIN observation_events o ON o.id = e.event_id
