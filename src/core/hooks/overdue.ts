@@ -30,7 +30,7 @@ SELECT 'execution', 'execution.expired', e.id || ':expired:held', CASE WHEN json
   NULL, e.id, json_extract(j.position, '$.depth') + 1
 FROM (SELECT position FROM jobs WHERE ${HELD}) j
 CROSS JOIN executions e ON e.id = json_extract(j.position, '$.executionId')
-JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version
+CROSS JOIN hook_versions v ON v.hook_id = e.hook_id AND v.version = e.hook_version
 LEFT JOIN observation_events o ON o.id = e.event_id
 WHERE true
 ON CONFLICT(source, dedup_key) DO NOTHING`

@@ -1085,7 +1085,7 @@ When the every-minute job has been stopped for more than 24 hours, it finds many
 | Without `track` | One `execution.expired` for each hook, covering the whole run of old events |
 
 - `event.after.count` of `execution.expired` is the number of requests. A request whose time ran out while it waited to be sent gets its own event, and `count` is 1
-- In an event that covers several requests, `event.after.executionId` is the id of the last one. When `count` is 2 or more, `event.resourceId` is empty, because there is no single resource. A hook that inserts a `resource.` value cannot send for it
+- In an event that covers several requests, `event.after.executionId` is the id of the last one. When `count` is 2 or more, `event.resourceId` is empty, because there is no single resource. A hook that inserts a `resource.` value cannot send for it, and that counts as a failure. Three in a row, one from each of three hooks, stop it
 - The event is written when the last of the old events has been read. The job reads 50 events a minute, so 3,000 events take about an hour. If the job stops again on the way, you hear about them after it starts again
 - There are as many events as hooks. When 21 or more hooks without `track` run out of time together, the hook that tells you goes over the default `policy.maxPerHour` (20) and stops. Raise `policy.maxPerHour` if you use it that way
 

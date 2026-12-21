@@ -1085,7 +1085,7 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 | `track`が無い | `execution.expired`を、続いた古いイベントの全体で、Hookごとに1つ |
 
 - `execution.expired`の`event.after.count`に件数が入ります。送る前に待つ間に期限が切れた実行は、1件ずつイベントになり、`count`は1です
-- まとめたイベントの`event.after.executionId`は、最後の実行のidです。`count`が2以上なら、対象が1つに決まらないので、`event.resourceId`は空です。`resource.`の値を差し込むHookでは送れません
+- まとめたイベントの`event.after.executionId`は、最後の実行のidです。`count`が2以上なら、対象が1つに決まらないので、`event.resourceId`は空です。`resource.`の値を差し込むHookでは送れず、失敗に数えます。3つ以上のHookの分が続くと、そのHookは止まります
 - イベントを書くのは、古いイベントを読み終えたときです。毎分50件ずつ読むので、3,000件なら約1時間かかります。その途中で毎分の処理がまた止まると、知らせは再開した後になります
 - イベントの数は、Hookの数だけになります。`track`の無いHookが21個以上同時に期限切れになると、知らせるHookは既定の`policy.maxPerHour`（20）を超えて止まります。そういう使い方では`policy.maxPerHour`を大きくしてください
 

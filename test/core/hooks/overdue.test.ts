@@ -319,7 +319,7 @@ test("GET /api/hooks の jobs に、溜めている行は出ない", async () =>
 test.each([
   ["ANALYZE なし", false],
   ["ANALYZE あり", true],
-])("実行と Event が10万行あっても、溜める文と書く文は executions、observation_events、jobs を SCAN しない（%s）", async (_, analyze) => {
+])("実行と Event が10万行あっても、溜める文と書く文は executions、observation_events、jobs、hook_versions を SCAN しない（%s）", async (_, analyze) => {
   const w = world()
   const hookId = await w.hook(definitionOf("頼む"))
   w.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
@@ -327,6 +327,7 @@ test.each([
   w.db.exec(`INSERT INTO executions (id, hook_id, hook_version, event_id, depth, status, attempts, max_attempts, due_at, expires_at, created_at, updated_at)
     SELECT 'x' || id, '${hookId}', 1, id, 0, 'expired', 0, 3, id, id, id, id FROM observation_events`)
   w.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) INSERT INTO jobs (name, updated_at) SELECT 'poll:' || i, 0 FROM n`)
+  w.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) INSERT INTO hook_versions (hook_id, version, definition, created_at) SELECT 'h_' || (i % 10), i, '{}', 0 FROM n`)
   if (analyze) w.db.exec("ANALYZE")
   addEvents(w.db, 3)
   w.clock.t += 25 * HOUR
@@ -339,6 +340,6 @@ test.each([
     const explained = w.db.prepare(`EXPLAIN QUERY PLAN ${sql}`)
     const plan = (explained.all(...params) as { detail: string }[]).map((r) => r.detail)
     explained.finalize()
-    expect([sql.slice(0, 40), plan.filter((d) => /^SCAN (executions|observation_events|jobs|e|o)\b/.test(d))]).toEqual([sql.slice(0, 40), []])
+    expect([sql.slice(0, 40), plan.filter((d) => /^SCAN (executions|observation_events|jobs|e|o|v)\b/.test(d))]).toEqual([sql.slice(0, 40), []])
   }
 })
