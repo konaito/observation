@@ -458,7 +458,7 @@ userの文は`<question>{問い}</question>\n<data>{JSON}</data>`である。
 | 道具 | falseのsourceの扱い |
 | --- | --- |
 | `list_events`、`get_event`、`search_resources`、`get_resource`、`list_relations` | そのsourceのEventとResourceを返さない。ほかのsourceのEventが指すResourceがそのsourceなら、`resource.`の値を返さない |
-| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`judgment`の`input`と`reason`、介入の要求と質問と答えの文（`text`）を返さず、`withheld`に入れる。id、状態、時刻、`error_code`は返す。EventとResourceは、下の「実行から派生したEvent」と同じ条件で、きっかけのEventから元のEventまで全部を見る |
+| `list_executions`、`get_execution`、`list_interventions` | 実行のEventかResourceがそのsourceなら、`request`、`responseExcerpt`、`result`、`resource`、`judgment`の`input`と`reason`、介入の要求と質問と答えの文（`text`）を返さず、`withheld`に入れる。id、状態、時刻、`error_code`、Hookの名前（`hookName`。`get_hook`でも読める）は返す。EventとResourceは、下の「実行から派生したEvent」と同じ条件で、きっかけのEventから元のEventまで全部を見る |
 | `test_hook` | `aiBoundaries`で要求を組み立てる。そのsourceの値を差し込む定義と、条件か`judge`の`fields`で読む定義は、決まりで出さない値として断る。trueのsourceでも、`exposeScope`が出さないpathを差し込むか条件で読む定義は、試す前に断る。条件の当たり外れを返すと、出さない値を少しずつ当てられるためである。当たり外れを伏せて試す形にはしない。試すEventにそのsourceのEventか、下の「実行から派生したEvent」で返さないEventがあれば試さず、`eventId`で名指ししたときは「無い」と同じ応答にする |
 | `describe` | そのsourceのpathを、使えるpathに入れない |
 

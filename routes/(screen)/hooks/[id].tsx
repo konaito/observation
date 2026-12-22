@@ -412,7 +412,7 @@ async function act(c: Context, screen: Screen, id: string, form: Form): Promise<
       return draw(c, screen, data, keep(data, { tried: reply.body.results as TryResult[] }))
     }
     case "run": {
-      const reply = await startHook(exec, deps, id, { eventId: numberOr(eventId) })
+      const reply = await startHook(exec, deps, { boundaries: screen.shown, displayRepo: screen.displayRepo }, id, { eventId: numberOr(eventId) })
       if (reply.status === 201) return seeOther(c, `${pathTo.hook(id)}?ran=${encodeURIComponent((reply.body.execution as { id: string }).id)}`)
       if (reply.status === 400) {
         const data = await reload()

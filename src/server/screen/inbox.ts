@@ -1,5 +1,6 @@
 // 自分の番の読み取りと言葉（docs/design/phase-6-dashboard.md の4章）
-import { exposeResource, type Boundaries } from "../../core/boundary"
+import type { Boundaries } from "../../core/boundary"
+import { exposeCause } from "../../core/cause"
 import { matchesTrigger, type EventRow } from "../../core/hooks/dispatch"
 import type { HookDefinition, Targets } from "../../core/hooks/types"
 import { readIntervention, readInterventions, type Decision, type Intervention, type InterventionKind, type InterventionStatus } from "../../core/interventions"
@@ -27,9 +28,7 @@ export const afterWord = (kind: InterventionKind, decision: Decision): string =>
 
 export function shownIntervention(intervention: Intervention, shown: Boundaries): Intervention {
   const { resource } = intervention
-  if (resource === null) return intervention
-  const kept = exposeResource({ source: resource.source, title: resource.title, url: resource.url }, shown)
-  return { ...intervention, resource: { ...resource, title: typeof kept.title === "string" ? kept.title : null, url: typeof kept.url === "string" ? kept.url : null } }
+  return { ...intervention, resource: resource && exposeCause(resource, shown) }
 }
 
 export type ListFilter = { ok: true; status: "pending" | "all" } | { ok: false; message: string }

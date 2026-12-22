@@ -2,4 +2,4 @@
 import { defineHandler } from "void"
 import { respond, startHook } from "../../../../src/server/hook-api"
 
-export const POST = defineHandler((c) => respond(c, ({ exec, deps, id, body }) => startHook(exec, deps, id, body)))
+export const POST = defineHandler((c) => respond(c, ({ exec, deps, shown, id, body }) => startHook(exec, deps, shown, id, body)))

@@ -186,6 +186,39 @@ describe("readRun", () => {
   })
 })
 
+describe("失敗の符号とやり直せる時刻（#157）", () => {
+  const track: Track = { ...TRACK, errorCode: "run.error.code", retryAt: "run.error.resetAt" }
+  const at = (error: Json) => {
+    const { errorCode, retryAt } = readRun(track, { run: { error } })
+    return [errorCode, retryAt]
+  }
+
+  test("符号は、200文字までの文字列か数。時刻は、ミリ秒の整数だけを読む", () => {
+    expect(at({ code: "claude_limit", resetAt: 1_798_000_000_000 })).toEqual(["claude_limit", 1_798_000_000_000])
+    expect(at({ code: 7, resetAt: null })).toEqual(["7", null])
+    for (const code of [null, "", true, {}, ["a"], "a".repeat(201)] as Json[]) expect(at({ code })).toEqual([null, null])
+    for (const resetAt of ["2026-12-23T03:00:00Z", "1798000000000", 1_798_000_000, 1_798_000_000_000.5, 0, -1, 1e13, 1e300, true, {}] as Json[]) expect(at({ resetAt })).toEqual([null, null])
+    expect(at(null)).toEqual([null, null])
+  })
+
+  test("場所を書いた Hook だけが、結果の JSON に残す。次の読み取りで無くなれば null に戻る", async () => {
+    const answers: { [key: string]: Json }[] = [{ state: "running", error: { code: "claude_limit", resetAt: 1_798_000_000_000 } }, { state: "failed", error: { code: "run_without_pr" } }]
+    const w = await asked({ definition: definitionOf({ track }), read: () => json(runOf(answers.shift())) })
+    await w.track()
+    expect(resultOf(w.run())).toMatchObject({ errorCode: "claude_limit", retryAt: 1_798_000_000_000 })
+    w.clock.t += MINUTE
+    await w.track()
+    expect(resultOf(w.run())).toMatchObject({ errorCode: "run_without_pr", retryAt: null })
+    const plain = await asked({ read: () => json(runOf({ state: "failed", error: { code: "x", resetAt: 1_798_000_000_000 } })) })
+    await plain.track()
+    expect(Object.keys(resultOf(plain.run()) as object)).toEqual(["url", "artifactUrls", "error", "checkError"])
+  })
+
+  test("受け付けの応答で断られたときも、符号を残す", () => {
+    expect(acceptedRun(track, 409, JSON.stringify({ run: { error: { code: "closed" } } }), (t) => t)).toMatchObject({ runState: "failed", result: { errorCode: "closed", retryAt: null } })
+  })
+})
+
 describe("送った直後（3.3）", () => {
   const accepted = async (accept: Respond, acceptStatus = [409]) => {
     const w = world({ accept })

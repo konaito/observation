@@ -366,6 +366,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const asking = readme(ASK_YONABE)
     const hook = await addHook({ ...asking, name: "runfail", policy: { ...asking.policy, stopOnRunFailures: true } })
     const seq: Row[] = []
+    const failures: Row[] = []
     for (const mode of ["fail", "fail", "done", "fail", "fail", "fail"]) {
       const { eventId } = await label(`runfail-${mode}`)
       await settle(hook.id)
@@ -373,6 +374,8 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       await follow(hook.id, id)
       const row = hookRow(hook.id)
       seq.push({ mode, runState: (await shown(id)).runState, failures: row.consecutive_failures, enabled: row.enabled })
+      const listed = (await must("GET", `/api/executions?hook=${hook.id}`)).executions.find((e: Row) => e.id === id)
+      for (const e of [listed, await shown(id)]) failures.push({ mode, resource: e.resource, hookName: e.hookName, code: e.runErrorCode, retryAt: e.retryAt })
     }
     await settle(tell.id)
     await ticks(2)
@@ -423,6 +426,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     await ticks(2)
     Object.assign(f, {
       seq,
+      failures,
       row: (({ enabled, consecutive_failures, stopped_reason }) => ({ enabled, consecutive_failures, stopped_reason }))(hookRow(hook.id)),
       api: { enabled: shownHook.enabled, stoppedReason: shownHook.stoppedReason, consecutiveFailures: shownHook.consecutiveFailures },
       stopped: stopped.map(({ reason, consecutiveFailures, executionId, errorCode, name }) => ({ reason, consecutiveFailures, executionId, errorCode, name })),

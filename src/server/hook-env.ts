@@ -4,7 +4,7 @@ import { aiBoundaries, sourceBoundaries } from "../sources/boundaries"
 import { judgeSettings } from "./judge-env"
 
 /** HOOK_SECRETS、AI_API_KEY、DEV_NO_AUTH のほかは、lib/settings.ts が設定から作る文字列。設定に無ければ空 */
-export type HookEnv = { DB: D1Database; HOOK_TARGETS?: string; HOOK_NOTIFY?: string; HOOK_SECRETS?: string; WATCHES?: string; SOURCES?: string; ACCESS_EVENT_CLIENTS?: string; AI_SETTINGS?: string; AI_API_KEY?: string; DEV_NO_AUTH?: string }
+export type HookEnv = { DB: D1Database; HOOK_TARGETS?: string; HOOK_NOTIFY?: string; HOOK_SECRETS?: string; WATCHES?: string; SOURCES?: string; ACCESS_EVENT_CLIENTS?: string; AI_SETTINGS?: string; AI_API_KEY?: string; DEV_NO_AUTH?: string; REPO_ALIASES?: string }
 
 type Secrets = HookDeps["secrets"]
 

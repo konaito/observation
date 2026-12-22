@@ -2,6 +2,7 @@
 import { exposeScope, isUnknownSource, withheldPaths, type Boundaries, type Sides } from "./boundary"
 import { DEPTH_MAX } from "./hooks/dispatch"
 import type { SourceReader } from "./hooks/types"
+import { sourceOfResourceId } from "./ids"
 import type { Executor, Json, Statement } from "./types"
 
 /**
@@ -142,11 +143,6 @@ const cursorOf =
   }
 
 // resourceId() は "<source>:<external_id>" で作る。source の id は lib/settings.ts の SOURCE_ID の検査で : を含まないので、最初の : の前が source になる
-const sourceOfResourceId = (id: string): string | undefined => {
-  const at = id.indexOf(":")
-  return at > 0 ? id.slice(0, at) : undefined
-}
-
 /** MCP の読み方で、決まりの無い source の Resource を指す id か。外の id を出さず、隠した source の有る無しも当てさせない */
 const hidesId = (deps: ReadDeps, id: string) => deps.hidesUnknown && isUnknownSource(deps.boundaries, sourceOfResourceId(id))
 const hidesSource = (deps: ReadDeps, source: string) => deps.hidesUnknown && isUnknownSource(deps.boundaries, source)

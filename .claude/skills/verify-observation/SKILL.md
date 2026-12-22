@@ -154,7 +154,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | `race` | 2人が同時に答える。両方の勝ちが出るまで繰り返す。3人目の答えも断る |
 | `access` | JWT の無い要求、読むだけのトークン、Hook のトークン、一覧に無いトークン、人 |
 | `limits` | 1回の tick の枠を超える数のラベル |
-| `runfail` | `policy.stopOnRunFailures` の Hook が、run の失敗で数を足し、成功で0に戻し、3回続けて失敗すると `consecutive_run_failures` で止まる。README の Hook が1回だけ知らせる。`track` の無い Hook が Retry-After の無い 429 のまま期限を過ぎると、`execution.expired` が1つでき、それで動く Hook が1回だけ送る。届いた時点で期限を過ぎていた60件の Event では、2回の tick に分かれても `execution.expired` が1つで、`count` が60になる |
+| `runfail` | `policy.stopOnRunFailures` の Hook が、run の失敗で数を足し、成功で0に戻し、3回続けて失敗すると `consecutive_run_failures` で止まる。失敗した実行が、一覧と1件で元の issue、Hook の名前、符号、やり直せる時刻を返す。README の Hook が1回だけ知らせる。`track` の無い Hook が Retry-After の無い 429 のまま期限を過ぎると、`execution.expired` が1つでき、それで動く Hook が1回だけ送る。届いた時点で期限を過ぎていた60件の Event では、2回の tick に分かれても `execution.expired` が1つで、`count` が60になる |
 | `move` | README の手順で yonabe ラベルを Hook に移し、戻す。`.env` の `YONABE_HOOK` を変えて、開発サーバーを5回立てる |
 
 - `move` は、ラベルごとに Yonabe に届いた POST と run の数を数える。切り替えの直前に付けたラベルと、いまの経路が応答を待つ間に開発サーバーを SIGKILL で止めたラベルを含む。`fake-yonabe.ts` の応え方の `slow` と `cut` は、この2つの要求を重ねるためにある

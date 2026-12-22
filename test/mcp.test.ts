@@ -269,7 +269,7 @@ describe("実行と介入は、AI に渡さない source の値を返さない�
     for (const id of ["mail", "cross", "gone"]) {
       const e = byId[id]
       expect(e).toMatchObject({ status: "waiting", errorCode: "transient", runState: "needs_input", untrusted: [] })
-      const ran = id === "gone" ? [] : ["execution.runId"]
+      const ran = id === "gone" ? [] : ["execution.resource", "execution.runId"]
       expect(e.withheld.sort()).toEqual(["execution.artifactUrls", "execution.error", "execution.runUrl", "execution.runError", ...ran].sort())
       for (const key of ["error", "runId", "runUrl", "artifactUrls", "runError", "checkError"]) expect(e).not.toHaveProperty(key)
       const one = value(await w.use("get_execution", { id: e.id })).execution

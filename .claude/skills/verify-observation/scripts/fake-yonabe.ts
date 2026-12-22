@@ -20,7 +20,7 @@ function advance(run: any) {
   if (run.answers) Object.assign(run, pr)
   else if (mode === "step") Object.assign(run, run.state === "queued" ? { state: "running" } : pr)
   else if (mode === "ask") Object.assign(run, { state: "failed", error: { kind: "needs-input", message: "A と B のどちらにするか" } })
-  else if (mode === "fail") Object.assign(run, { state: "failed", error: { kind: "exit", message: "終了コード 1" } })
+  else if (mode === "fail") Object.assign(run, { state: "failed", error: { kind: "limit", message: "上限に達した", code: "claude_limit", resetAt: Date.parse("2030-01-02T03:04:05Z") } })
 }
 
 function newRun(repo: string, issue: number) {

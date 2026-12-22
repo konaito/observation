@@ -53,6 +53,20 @@ check("limits", "1回の tick で送るのは SENDS_PER_TICK 件まで。残り�
 check("limits", "1回の tick で状態を読むのは CHECKS_PER_TICK 件まで。残りは次の tick が読む", (f) => [within(f.checks, f.checksPerTick), f.checks.length >= 2, sum(f.checks)], (f: F) => [true, true, f.total])
 check("limits", "枠を超えた分も含めて、結果の Event が1件に1つずつできる", (f) => f.events, (f: F) => times(f.total, ["execution.succeeded"]))
 
+check(
+  "runfail",
+  "失敗した仕事の実行が、一覧と1件の両方で、元の issue、Hook の名前、失敗の符号、やり直せる時刻を返す",
+  (f) => f.failures.map((e: F) => ({ ...e, resource: { ...e.resource, id: e.resource.id.replace(/#\d+$/, ""), url: e.resource.url.replace(/\/\d+$/, ""), title: typeof e.resource.title } })),
+  ["fail", "fail", "done", "fail", "fail", "fail"].flatMap((mode) =>
+    times(2, {
+      mode,
+      resource: { id: `github:example/runfail-${mode}`, title: "string", url: `https://github.com/example/runfail-${mode}/issues`, repo: `example/runfail-${mode}` },
+      hookName: "runfail",
+      code: mode === "fail" ? "claude_limit" : null,
+      retryAt: mode === "fail" ? "2030-01-02T03:04:05.000Z" : null,
+    }),
+  ),
+)
 check("runfail", "stopOnRunFailures の Hook は、run の失敗で1つ足し、成功で0に戻し、3回続けて失敗すると止まる", (f) => f.seq.map((s: F) => [s.mode, s.runState, s.failures, s.enabled]), [["fail", "failed", 1, 1], ["fail", "failed", 2, 1], ["done", "succeeded", 0, 1], ["fail", "failed", 1, 1], ["fail", "failed", 2, 1], ["fail", "failed", 3, 0]])
 check("runfail", "止まった理由と失敗の数が、D1、API、画面の data 属性で consecutive_run_failures と読める", (f) => [f.row, f.api, f.screen], [{ enabled: 0, consecutive_failures: 3, stopped_reason: "consecutive_run_failures" }, { enabled: false, stoppedReason: "consecutive_run_failures", consecutiveFailures: 3 }, { list: "auto-stopped", detail: "consecutive_run_failures" }])
 check("runfail", "hook.stopped の Event を1つ書き、README の Hook が1回だけ知らせる", (f) => [f.stopped, f.told], (f: F) => [[{ reason: "consecutive_run_failures", consecutiveFailures: 3, executionId: f.lastId, errorCode: null, name: "runfail" }], ["Hookが止まった: runfail（consecutive_run_failures）"]])

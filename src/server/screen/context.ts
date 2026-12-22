@@ -7,6 +7,7 @@ import { personBoundaries } from "../../sources/boundaries"
 import { readers } from "../../sources/registry"
 import type { Caller } from "../access"
 import { hookDeps, type HookEnv } from "../hook-env"
+import { repoNames, type RepoNames } from "../repos"
 
 export type Screen = {
   exec: Executor
@@ -14,6 +15,7 @@ export type Screen = {
   deps: HookDeps
   /** 介入と Event と Resource を見せるときの境界 */
   shown: Boundaries
+  displayRepo: RepoNames["displayRepo"]
   caller: Caller
   now: number
 }
@@ -41,6 +43,7 @@ export function screenOf(c: Context): Screen {
     exec: executorOf(c),
     deps: hookDeps({ ...env, HOOK_SECRETS: undefined }, readers),
     shown: personBoundaries(env),
+    displayRepo: repoNames(env.REPO_ALIASES).displayRepo,
     caller: c.get("caller"),
     now: Date.now(),
   }

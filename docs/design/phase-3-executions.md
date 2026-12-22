@@ -104,7 +104,9 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
   "url": "run.threadUrl",
   "artifactUrls": ["run.prUrl"],
   "question": "run.error.message",
-  "error": "run.error.message"
+  "error": "run.error.message",
+  "errorCode": "run.error.code",
+  "retryAt": "run.error.resetAt"
 }
 ```
 
@@ -118,6 +120,8 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 | `artifactUrls` | 成果物のURLの場所。10個まで |
 | `question` | `needs_input`のときに、質問の文がある場所 |
 | `error` | 失敗の文がある場所 |
+| `errorCode` | 失敗の符号の場所。200文字までの文字列か数だけを読む（#157） |
+| `retryAt` | やり直せるようになる時刻の場所。UTCのUnixミリ秒の整数だけを読む。文からは読まない（#157） |
 
 - 状態は、`state`を前から見て、値が`states`のどこかにある最初のものに決める。上の例では、`failed`のrunでも`run.error.kind`が`needs-input`なら`needs_input`になる。条件の式を足さずに済む
 - 相手の値は文字列にして比べる。`true`や数も書ける
@@ -662,7 +666,11 @@ READMEに書く注意。
 | `runUrl`、`artifactUrls`、`runError` | `result`から |
 | `checkError`、`nextCheckAt` | 直前に読めなかった理由と、次に読む時刻。終わっていればnull |
 | `runFinishedAt` | 終わったと分かった時刻 |
+| `runErrorCode`、`retryAt` | `result`から。`track`に場所を書いたHookの結果にだけある（#157） |
+| `resource`、`hookName` | きっかけのEventのResourceと、動いた版のHookの名前。読むときに結ぶ（#157） |
 
+- `resource`は、一覧で返す行を決めた後に主キーで結ぶ。D1の呼び出しは1回のままで、読む行は返す1件につき3行増える。手元のD1（miniflare。Hook30個、版300行、実行2万行、Event5万行、Resource1万行）で1回ずつ数えると、絞らない200件で201行が801行、`runState=failed`の200件で798行が1,398行になった
+- `resource`の題、URL、repoは、介入の`resource`と同じ関数で、Sourceの決まりを通してから返す
 - `POST /api/hooks/:id/test`の`results`に`needsApproval`を足す。宛先の設定による承認は、Hookの定義を見ても分からないためである
 - `PATCH /api/hooks/:id`は、トークンが`policy.approval`を外す変更に403を返す
 
@@ -679,7 +687,7 @@ READMEに書く注意。
 | `run_id` text | 相手の仕事のid |
 | `run_state` text | 3.1の値 |
 | `run_finished_at` integer | 終わったと分かった時刻 |
-| `result` text | JSON。`url`、`artifactUrls`、`error`、`checkError` |
+| `result` text | JSON。`url`、`artifactUrls`、`error`、`checkError`。`track`に書いたときだけ`errorCode`、`retryAt` |
 
 `interventions`の表。
 

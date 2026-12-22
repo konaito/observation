@@ -316,6 +316,7 @@ describe("readExecutions", () => {
       id: "2", hookId: "h_1", hookVersion: 1, eventId: 1, depth: 2, status: "failed", attempts: 3, maxAttempts: 3, dueAt: NOW, expiresAt: NOW + DAY,
       responseStatus: 500, errorCode: "transient", error: "理由", createdAt: NOW + 1, updatedAt: NOW + 1, startedAt: null, finishedAt: null,
       approval: null, runId: null, runState: null, runUrl: null, artifactUrls: [], runError: null, checkError: null, nextCheckAt: null, runFinishedAt: null,
+      resource: null, hookName: null, runErrorCode: null, retryAt: null,
     })
     expect(await readExecution(exec, "2")).toEqual({ ...first, request: '{"path":"/x"}', responseExcerpt: "だめ" })
     expect(await readExecution(exec, "9")).toBe(null)

@@ -210,7 +210,7 @@ export function parseDefinition(input: unknown, targets: Targets, notify: Notify
   }
 
   const track = (value: unknown, at: string) => {
-    const t = object(value, at, ["id", "path", "state", "states", "url", "artifactUrls", "question", "error"])
+    const t = object(value, at, ["id", "path", "state", "states", "url", "artifactUrls", "question", "error", "errorCode", "retryAt"])
     if (!t) return
     const place = (v: unknown, where: string) => {
       if (typeof v !== "string" || !isPath(v)) fail(where, "応答の中の場所を run.id の形で書く")
@@ -249,7 +249,7 @@ export function parseDefinition(input: unknown, targets: Targets, notify: Notify
       })
     }
 
-    for (const key of ["url", "question", "error"]) if (t[key] !== undefined) place(t[key], under(at, key))
+    for (const key of ["url", "question", "error", "errorCode", "retryAt"]) if (t[key] !== undefined) place(t[key], under(at, key))
     if (t.artifactUrls !== undefined) {
       if (Array.isArray(t.artifactUrls)) places(t.artifactUrls, under(at, "artifactUrls"), 0, ARTIFACT_URLS_MAX)
       else fail(under(at, "artifactUrls"), "配列にする")
