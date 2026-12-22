@@ -426,9 +426,9 @@ export const POST = defineHandler(async (c) => {
   const read = await readForm(c)
   if (!read.ok) return show(c, read.status, read.status === 413 ? "送った内容が大きすぎる" : "フォームの形が違う")
   if (read.form.get("do") !== "retry") return show(c, 400, "知らない操作")
-  const { exec, deps } = screenOf(c)
+  const { exec, deps, shown, displayRepo } = screenOf(c)
   const id = c.req.param("id") ?? ""
-  const reply = await resendExecution(exec, deps, id)
+  const reply = await resendExecution(exec, deps, { boundaries: shown, displayRepo }, id)
   if (reply.status === 200) return seeOther(c, pathTo.execution(id))
   return show(c, 409, String(reply.body.error))
 })

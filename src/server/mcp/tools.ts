@@ -4,7 +4,7 @@ import type { HookDeps } from "../../core/hooks/types"
 import { listEvents, listRelations, listResources, readEvent, readResource, type ReadDeps } from "../../core/read"
 import type { Executor } from "../../core/types"
 import type { Agent } from "../access"
-import { addHook, changeHook, listExecutions, listHooks, showExecution, showHook, type Problem, type Reply } from "../hook-api"
+import { addHook, changeHook, listExecutions, listHooks, showExecution, showHook, type Problem, type Reply, type Shown } from "../hook-api"
 import { listInterventions } from "../intervention-api"
 import { argsIn, type Args } from "./args"
 import { CATALOG } from "./catalog"
@@ -39,6 +39,7 @@ export type ToolCall = {
   exec: Executor
   hooks: HookDeps & { boundaries: AiBoundaries }
   read: ReadDeps & { boundaries: AiBoundaries; hidesUnknown: true }
+  displayRepo: Shown["displayRepo"]
   caller: Agent
 }
 export type ToolResult = { ok: true; value: Record<string, unknown> } | { ok: false; error: string }
@@ -57,9 +58,11 @@ const isTool = (name: string): name is ToolName => Object.hasOwn(TOOLS, name)
 /** Hook の作り手として残す名前（docs/design/phase-5-ai.md の9.3） */
 const creatorOf = (caller: Agent): Agent => ({ ...caller, id: `mcp:${caller.id ?? ""}` })
 
+const shownBy = ({ hooks, displayRepo }: ToolCall): Shown => ({ boundaries: hooks.boundaries, displayRepo })
+
 async function shieldedExecutions(call: ToolCall, views: Record<string, unknown>[]) {
   const hidden = await hiddenExecutions(call.exec, call.read, views.map((view) => String(view.id)))
-  return views.map((view) => shieldExecution(view, hidden.has(String(view.id))))
+  return views.map((view) => shieldExecution(view, hidden.has(String(view.id)), call.hooks.boundaries))
 }
 
 async function run(call: ToolCall, name: ToolName, args: Args): Promise<ToolResult> {
@@ -80,12 +83,12 @@ async function run(call: ToolCall, name: ToolName, args: Args): Promise<ToolResu
     case "list_relations":
       return read(await listRelations(exec, call.read, strings(args)))
     case "list_executions": {
-      const reply = await listExecutions(exec, strings(args))
+      const reply = await listExecutions(exec, shownBy(call), strings(args))
       if (reply.status >= 400) return asResult(reply)
       return success({ executions: await shieldedExecutions(call, reply.body.executions as Record<string, unknown>[]) })
     }
     case "get_execution": {
-      const reply = await showExecution(exec, text(args, "id") as string)
+      const reply = await showExecution(exec, shownBy(call), text(args, "id") as string)
       if (reply.status >= 400) return asResult(reply)
       const [execution] = await shieldedExecutions(call, [reply.body.execution as Record<string, unknown>])
       return success({ execution })

@@ -457,7 +457,9 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
            "url": "run.threadUrl",
            "artifactUrls": ["run.prUrl"],
            "question": "run.error.message",
-           "error": "run.error.message"
+           "error": "run.error.message",
+           "errorCode": "run.error.code",
+           "retryAt": "run.error.resetAt"
          }
        },
        "policy": { "maxPerHour": 20 }
@@ -763,6 +765,8 @@ api "hooks/$HOOK" -X DELETE
 | `artifactUrls` | できあがった物のURLがある場所の配列。10個まで |
 | `question` | `needs_input`のときに、質問の文がある場所 |
 | `error` | 失敗の理由がある場所 |
+| `errorCode` | 失敗の種類を表す、変わらない符号がある場所。200文字までの文字列か数を読みます |
+| `retryAt` | 利用上限などで、やり直せるようになる時刻がある場所。1970年からのミリ秒の数（UTC）だけを読みます。文字で書いた時刻は読みません |
 
 - 最初に読むのは、相手が受け付けてから約1分後です。その後は、受け付けてからの時間の1割だけ間を空けます。間隔は1分から60分です。30分で終わる仕事なら、終わってから3分ほどで気づきます
 - 24時間たっても終わらなければ、読むのをやめて`execution.unknown`にします。相手が404か410を返したときも同じです
@@ -770,7 +774,7 @@ api "hooks/$HOOK" -X DELETE
 - `event.after`には、`hookId`、`hookName`、`runState`、`runId`、`url`、`artifactUrls`、`error`などが入ります。`event.payload`は、最後に読んだ応答です
 - 相手が`POST /api/events`に`causedBy`を付けて知らせると、次の毎分の処理で状態を読みます。間隔を待たずに気づけます
 
-結果は`GET /api/executions`の`runState`、`runUrl`、`artifactUrls`、`runError`でも読めます。読めなかったときの理由は`checkError`にあります。
+結果は`GET /api/executions`の`runState`、`runUrl`、`artifactUrls`、`runError`、`runErrorCode`、`retryAt`でも読めます。読めなかったときの理由は`checkError`にあります。
 
 終わった仕事の結果で、次のHookを動かせます。次は、上のYonabeのHookがPRを作ったら知らせる例です。`h_0123456789ab`は、仕事を頼んだHookの`id`に書き換えます。
 
@@ -953,7 +957,9 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
         "url": "run.threadUrl",
         "artifactUrls": ["run.prUrl"],
         "question": "run.error.message",
-        "error": "run.error.message"
+        "error": "run.error.message",
+        "errorCode": "run.error.code",
+        "retryAt": "run.error.resetAt"
       }
     },
     "policy": { "maxPerHour": 20 }
@@ -988,6 +994,8 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 - `version`には、読んだときの版の番号を書きます。ほかの人や台本が先に変えていると409が返るので、読み直してから変えてください。版が上がるのは、`definition`を変えたときだけです
 - `PATCH`の応答の`cancelled`は、有効か止めるかを切り替えたときに取り消した、送る前の実行の数です。止めると、送る前の実行は`cancelled`になります。切り替えない変更では0です
 - `status`か`runState`で絞るときは、直近の1,000件の中から探します
+- 実行には、きっかけになったissueなどの`resource`（`id`、`title`、`url`、`repo`）と、動いたときのHookの名前の`hookName`が付きます。同じissueの実行かどうかは`resource.id`で比べます。時刻で動いたHookと、きっかけのイベントが保持期間で消えた実行では、`resource`は`null`です
+- `runErrorCode`と`retryAt`は、`track`に[`errorCode`と`retryAt`](#頼んだ仕事の結果を読む)を書いたHookの実行だけに入ります。書く前に終わった実行と、相手が値を返さなかった実行では`null`です。`retryAt`は過ぎた時刻のこともあります
 - `run`と`retry`も、送るのは次の毎分の処理です。止まっているHookでは409が返ります。承認が要るHookでは、どちらも人の承認を待ちます
 - `apiClientIds`のトークンは読むだけです。変えられるのは、ログインした自分と`hookClientIds`のトークンです。人の答えを待つものに答えられるのと、Hookの`policy.approval`を外せるのは、ログインした自分だけです
 

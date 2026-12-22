@@ -1,5 +1,7 @@
 // /api/hooks と /api/executions の中身。routes/ のファイルは、ここの関数を呼ぶだけにする（test/hook-api.test.ts で確かめる）
 import type { Context } from "hono"
+import type { Boundaries } from "../core/boundary"
+import { exposeCause } from "../core/cause"
 import { d1Executor } from "../core/d1"
 import { parseDefinition } from "../core/hooks/definition"
 import { splitJudge } from "../core/hooks/conditions"
@@ -10,6 +12,7 @@ import type { Executor } from "../core/types"
 import { readers } from "../sources/registry"
 import type { Caller } from "./access"
 import { hookDeps, type HookEnv } from "./hook-env"
+import { repoNames, type RepoNames } from "./repos"
 
 export type Reply = { status: 200 | 201 | 400 | 403 | 404 | 409; body: Record<string, unknown> }
 export type Problem = { path: string; message: string }
@@ -40,8 +43,19 @@ const hookView = (hook: Hook) => ({
   stoppedAt: isoOrNull(hook.stoppedAt),
 })
 
-const executionView = <T extends ExecutionSummary>(execution: T) => ({
+/** 実行を返すときの、出してよい値の決まりと、改名した repo の読み替え */
+export type Shown = { boundaries: Boundaries; displayRepo: RepoNames["displayRepo"] }
+
+function shownResource(resource: ExecutionSummary["resource"], { boundaries, displayRepo }: Shown) {
+  if (resource === null) return null
+  const { id, title, url, repo } = exposeCause(resource, boundaries)
+  return { id, title, url, repo: repo && displayRepo(repo) }
+}
+
+const executionView = <T extends ExecutionSummary>(execution: T, shown: Shown) => ({
   ...execution,
+  resource: shownResource(execution.resource, shown),
+  retryAt: isoOrNull(execution.retryAt),
   dueAt: iso(execution.dueAt),
   expiresAt: iso(execution.expiresAt),
   createdAt: iso(execution.createdAt),
@@ -57,8 +71,8 @@ const judgmentView = ({ costNusd, decidedAt, ...judgment }: ExecutionJudgment) =
 // AI の理由と、AI に送った本文は、外の人が書いた文から作られる（docs/design/phase-5-ai.md の4.2）
 const JUDGMENT_UNTRUSTED = ["judgment.reason", "judgment.input.data"]
 
-const fullExecutionView = <T extends ExecutionSummary & { request: string | null; judgment?: ExecutionJudgment }>({ judgment, ...execution }: T) => ({
-  ...executionView(execution),
+const fullExecutionView = <T extends ExecutionSummary & { request: string | null; judgment?: ExecutionJudgment }>({ judgment, ...execution }: T, shown: Shown) => ({
+  ...executionView(execution, shown),
   request: execution.request === null ? null : JSON.parse(execution.request),
   ...(judgment && { judgment: judgmentView(judgment), untrusted: JUDGMENT_UNTRUSTED }),
 })
@@ -157,14 +171,14 @@ export async function checkDefinition(exec: Executor, deps: HookDeps, body: unkn
   return ok({ definition, results: await tryHook(exec, deps, { id: hookId ?? UNSAVED_HOOK, definition }, null) })
 }
 
-export async function startHook(exec: Executor, deps: HookDeps, id: string, body: unknown): Promise<Reply> {
+export async function startHook(exec: Executor, deps: HookDeps, shown: Shown, id: string, body: unknown): Promise<Reply> {
   const problems = problemsIn(body, { eventId: positive })
   if (problems.length > 0) return invalid(problems)
   const started = await runHook(exec, deps, id, (body as { eventId: number }).eventId)
-  return started.ok ? ok({ execution: fullExecutionView(started.execution) }, 201) : refused(started)
+  return started.ok ? ok({ execution: fullExecutionView(started.execution, shown) }, 201) : refused(started)
 }
 
-export async function listExecutions(exec: Executor, query: { hook?: string; status?: string; runState?: string; limit?: string }): Promise<Reply> {
+export async function listExecutions(exec: Executor, shown: Shown, query: { hook?: string; status?: string; runState?: string; limit?: string }): Promise<Reply> {
   const problems: Problem[] = []
   const limit = query.limit === undefined ? LIMIT_DEFAULT : Number(query.limit)
   if (!isPositive(limit) || limit > LIMIT_MAX) problems.push({ path: "limit", message: `1 から ${LIMIT_MAX} の整数にする` })
@@ -173,21 +187,21 @@ export async function listExecutions(exec: Executor, query: { hook?: string; sta
   const runState = RUN_STATES.find((s) => s === query.runState)
   if (query.runState !== undefined && !runState) problems.push({ path: "runState", message: `${RUN_STATES.join("、")} のどれかにする` })
   if (problems.length > 0) return invalid(problems)
-  return ok({ executions: (await readExecutions(exec, { hookId: query.hook, status, runState, limit })).map(executionView) })
+  return ok({ executions: (await readExecutions(exec, { hookId: query.hook, status, runState, limit })).map((execution) => executionView(execution, shown)) })
 }
 
-export async function showExecution(exec: Executor, id: string): Promise<Reply> {
+export async function showExecution(exec: Executor, shown: Shown, id: string): Promise<Reply> {
   const execution = await readExecution(exec, id)
-  return execution ? ok({ execution: fullExecutionView(execution) }) : missing("実行")
+  return execution ? ok({ execution: fullExecutionView(execution, shown) }) : missing("実行")
 }
 
-export async function resendExecution(exec: Executor, deps: HookDeps, id: string): Promise<Reply> {
+export async function resendExecution(exec: Executor, deps: HookDeps, shown: Shown, id: string): Promise<Reply> {
   const retried = await retryExecution(exec, id, deps.now(), deps.targets)
-  return retried.ok ? ok({ execution: fullExecutionView(retried.execution) }) : refused(retried)
+  return retried.ok ? ok({ execution: fullExecutionView(retried.execution, shown) }) : refused(retried)
 }
 
 /** 本文の無い要求は {} と読む。応答に秘密の値が混ざらないよう、HOOK_SECRETS は渡さない */
-export async function respond(c: Context, run: (call: { exec: Executor; deps: HookDeps; caller: Caller; id: string; body: unknown }) => Promise<Reply>): Promise<Response> {
+export async function respond(c: Context, run: (call: { exec: Executor; deps: HookDeps; shown: Shown; caller: Caller; id: string; body: unknown }) => Promise<Reply>): Promise<Response> {
   const env = c.env as HookEnv
   const text = await c.req.text()
   let body: unknown
@@ -197,6 +211,6 @@ export async function respond(c: Context, run: (call: { exec: Executor; deps: Ho
     return c.json({ error: "本文が JSON でない" }, 400)
   }
   const deps = hookDeps({ ...env, HOOK_SECRETS: undefined }, readers)
-  const reply = await run({ exec: d1Executor(env.DB), deps, caller: c.get("caller"), id: c.req.param("id") ?? "", body })
+  const reply = await run({ exec: d1Executor(env.DB), deps, shown: { boundaries: deps.boundaries, displayRepo: repoNames(env.REPO_ALIASES).displayRepo }, caller: c.get("caller"), id: c.req.param("id") ?? "", body })
   return c.json(reply.body, reply.status)
 }

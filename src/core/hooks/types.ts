@@ -22,9 +22,11 @@ export type Track = {
   artifactUrls?: string[]
   question?: string
   error?: string
+  errorCode?: string
+  retryAt?: string
 }
-/** executions.result の JSON */
-export type RunResult = { url: string | null; artifactUrls: string[]; error: string | null; checkError: string | null }
+/** executions.result の JSON。errorCode と retryAt のキーは、track に場所を書いた Hook の結果にだけある */
+export type RunResult = { url: string | null; artifactUrls: string[]; error: string | null; checkError: string | null; errorCode?: string | null; retryAt?: number | null }
 
 export type HttpAction = {
   type: "http"

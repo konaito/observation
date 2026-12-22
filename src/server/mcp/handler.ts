@@ -6,6 +6,7 @@ import { aiBoundaries } from "../../sources/boundaries"
 import { readers } from "../../sources/registry"
 import type { Agent, Caller } from "../access"
 import { hookDeps, type HookEnv } from "../hook-env"
+import { repoNames } from "../repos"
 import { CATALOG, inputSchema, SERVER_INSTRUCTIONS } from "./catalog"
 import { callTool, TOOLS, type ToolCall, type ToolName, type ToolResult } from "./tools"
 
@@ -20,6 +21,7 @@ export function toolCall(env: McpEnv, caller: Agent): ToolCall {
     exec: d1Executor(env.DB),
     hooks: { ...hookDeps({ ...env, HOOK_SECRETS: undefined }, readers), boundaries },
     read: { boundaries, hidesUnknown: true, readers, now: () => Date.now() },
+    displayRepo: repoNames(env.REPO_ALIASES).displayRepo,
     caller,
   }
 }

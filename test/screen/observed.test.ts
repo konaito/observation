@@ -645,6 +645,7 @@ describe("無料プランの枠（11章）", () => {
     const exec = sqliteExecutor(db)
     const sent: Statement[] = []
     const screen: Screen = {
+      displayRepo: (repo) => repo,
       exec: { batch: (statements) => (sent.push(...statements), exec.batch(statements)) },
       deps: hookDeps({ ...ENV, DB: sqliteD1(db).binding }, readers),
       shown: personBoundaries(ENV),

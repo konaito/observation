@@ -76,7 +76,7 @@ function world({ caller = PERSON, env = {} }: { caller?: Caller | null; env?: Re
     return (reply.body.hook as { id: string }).id
   }
   const run = async (hookId: string, event?: Parameters<typeof addEvent>[1]): Promise<string> => {
-    const reply = await startHook(exec, deps, hookId, { eventId: addEvent(db, event) })
+    const reply = await startHook(exec, deps, { boundaries: deps.boundaries, displayRepo: (repo) => repo }, hookId, { eventId: addEvent(db, event) })
     expect(reply.status).toBe(201)
     return (reply.body.execution as { id: string }).id
   }
@@ -568,6 +568,7 @@ describe("読み方", () => {
     const question = await w.askAfterResult("question")
     const sent: Statement[] = []
     const screen: Screen = {
+      displayRepo: (repo) => repo,
       exec: { batch: (statements) => (sent.push(...statements), w.exec.batch(statements)) },
       deps: w.deps,
       shown: personBoundaries({ ...ENV }),

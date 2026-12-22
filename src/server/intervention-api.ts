@@ -1,5 +1,6 @@
 // /api/interventions の中身。routes/ のファイルは、ここの関数を呼ぶだけにする（test/intervention-api.test.ts で確かめる）
-import { exposeResource, type Boundaries } from "../core/boundary"
+import type { Boundaries } from "../core/boundary"
+import { exposeCause } from "../core/cause"
 import { readIntervention, readInterventions, respond as answer, titleOf, type Decision, type Intervention, type InterventionStatus } from "../core/interventions"
 import type { Executor } from "../core/types"
 import type { Caller } from "./access"
@@ -15,9 +16,8 @@ const DECISIONS: readonly Decision[] = ["approve", "reject", "answer", "dismiss"
 function shownResource(intervention: Intervention, boundaries: Boundaries): Pick<Intervention, "title" | "resource"> {
   const { resource, hook } = intervention
   if (resource === null) return { title: hook.name, resource }
-  const kept = exposeResource({ source: resource.source, title: resource.title, url: resource.url }, boundaries)
-  const title = typeof kept.title === "string" ? kept.title : null
-  return { title: titleOf(hook.name, title), resource: { ...resource, title, url: typeof kept.url === "string" ? kept.url : null } }
+  const shown = exposeCause(resource, boundaries)
+  return { title: titleOf(hook.name, shown.title), resource: shown }
 }
 
 const view = (intervention: Intervention, boundaries: Boundaries) => ({

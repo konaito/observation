@@ -21,6 +21,7 @@ import { migratedDatabase, sqliteD1, sqliteExecutor } from "../helpers/sqlite"
 import { elementsIn, hiddenIn, otherSchemes, PERSON, screenApp, shapeOf, textsIn } from "./helpers"
 
 const NOW = Date.now()
+const SHOWN = { boundaries: {}, displayRepo: (repo: string) => repo }
 const MINUTE = 60_000
 const AI = JSON.stringify({ provider: "anthropic", model: "example", price: { inputPerMTok: 1, outputPerMTok: 5 }, limits: { usdPerCall: 0.01, usdPerDay: 0.5, callsPerDay: 300, callsPerHookPerDay: 50, testCallsPerDay: 20 } })
 const routes = { "/executions": list, "/executions/:id": one, "/overview": overview }
@@ -100,12 +101,25 @@ describe("/executions の一覧", () => {
     expect(hrefOf(html, "older")).toBe(null)
   })
 
+  test("Hook の名前の下に、きっかけの Resource の題を出す。外の値は字のまま出し、Resource が無ければ何も足さない（#157）", async () => {
+    const app = screenApp(routes)
+    addHook(app.db, { id: "h_a", name: "知らせる" })
+    app.db.exec("INSERT INTO resources (id, source, type, external_id, title, url, state, data, updated_at, observed_at) VALUES ('github:example/app#7', 'github', 'issue', 'example/app#7', '<b>題</b>', NULL, 'open', '{}', 1, 1)")
+    app.db.exec("INSERT INTO observation_events (id, source, type, dedup_key, resource_id, occurred_at, received_at) VALUES (7, 'github', 'github.issue.labeled', 'k', 'github:example/app#7', 1, 1)")
+    addExecution(app.db, { id: "with", eventId: 7 })
+    addExecution(app.db, { id: "without", eventId: 8 })
+    const html = await (await app.get("/executions")).text()
+    expect(app.counts()).toEqual({ batches: 3, statements: 4 })
+    expect(textsIn(html, 'tr[data-id="with"] .subject')).toEqual(["example/app#7&lt;b&gt;題&lt;/b&gt;"])
+    expect(textsIn(html, 'tr[data-id="without"] .subject')).toEqual([])
+  })
+
   test("絞り込みの値は GET /api/executions と同じに検査する。誤りは 400 で、入力のすぐ上に理由を出す", async () => {
     const exec = sqliteExecutor(migratedDatabase())
     const candidates = [...STATUSES, ...RUN_STATES, "x", "WAITING", "承認待ち", " sent", "needs-input"]
     for (const value of candidates) {
-      expect([value, filterOf({ status: value }).problems.length === 0]).toEqual([value, (await listExecutions(exec, { status: value })).status === 200])
-      expect([value, filterOf({ runState: value }).problems.length === 0]).toEqual([value, (await listExecutions(exec, { runState: value })).status === 200])
+      expect([value, filterOf({ status: value }).problems.length === 0]).toEqual([value, (await listExecutions(exec, SHOWN, { status: value })).status === 200])
+      expect([value, filterOf({ runState: value }).problems.length === 0]).toEqual([value, (await listExecutions(exec, SHOWN, { runState: value })).status === 200])
     }
     const response = await screenApp(routes).get("/executions?status=x&runState=y")
     expect(response.status).toBe(400)
@@ -640,7 +654,7 @@ describe("/executions/:id の AI の判定の節", () => {
         expect([outcomeIn(html), linkIn(html)]).toEqual([[["judgment", outcome]], [...link]])
         expect(textsIn(html, '[data-testid="judgment-reason"] [data-testid="outside"] .value')).toEqual([`${reason}${order}`])
 
-        const api = (await showExecution(exec, id(events[outcome]))).body as { execution: { judgment: Record<string, any>; untrusted: string[] } }
+        const api = (await showExecution(exec, SHOWN, id(events[outcome]))).body as { execution: { judgment: Record<string, any>; untrusted: string[] } }
         const { judgment, untrusted } = api.execution
         expect(untrusted).toEqual(["judgment.reason", "judgment.input.data"])
         expect(judgment).toMatchObject({ outcome, reason: `${reason}${order}`, question, fields: FIELDS, model: "example", attempts: 1, costUsd: 0.0007 })

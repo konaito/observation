@@ -205,6 +205,7 @@ describe("action.track の検査", () => {
   test("設計の例と、必須のキーだけの形は、誤りが無い", () => {
     const { id, path, states } = track
     expect(trackErrors({})).toEqual([])
+    expect(trackErrors({ errorCode: "run.error.code", retryAt: "run.error.resetAt" })).toEqual([])
     expect(checked({}, { track: { id, path, state: "status", states: { succeeded: ["true"], failed: ["1"] } } })).toEqual([])
     expect(trackErrors({ path: "/a/{{run.id}}/b?again={{run.id}}", state: Array.from({ length: 5 }, (_, i) => `s.${i}`), artifactUrls: Array(10).fill("a.0.url"), states })).toEqual([])
   })
@@ -243,6 +244,8 @@ describe("action.track の検査", () => {
     [{ url: "" }, "url"],
     [{ question: null }, "question"],
     [{ error: "a b" }, "error"],
+    [{ errorCode: "" }, "errorCode"],
+    [{ retryAt: 5 }, "retryAt"],
     [{ artifactUrls: "run.prUrl" }, "artifactUrls"],
     [{ artifactUrls: Array(11).fill("run.prUrl") }, "artifactUrls"],
     [{ artifactUrls: ["run.prUrl", 1] }, "artifactUrls.1"],

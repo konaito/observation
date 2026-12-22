@@ -457,7 +457,9 @@ Before you start, go through [Your first hook](#your-first-hook). You need the t
            "url": "run.threadUrl",
            "artifactUrls": ["run.prUrl"],
            "question": "run.error.message",
-           "error": "run.error.message"
+           "error": "run.error.message",
+           "errorCode": "run.error.code",
+           "retryAt": "run.error.resetAt"
          }
        },
        "policy": { "maxPerHour": 20 }
@@ -763,6 +765,8 @@ This example is for a receiver that answers `POST /jobs` with `{"job":{"id":"42"
 | `artifactUrls` | A list of up to 10 places with the URL of something the work made |
 | `question` | Where the question is, for `needs_input` |
 | `error` | Where the reason for a failure is |
+| `errorCode` | Where the code for the kind of failure is, a value that does not change with the wording. A string of up to 200 characters or a number |
+| `retryAt` | Where the time is when the work can be tried again, for example after a usage limit. Only a number of milliseconds since 1970 (UTC) is read. A time written as text is not |
 
 - The first read is about 1 minute after the receiver accepted the request. After that, it waits a tenth of the time since then, between 1 and 60 minutes. For work that takes 30 minutes, you know about 3 minutes after it ends
 - If the work has not ended after 24 hours, it stops reading, and the state is `execution.unknown`. The same happens when the receiver answers 404 or 410
@@ -770,7 +774,7 @@ This example is for a receiver that answers `POST /jobs` with `{"job":{"id":"42"
 - `event.after` has `hookId`, `hookName`, `runState`, `runId`, `url`, `artifactUrls`, `error` and more. `event.payload` is the last answer that was read
 - If the receiver sends an event to `POST /api/events` with `causedBy`, the state is read in the next run of the every-minute job, without waiting
 
-`GET /api/executions` also shows the result in `runState`, `runUrl`, `artifactUrls` and `runError`. If the state could not be read, `checkError` says why.
+`GET /api/executions` also shows the result in `runState`, `runUrl`, `artifactUrls`, `runError`, `runErrorCode` and `retryAt`. If the state could not be read, `checkError` says why.
 
 The result can start the next hook. This one tells you when the Yonabe hook above made a pull request. Replace `h_0123456789ab` with the `id` of the hook that asked for the work.
 
@@ -953,7 +957,9 @@ Then create a hook with this content.
         "url": "run.threadUrl",
         "artifactUrls": ["run.prUrl"],
         "question": "run.error.message",
-        "error": "run.error.message"
+        "error": "run.error.message",
+        "errorCode": "run.error.code",
+        "retryAt": "run.error.resetAt"
       }
     },
     "policy": { "maxPerHour": 20 }
@@ -988,6 +994,8 @@ Then create a hook with this content.
 - `version` is the version you read. If someone else changed the hook first, the answer is 409. Read it again before changing it. Only a new `definition` raises the version
 - The `cancelled` in the `PATCH` answer is the number of executions not sent yet that were cancelled when `enabled` changed. Stopping a hook turns them into `cancelled`. It is 0 when `enabled` does not change
 - With `status` or `runState`, only the latest 1,000 requests are searched
+- Each request has `resource` (`id`, `title`, `url` and `repo`), the issue or other thing it was sent for, and `hookName`, the name the hook had when it ran. To see if two requests are for the same issue, compare `resource.id`. `resource` is `null` for a hook that ran on a schedule, and when the event was deleted at the end of its retention
+- `runErrorCode` and `retryAt` are filled in only for hooks with [`errorCode` and `retryAt`](#following-the-work-you-asked-for) in `track`. They are `null` for work that ended before you added them, and when the receiver gave no value. `retryAt` can be in the past
 - `run` and `retry` also wait for the next run of the every-minute job. They answer 409 for a stopped hook. If the hook needs approval, both wait for a person
 - A token in `apiClientIds` can only read. You, logged in, and tokens in `hookClientIds` can change things. Only you, logged in, can answer what waits for a person and take `policy.approval` off a hook
 

@@ -1,5 +1,6 @@
 // 実行と介入を MCP に返す前に、AI に渡さない source の値を落とす（docs/design/phase-5-ai.md の7.4の表と9.3）
 import { exposeScope, type AiBoundaries } from "../../core/boundary"
+import { sourceOfResourceId } from "../../core/ids"
 import { knownCause, type ReadDeps } from "../../core/read"
 import type { Executor, Json } from "../../core/types"
 
@@ -47,6 +48,7 @@ const HIDDEN_EXECUTION_KEYS = [
   "id",
   "hookId",
   "hookVersion",
+  "hookName",
   "eventId",
   "depth",
   "status",
@@ -69,9 +71,21 @@ const HIDDEN_EXECUTION_KEYS = [
 // 問いと fields は Hook の定義にあり、get_hook でも読める
 const HIDDEN_JUDGMENT_KEYS = ["outcome", "question", "fields", "model", "attempts", "costUsd", "decidedAt"] as const
 // 宛先の応答と Phase 3 の結果は、宛先の向こうの人か AI が書いた文である
-const UNTRUSTED_EXECUTION_KEYS = ["responseExcerpt", "runId", "runUrl", "artifactUrls", "runError", "checkError"] as const
+const UNTRUSTED_EXECUTION_KEYS = ["responseExcerpt", "runId", "runUrl", "artifactUrls", "runError", "checkError", "runErrorCode"] as const
 
-export function shieldExecution({ untrusted: _ownMarks, ...view }: View, hidden: boolean): Shielded {
+// 入れ物ごと未信頼の source では、印が resource.data に付く
+const RESOURCE_PATHS = { title: ["resource.title"], url: ["resource.url"], repo: ["resource.data", "resource.data.repo"] } as const
+
+/** 値のある題、URL、repo のうち、source の決まりで未信頼のもの */
+function untrustedIn(resource: { source: string; title: string | null; url: string | null; repo?: string | null } | null, boundaries: AiBoundaries): string[] {
+  if (resource === null) return []
+  const { source, title, url, repo = null } = resource
+  const { untrusted } = exposeScope({ event: { source }, resource: { source, title, url, data: { repo } } as Record<string, Json> }, boundaries)
+  const values = { title, url, repo }
+  return (["title", "url", "repo"] as const).filter((key) => present(values[key]) && RESOURCE_PATHS[key].some((path) => untrusted.includes(path)))
+}
+
+export function shieldExecution({ untrusted: _ownMarks, ...view }: View, hidden: boolean, boundaries: AiBoundaries): Shielded {
   const at = "execution"
   const judgment = view.judgment as View | null | undefined
   if (hidden) {
@@ -80,8 +94,10 @@ export function shieldExecution({ untrusted: _ownMarks, ...view }: View, hidden:
     const inner = keepOnly(judgment, HIDDEN_JUDGMENT_KEYS, `${at}.judgment`)
     return { ...kept, judgment: inner.kept, withheld: [...withheld, ...inner.withheld], untrusted: [] }
   }
+  const resource = view.resource as { id: string; title: string | null; url: string | null; repo: string | null } | null
   const untrusted = [
     ...keysWith(view, UNTRUSTED_EXECUTION_KEYS).map((key) => `${at}.${key}`),
+    ...untrustedIn(resource && { ...resource, source: sourceOfResourceId(resource.id) ?? resource.id }, boundaries).map((key) => `${at}.resource.${key}`),
     ...requestUntrusted(view.request, `${at}.request`),
     ...(judgment && present(judgment.reason) ? [`${at}.judgment.reason`] : []),
     ...(judgment && present(judgment.input) ? [`${at}.judgment.input.data`] : []),
@@ -101,14 +117,12 @@ export function shieldIntervention(view: View, hidden: boolean, boundaries: AiBo
     return { ...kept, title: typeof hook?.name === "string" ? hook.name : null, withheld, untrusted: [] }
   }
   const resource = view.resource as { source: string; title: string | null; url: string | null } | null
-  const marked = resource ? exposeScope({ event: { source: resource.source }, resource: { source: resource.source, title: resource.title, url: resource.url } as Record<string, Json> }, boundaries).untrusted : []
+  const marked = untrustedIn(resource, boundaries)
   const untrusted = [
     ...keysWith(view, UNTRUSTED_INTERVENTION_KEYS).map((key) => `${at}.${key}`),
     ...requestUntrusted(view.request, `${at}.request`),
-    ...marked.filter((path) => present(readResource(resource, path))).map((path) => `${at}.${path}`),
-    ...(marked.includes("resource.title") && present(resource?.title) ? [`${at}.title`] : []),
+    ...marked.map((key) => `${at}.resource.${key}`),
+    ...(marked.includes("title") ? [`${at}.title`] : []),
   ]
   return { ...view, withheld: [], untrusted }
 }
-
-const readResource = (resource: Record<string, unknown> | null, path: string) => (resource ? resource[path.slice("resource.".length)] : undefined)

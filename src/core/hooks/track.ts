@@ -19,13 +19,18 @@ export const URL_CHARS = 2000
 export const QUESTION_CHARS = 10_000
 const REASON_CHARS = 500
 const SHOWN_STATE_CHARS = 100
+const ERROR_CODE_CHARS = 200
+// 秒で書かれた時刻を1970年1月の時刻と読まないよう、2001年から2286年までのミリ秒だけを受ける
+const EPOCH_MS = { from: 1e12, before: 1e13 }
 
 export { JSON_DEPTH_MAX }
 
 const UNFINISHED: readonly (RunState | null)[] = ["queued", "running"]
 
 /** state は、読めないか、値が track.states に無ければ null */
-export type RunReading = { state: RunState | null; url: string | null; artifactUrls: string[]; question: string | null; error: string | null }
+export type RunReading = { state: RunState | null; url: string | null; artifactUrls: string[]; question: string | null; error: string | null } & Codes
+
+type Codes = Pick<RunResult, "errorCode" | "retryAt">
 
 export type AcceptedRun = { runId: string | null; runState: Extract<RunState, "queued" | "unknown" | "failed">; result: RunResult }
 
@@ -64,6 +69,23 @@ function urlAt(body: Json, path: string | undefined): string | null {
   return ["http:", "https:"].includes(URL.parse(value)?.protocol ?? "") ? value : null
 }
 
+/** 途中で切ると別の符号になるので、長すぎれば null にする */
+function codeAt(body: Json, path: string): string | null {
+  const value = readPath(body, path)
+  const code = typeof value === "number" ? String(value) : value
+  return typeof code === "string" && code !== "" && code.length <= ERROR_CODE_CHARS ? code : null
+}
+
+function timeAt(body: Json, path: string): number | null {
+  const value = readPath(body, path)
+  return typeof value === "number" && Number.isInteger(value) && value >= EPOCH_MS.from && value < EPOCH_MS.before ? value : null
+}
+
+const codesAt = (track: Track, body: Json): Codes => ({
+  ...(track.errorCode !== undefined && { errorCode: codeAt(body, track.errorCode) }),
+  ...(track.retryAt !== undefined && { retryAt: timeAt(body, track.retryAt) }),
+})
+
 function stateAt(track: Track, body: Json): RunState | null {
   const states = new Map(Object.entries(track.states).flatMap(([state, values]) => values.map((value) => [value, state as RunState] as const)))
   for (const path of [track.state].flat()) {
@@ -81,6 +103,7 @@ export function readRun(track: Track, body: Json): RunReading {
     artifactUrls: (track.artifactUrls ?? []).flatMap((path) => urlAt(body, path) ?? []),
     question: textAt(body, track.question, QUESTION_CHARS),
     error: textAt(body, track.error, EXCERPT_CHARS),
+    ...codesAt(track, body),
   }
 }
 
@@ -100,8 +123,8 @@ function runIdAt(track: Track, body: Json): string | null {
 /** 受け付けられた要求（2xx か acceptStatus）の応答から、仕事の id と最初の状態を決める（docs/design/phase-3-executions.md の3.3） */
 export function acceptedRun(track: Track, status: number, text: string, mask: Mask): AcceptedRun {
   const body = readJson(text, mask)
-  const { url, artifactUrls, error } = body === undefined ? NOTHING_READ : readRun(track, body)
-  const result: RunResult = { url, artifactUrls, error, checkError: null }
+  const { state: _state, question: _question, ...read } = body === undefined ? NOTHING_READ : readRun(track, body)
+  const result: RunResult = { ...read, checkError: null }
   const runId = body === undefined ? null : runIdAt(track, body)
   if (runId !== null) return { runId, runState: "queued", result }
   if (status < 200 || status >= 300) return { runId, runState: "failed", result }
@@ -217,7 +240,7 @@ async function check(row: Claimed, deps: HookDeps, mask: Mask): Promise<Finding>
   if (kind.kind !== "sent") return withReason(answered, status)
   if (body === undefined) return withReason(answered, "応答が、64KB までの JSON でない")
 
-  const { state, url, artifactUrls, question, error } = readRun(track, body)
+  const { state, url, artifactUrls, question, ...failure } = readRun(track, body)
   if (state === null) {
     const seen = [track.state].flat().map((at) => `${at} は ${textAt(body, at, SHOWN_STATE_CHARS) ?? "無し"}`)
     return withReason(answered, `状態の値が states に無い（${seen.join("、")}）`)
@@ -226,7 +249,7 @@ async function check(row: Claimed, deps: HookDeps, mask: Mask): Promise<Finding>
   return {
     ...answered,
     state,
-    result: { url: url ?? known.url, artifactUrls: artifactUrls.length > 0 ? artifactUrls : known.artifactUrls, error, checkError: null },
+    result: { url: url ?? known.url, artifactUrls: artifactUrls.length > 0 ? artifactUrls : known.artifactUrls, ...failure, checkError: null },
     ended: !UNFINISHED.includes(state),
     question,
   }

@@ -1,3 +1,4 @@
+import { CAUSE_COLUMNS, causeOf, type Cause, type CauseRow } from "../cause"
 import { ANSWER_WITHIN_MS, approvalTargets, needsApproval, openApproval } from "../interventions"
 import type { JudgedInput, Outcome } from "../judgment"
 import type { Executor, Statement } from "../types"
@@ -37,6 +38,11 @@ export type ExecutionSummary = {
   /** 読む時刻が来れば拾われる行だけ。取り消した実行と skipped の実行に残った check_at は返さない */
   nextCheckAt: number | null
   runFinishedAt: number | null
+  resource: (Cause & { repo: string | null }) | null
+  /** 動いた版の名前。Hook を消した後も残る */
+  hookName: string | null
+  runErrorCode: string | null
+  retryAt: number | null
 }
 
 /** AI の判定の記録（docs/design/phase-5-ai.md の4.2）。reason と input.data は未信頼の本文から作られた値。input と reason は30日で null になる */
@@ -218,30 +224,50 @@ const SUMMARY_COLUMNS =
   "id, hook_id AS hookId, hook_version AS hookVersion, event_id AS eventId, depth, status, attempts, max_attempts AS maxAttempts, due_at AS dueAt, expires_at AS expiresAt, " +
   "response_status AS responseStatus, error_code AS errorCode, error, created_at AS createdAt, updated_at AS updatedAt, started_at AS startedAt, finished_at AS finishedAt, " +
   `approval, run_id AS runId, run_state AS runState, result, CASE WHEN ${CHECKABLE} THEN check_at END AS nextCheckAt, run_finished_at AS runFinishedAt`
-const SELECT_EXECUTION = `SELECT ${SUMMARY_COLUMNS}, request, response_excerpt AS responseExcerpt FROM executions WHERE id = ?`
 
-type SummaryRow = Omit<ExecutionSummary, "runUrl" | "artifactUrls" | "runError" | "checkError"> & { result: string | null }
+// 返す行を LIMIT で決めた後に結ぶ。先に結ぶと、状態で絞るときに窓の1,000行の全部で Event と Resource を引く
+const withCause = (executions: string, order = "") => `SELECT e.*, json_extract(v.definition, '$.name') AS hookName, ${CAUSE_COLUMNS}, json_extract(r.data, '$.repo') AS resource_repo
+FROM (${executions}) e
+LEFT JOIN hook_versions v ON v.hook_id = e.hookId AND v.version = e.hookVersion
+LEFT JOIN observation_events o ON o.id = e.eventId
+LEFT JOIN resources r ON r.id = o.resource_id${order}`
 
-function summaryOf<T extends SummaryRow>({ result, ...row }: T): Omit<T, "result"> & Pick<ExecutionSummary, "runUrl" | "artifactUrls" | "runError" | "checkError"> {
+const SELECT_EXECUTION = withCause(`SELECT ${SUMMARY_COLUMNS}, request, response_excerpt AS responseExcerpt FROM executions WHERE id = ?`)
+
+type FromResult = "runUrl" | "artifactUrls" | "runError" | "checkError" | "runErrorCode" | "retryAt"
+type SummaryRow = Omit<ExecutionSummary, FromResult | "resource"> & CauseRow & { resource_repo: unknown; result: string | null }
+
+function summaryOf<T extends SummaryRow>({ result, resource_id, resource_source, resource_title, resource_url, resource_repo, ...row }: T) {
   const run = result === null ? null : (JSON.parse(result) as Partial<RunResult>)
-  return { ...row, runUrl: run?.url ?? null, artifactUrls: run?.artifactUrls ?? [], runError: run?.error ?? null, checkError: run?.checkError ?? null }
+  const cause = causeOf({ resource_id, resource_source, resource_title, resource_url })
+  return {
+    ...row,
+    runUrl: run?.url ?? null,
+    artifactUrls: run?.artifactUrls ?? [],
+    runError: run?.error ?? null,
+    checkError: run?.checkError ?? null,
+    resource: cause && { ...cause, repo: typeof resource_repo === "string" ? resource_repo : null },
+    runErrorCode: run?.errorCode ?? null,
+    retryAt: run?.retryAt ?? null,
+  }
 }
 
 const executionIn = (rows: Record<string, unknown>[]): Execution | null => (rows[0] ? summaryOf(rows[0] as SummaryRow & { request: string | null; responseExcerpt: string | null }) : null)
 
 // Hook で絞らない文は rowid の範囲で読むので、ページの境目で並びが変わらないよう、1ページ目も rowid の順にする（docs/design/phase-6-dashboard.md の付録A-3）
-function windowOf(hookId: string | undefined, before: string | undefined, count: number): { sql: string; params: Statement["params"]; order: string } {
+function windowOf(hookId: string | undefined, before: string | undefined, count: number): { sql: string; params: Statement["params"]; order: string; orderOut: string } {
   if (hookId === undefined) {
-    const order = "rowid DESC"
-    if (before === undefined) return { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count], order }
+    const order = { order: "rowid DESC", orderOut: "e.seq DESC" }
+    if (before === undefined) return { sql: "rowid > (SELECT max(rowid) FROM executions) - ?", params: [count], ...order }
     const at = "(SELECT rowid FROM executions WHERE id = ?)"
-    return { sql: `rowid < ${at} AND rowid >= ${at} - ?`, params: [before, before, count], order }
+    return { sql: `rowid < ${at} AND rowid >= ${at} - ?`, params: [before, before, count], ...order }
   }
   const older = before === undefined ? { sql: "", params: [] } : { sql: " AND (created_at, rowid) < (SELECT created_at, rowid FROM executions WHERE id = ?)", params: [before] }
   return {
     sql: `rowid IN (SELECT rowid FROM executions WHERE hook_id = ?${older.sql} ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
     params: [hookId, ...older.params, count],
     order: "created_at DESC, rowid DESC",
+    orderOut: "e.createdAt DESC, e.seq DESC",
   }
 }
 
@@ -259,11 +285,14 @@ export async function readExecutions(exec: Executor, filter: { hookId?: string; 
   ]
   const [result] = await exec.batch([
     {
-      sql: `SELECT ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.map((m) => m.sql).join(" ")} ORDER BY ${recent.order} LIMIT ?`,
+      sql: withCause(
+        `SELECT rowid AS seq, ${SUMMARY_COLUMNS} FROM executions WHERE ${recent.sql} ${matching.map((m) => m.sql).join(" ")} ORDER BY ${recent.order} LIMIT ?`,
+        `\nORDER BY ${recent.orderOut}`,
+      ),
       params: [...recent.params, ...matching.map((m) => m.value), limit],
     },
   ])
-  return (result.rows as SummaryRow[]).map(summaryOf)
+  return (result.rows as (SummaryRow & { seq: number })[]).map(({ seq: _seq, ...row }) => summaryOf(row))
 }
 
 const SELECT_JUDGMENT = `SELECT j.outcome, j.reason, j.input, j.model, j.attempts, j.cost_nusd, j.finished_at, v.definition
