@@ -669,7 +669,7 @@ READMEに書く注意。
 | `runErrorCode`、`retryAt` | `result`から。`track`に場所を書いたHookの結果にだけある（#157） |
 | `resource`、`hookName` | きっかけのEventのResourceと、動いた版のHookの名前。読むときに結ぶ（#157） |
 
-- `resource`は、一覧で返す行を決めた後に主キーで結ぶ。D1の呼び出しは1回のままで、読む行は返す1件につき3行増える。手元のD1（miniflare）で1回ずつ測ると、絞らない200件で201行が801行、`runState=failed`の200件で798行が1,398行になった
+- `resource`は、一覧で返す行を決めた後に主キーで結ぶ。D1の呼び出しは1回のままで、読む行は返す1件につき3行増える。手元のD1（miniflare。Hook30個、版300行、実行2万行、Event5万行、Resource1万行）で1回ずつ数えると、絞らない200件で201行が801行、`runState=failed`の200件で798行が1,398行になった
 - `resource`の題、URL、repoは、介入の`resource`と同じ関数で、Sourceの決まりを通してから返す
 - `POST /api/hooks/:id/test`の`results`に`needsApproval`を足す。宛先の設定による承認は、Hookの定義を見ても分からないためである
 - `PATCH /api/hooks/:id`は、トークンが`policy.approval`を外す変更に403を返す
