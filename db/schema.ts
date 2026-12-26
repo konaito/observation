@@ -117,7 +117,7 @@ export const itemMeta = sqliteTable(
 // 呼ぶ前に pending で書き、試すたびに attempts と理由を書き進める。Yonabe が POST の時点で断ったとき issue にはコメントが付かないので、
 // 理由はこの表と /item の画面で見る。PR は pull_request の webhook の head.ref が branch と同じときに結ぶ。
 export const yonabeRequests = sqliteTable(
-  "yonabe_requests",
+  "action_requests",
   {
     // X-GitHub-Delivery。Yonabe の Idempotency-Key にも使う
     deliveryId: text("delivery_id").primaryKey(),
@@ -144,7 +144,7 @@ export const yonabeRequests = sqliteTable(
     requestedAt: integer("requested_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
-  (t) => [index("yonabe_requests_item_idx").on(t.repo, t.number, t.requestedAt), index("yonabe_requests_branch_idx").on(t.repo, t.branch)],
+  (t) => [index("action_requests_item_idx").on(t.repo, t.number, t.requestedAt), index("action_requests_branch_idx").on(t.repo, t.branch)],
 )
 
 // 以下は Source を問わない Core の表（docs/design/phase-1-core.md の4章）。

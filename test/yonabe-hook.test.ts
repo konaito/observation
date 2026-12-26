@@ -61,7 +61,7 @@ function labeled(over: { sender?: string; state?: string; label?: string } = {})
 }
 
 const changes = () => (sqlite.query("SELECT total_changes() AS n").get() as { n: number }).n
-const rowsOf = () => sqlite.query("SELECT * FROM yonabe_requests ORDER BY delivery_id").all() as Record<string, unknown>[]
+const rowsOf = () => sqlite.query("SELECT * FROM action_requests ORDER BY delivery_id").all() as Record<string, unknown>[]
 
 function addEvent(delivery: string, receivedAt = NOW - 60_000): number {
   const r = sqlite
@@ -443,7 +443,7 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
   test("受け口の経路が書き終えた行は、写して上書きしない", async () => {
     addHook()
     sqlite
-      .query("INSERT INTO yonabe_requests (delivery_id, repo, number, target_repo, sender, outcome, http_status, attempts, run_id, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'accepted', 202, 1, 'r_old', 0, 0)")
+      .query("INSERT INTO action_requests (delivery_id, repo, number, target_repo, sender, outcome, http_status, attempts, run_id, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'accepted', 202, 1, 'r_old', 0, 0)")
       .run(REPO, REPO)
     addExecution(addEvent("d-1"), { status: "failed", errorCode: "rejected", responseStatus: 422 })
     const o = open(env)
@@ -457,7 +457,7 @@ describe("/item に Hook の実行を写す（7.3の表）", () => {
     await label("d-1", env)
     addExecution(addEvent("d-1"), { status: "failed", errorCode: "rejected", responseStatus: 422 })
     const stale = rowsOf().map((r) => ({ deliveryId: String(r.delivery_id), outcome: "pending", httpStatus: null, attempts: 0, reason: null, runId: null, updatedAt: 0 }))
-    sqlite.query("UPDATE yonabe_requests SET outcome = 'accepted', run_id = 'r_old'").run()
+    sqlite.query("UPDATE action_requests SET outcome = 'accepted', run_id = 'r_old'").run()
     const { binding } = sqliteD1(sqlite)
     await withHookResults(d1Executor(binding), HOOK, stale, NOW)
     expect(rowsOf()[0]).toMatchObject({ outcome: "accepted", run_id: "r_old" })
@@ -491,7 +491,7 @@ describe("yonabe.hook が無いとき（重ねて動かす期間を含む）", (
   test("同じ delivery の Hook の実行があっても、/item は実行を引かず、行も書かない", async () => {
     addHook()
     sqlite
-      .query("INSERT INTO yonabe_requests (delivery_id, repo, number, target_repo, sender, outcome, attempts, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'pending', 0, 0, 0)")
+      .query("INSERT INTO action_requests (delivery_id, repo, number, target_repo, sender, outcome, attempts, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'pending', 0, 0, 0)")
       .run(REPO, REPO)
     addExecution(addEvent("d-1"), { status: "sent", responseStatus: 200, runId: "r_1", runState: "queued" })
     const before = changes()
@@ -507,7 +507,7 @@ describe("yonabe.hook が無いとき（重ねて動かす期間を含む）", (
 
   test("読み直しは、応答に branch が無ければ POST で入れた値を消さない", async () => {
     sqlite
-      .query("INSERT INTO yonabe_requests (delivery_id, repo, number, target_repo, sender, outcome, attempts, run_id, run_state, branch, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'accepted', 1, 'r_1', 'queued', 'yonabe/issue-7-abc123', 0, 0)")
+      .query("INSERT INTO action_requests (delivery_id, repo, number, target_repo, sender, outcome, attempts, run_id, run_state, branch, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'accepted', 1, 'r_1', 'queued', 'yonabe/issue-7-abc123', 0, 0)")
       .run(REPO, REPO)
     answer = () => new Response(JSON.stringify({ run: { id: "r_1", state: "running" } }), { status: 200 })
     const [row] = await open(SECRETS).rows()
@@ -658,7 +658,7 @@ describe("/item の表", () => {
   test("yonabe.hook が無ければ、pending の行は今までどおり「送信中」で、data-hook を付けない", async () => {
     addHook()
     sqlite
-      .query("INSERT INTO yonabe_requests (delivery_id, repo, number, target_repo, sender, outcome, attempts, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'pending', 0, 0, 0)")
+      .query("INSERT INTO action_requests (delivery_id, repo, number, target_repo, sender, outcome, attempts, requested_at, updated_at) VALUES ('d-1', ?, 7, ?, 'example', 'pending', 0, 0, 0)")
       .run(REPO, REPO)
     addExecution(addEvent("d-1"), { status: "waiting", approval: "pending" })
     const [row] = await page({})

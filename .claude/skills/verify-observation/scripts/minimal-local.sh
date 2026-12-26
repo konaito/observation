@@ -49,8 +49,8 @@ cat "$OUT/webhook.txt"
 [ "$(grep -c '"stored":true' "$OUT/webhook.txt")" = 2 ] || fail "webhook が2件積まれていない"
 grep -A1 '## foreign' "$OUT/webhook.txt" | grep -q 'account not allowed' || fail "許可していないアカウントが積まれた"
 
-bunx void db execute --json "SELECT count(*) AS n FROM yonabe_requests WHERE delivery_id LIKE '$RUN-%'" > "$OUT/d1-yonabe.json" 2>&1
-grep -q '"n": *0' "$OUT/d1-yonabe.json" || fail "yonabe の設定が無いのに yonabe_requests に行がある"
+bunx void db execute --json "SELECT count(*) AS n FROM action_requests WHERE delivery_id LIKE '$RUN-%'" > "$OUT/d1-yonabe.json" 2>&1
+grep -q '"n": *0' "$OUT/d1-yonabe.json" || fail "yonabe の設定が無いのに action_requests に行がある"
 curl -s "$BASE/item?repo=$R&number=1" > "$OUT/item.html"
 grep -q 'data-testid="history"' "$OUT/item.html" || fail "履歴が出ない"
 ! grep -q 'data-testid="yonabe"' "$OUT/item.html" || fail "yonabe の設定が無いのに Yonabe の表が出る"

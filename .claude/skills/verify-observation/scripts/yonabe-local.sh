@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Yonabe に PR を頼むラベルの手元の検証。偽の Yonabe（fake-yonabe.ts）を立て、開発サーバーの YONABE_URL をそこへ向けて、
 # 条件（他人のラベル、別のラベル、大文字のラベル、閉じた issue、許可していないアカウント、再送、付け直し）と応答（401、409、422、429、5xx、時間切れ）ごとに
-# 署名つきの issues.labeled を送る。偽の Yonabe が受けた回数、D1 の yonabe_requests の行、/item の [data-testid=yonabe] の行で判定する。
+# 署名つきの issues.labeled を送る。偽の Yonabe が受けた回数、D1 の action_requests の行、/item の [data-testid=yonabe] の行で判定する。
 # --label <名前> を渡すと、設定の yonabe.label をその名前にして同じ場合を送り、yonabe という名前のラベルが何も起こさないことも見る。
 # --names で、設定の節、変数と secret、run のブランチの接頭辞を、新旧のどちらの名前にするかを選ぶ。
 #   yonabe（既定）: 全部が前の名前。action: 全部が新しい名前。mixed: 節と変数とブランチは新しい名前で、secret だけ前の名前
@@ -131,10 +131,10 @@ ROWS='import json,sys;d=json.load(sys.stdin);rows=d[0]["results"] if isinstance(
 '
 # 3回やり直す分（hang は 7 秒の時間切れ×3 と待ち 4 秒）が終わるまで待つ
 for _ in $(seq 1 40); do
-  n=$(bunx void db execute --json "SELECT count(*) AS n FROM yonabe_requests WHERE delivery_id LIKE '$RUN-%' AND outcome = 'pending'" 2>/dev/null | python3 -c "$ROWS"'print(rows[0]["n"])' 2>/dev/null || echo "?")
+  n=$(bunx void db execute --json "SELECT count(*) AS n FROM action_requests WHERE delivery_id LIKE '$RUN-%' AND outcome = 'pending'" 2>/dev/null | python3 -c "$ROWS"'print(rows[0]["n"])' 2>/dev/null || echo "?")
   [ "$n" = 0 ] && break; sleep 1
 done
-bunx void db execute --json "SELECT delivery_id, repo, number, target_repo, sender, outcome, http_status, attempts, run_id, run_state, branch, pr_number, pr_url, reason FROM yonabe_requests WHERE delivery_id LIKE '$RUN-%' ORDER BY delivery_id" > "$OUT/d1-yonabe.json" 2>&1
+bunx void db execute --json "SELECT delivery_id, repo, number, target_repo, sender, outcome, http_status, attempts, run_id, run_state, branch, pr_number, pr_url, reason FROM action_requests WHERE delivery_id LIKE '$RUN-%' ORDER BY delivery_id" > "$OUT/d1-yonabe.json" 2>&1
 
 # PR の webhook（head.ref が run のブランチ）で、run の行に PR が結ばれる
 BRANCH=$(python3 -c "$ROWS"'print(next((r["branch"] or "" for r in rows if r["delivery_id"] == sys.argv[1]), ""))' "$RUN-accept" < "$OUT/d1-yonabe.json")
@@ -154,7 +154,7 @@ WEBHOOK_SECRET="$SECRET" bun scripts/send-webhook.ts "$BASE/webhook/github" pull
 for m in accept sender label upper default closed s401 s409 s422 s429 s500 s503 hang flaky done relabel; do
   curl -s "$BASE/item?repo=$(R $m)&number=$NUM" > "$OUT/item-$m.html"
 done
-bunx void db execute --json "SELECT delivery_id, outcome, http_status, run_id, run_state, pr_number, pr_url FROM yonabe_requests WHERE delivery_id LIKE '$RUN-%' ORDER BY delivery_id" > "$OUT/d1-yonabe-after.json" 2>&1
+bunx void db execute --json "SELECT delivery_id, outcome, http_status, run_id, run_state, pr_number, pr_url FROM action_requests WHERE delivery_id LIKE '$RUN-%' ORDER BY delivery_id" > "$OUT/d1-yonabe-after.json" 2>&1
 
 if ! bun "$HERE/yonabe-check.ts" "$RUN" "$OUT" "$LOG" "$LABEL" "$BRANCH_PREFIX" | tee "$OUT/check.txt"; then fail "yonabe-check が落ちた（$OUT/check.txt）"; fi
 echo "PASS yonabe-local ${RUN}（ラベル ${LABEL}、名前 ${NAMES}）" | tee "$OUT/result.txt"

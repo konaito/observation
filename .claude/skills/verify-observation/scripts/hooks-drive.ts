@@ -665,7 +665,7 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     const labeled = (repo: string, over: Partial<Issue> = {}) => webhook({ repo: `example/${repo}`, action: "labeled", label: "yonabe", ...over })
     const asked = [await labeled("yonabe"), await labeled("yonabe", { label: "Yonabe", sender: "Example" }), await labeled("yonabe-s409")].map((w) => w.delivery)
     const skipped = [await labeled("yonabe", { label: "bug" }), await labeled("yonabe", { sender: "someone" }), await labeled("yonabe", { state: "closed" }), await labeled("yonabe", { pull: true })].map((w) => w.delivery)
-    await until("いまの経路の呼び出しが終わった状態", () => rows("SELECT 1 FROM yonabe_requests WHERE outcome = 'pending'").length === 0 && callsOf("now", "/api/runs").length >= asked.length)
+    await until("いまの経路の呼び出しが終わった状態", () => rows("SELECT 1 FROM action_requests WHERE outcome = 'pending'").length === 0 && callsOf("now", "/api/runs").length >= asked.length)
     f.before = calls("/api/runs").length
     await settle(hook.id)
     const byKey = (list: Call[]) => list.map(({ at, ...call }) => call).sort((a, b) => a.headers["idempotency-key"].localeCompare(b.headers["idempotency-key"]))

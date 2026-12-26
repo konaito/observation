@@ -10,7 +10,9 @@ import { migratedDatabase, migratedExecutor, migrationStatements, migrationTags,
 
 const CORE_MIGRATION = "20261216085726_messy_jubilee"
 const HOOKS_MIGRATION = "20261216165400_large_rogue"
+// 20261226175613_magical_hydra が yonabe_requests を action_requests に変えた。それより前のマイグレーションの試験は、その時点の名前で見る
 const OLD_TABLES = ["events", "foreign_installations", "item_meta", "items", "links", "yonabe_requests"]
+const OLD_TABLES_NOW = OLD_TABLES.map((table) => (table === "yonabe_requests" ? "action_requests" : table))
 const CORE_TABLES = ["observation_events", "resource_relations", "resources"]
 const HOOK_TABLES = ["executions", "hook_versions", "hooks", "jobs"]
 
@@ -38,7 +40,8 @@ describe("マイグレーション", () => {
   test("全部のマイグレーションが bun:sqlite に当たり、前からの表も残る", () => {
     const db = migratedDatabase()
     const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((t) => t.name)
-    expect(tables).toEqual(expect.arrayContaining([...OLD_TABLES, "observation_events", "resource_relations", "resources"]))
+    expect(tables).toEqual(expect.arrayContaining([...OLD_TABLES_NOW, "observation_events", "resource_relations", "resources"]))
+    expect(tables).not.toContain("yonabe_requests")
   })
 })
 

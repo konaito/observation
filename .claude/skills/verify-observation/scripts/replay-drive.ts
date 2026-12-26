@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { maskHtml, removeAdded, type Window } from "./replay-mask"
-import { GETS, SECRET, buildSteps, fixtureBase, type Step } from "./replay-seq"
+import { GETS, SECRET, TABLES, buildSteps, fixtureBase, type Step } from "./replay-seq"
 
 const [oldBase, newBase, oldDir, newDir, out, startArg] = process.argv.slice(2)
 if (!oldBase || !newBase || !oldDir || !newDir || !out || !startArg) {
@@ -48,12 +48,35 @@ async function post(base: string, s: Step): Promise<Res> {
   return { status: res.status, type: res.headers.get("content-type") ?? "", body: await res.text() }
 }
 
-async function pendingYonabe(dir: string): Promise<number> {
-  const p = Bun.spawn(["bunx", "void", "db", "execute", "--json", "SELECT count(*) AS n FROM yonabe_requests WHERE outcome = 'pending'"], { cwd: dir, stdout: "pipe", stderr: "pipe" })
+async function execute(dir: string, sql: string): Promise<{ rows: Record<string, unknown>[] | undefined; text: string }> {
+  const p = Bun.spawn(["bunx", "void", "db", "execute", "--json", sql], { cwd: dir, stdout: "pipe", stderr: "pipe" })
   const text = await new Response(p.stdout).text()
   await p.exited
-  const n = JSON.parse(text)?.[0]?.results?.[0]?.n
-  if (typeof n !== "number") throw new Error(`yonabe_requests を読めない（${dir}）: ${text.slice(0, 200)}`)
+  let rows: Record<string, unknown>[] | undefined
+  try {
+    rows = JSON.parse(text)?.[0]?.results
+  } catch {}
+  return { rows, text }
+}
+
+const REQUESTS = TABLES.find((t) => t.name === "action_requests")!
+const requestsTables = new Map<string, string>()
+
+// 元の版の D1 では、表は前の名前のまま。版ごとに、ある名前を1回だけ調べる
+async function requestsTable(dir: string): Promise<string> {
+  const known = requestsTables.get(dir)
+  if (known) return known
+  const { rows, text } = await execute(dir, `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('${REQUESTS.name}', '${REQUESTS.formerName}')`)
+  if (rows?.length !== 1 || typeof rows[0].name !== "string") throw new Error(`${REQUESTS.name} の表が1つでない（${dir}）: ${text.slice(0, 200)}`)
+  requestsTables.set(dir, rows[0].name)
+  return rows[0].name
+}
+
+async function pendingYonabe(dir: string): Promise<number> {
+  const table = await requestsTable(dir)
+  const { rows, text } = await execute(dir, `SELECT count(*) AS n FROM ${table} WHERE outcome = 'pending'`)
+  const n = rows?.[0]?.n
+  if (typeof n !== "number") throw new Error(`${table} を読めない（${dir}）: ${text.slice(0, 200)}`)
   return n
 }
 
@@ -62,7 +85,7 @@ async function waitYonabe(dir: string): Promise<void> {
     if ((await pendingYonabe(dir)) === 0) return
     await Bun.sleep(500)
   }
-  throw new Error(`yonabe_requests の pending が30秒で消えない（${dir}）`)
+  throw new Error(`${await requestsTable(dir)} の pending が30秒で消えない（${dir}）`)
 }
 
 const jstDay = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10)

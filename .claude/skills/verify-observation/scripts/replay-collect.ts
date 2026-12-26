@@ -26,6 +26,21 @@ if (found.length !== 1) {
 const db = new Database(`${dir}/${found[0]}`)
 mkdirSync(`${out}/d1`, { recursive: true })
 
+// 名前を変えた表は、この版の D1 にある名前で読む。書き出すファイルと中の名前は今の名前にそろえ、2つの版を同じ名前で比べる。
+// 写すのは TABLES の formerName に書いた名前だけで、列、型、索引の列、行の値は写さずに比べる
+const hasTable = (name: string) => db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== null
+const stored = new Map(
+  TABLES.map((t) => {
+    const names = [t.name, ...(t.formerName ? [t.formerName] : [])].filter(hasTable)
+    if (names.length !== 1) throw new Error(`表 ${t.name} が1つでない（${names.join(", ") || "無い"}）`)
+    return [t.name, names[0]]
+  }),
+)
+const renamed = TABLES.filter((t) => stored.get(t.name) !== t.name).map((t) => ({ from: stored.get(t.name)!, to: t.name }))
+// ALTER TABLE … RENAME TO は、sqlite_master の CREATE TABLE の名前を二重引用符で書き直す。索引の文は、作り直した文のまま残る
+const asRenamed = (text: string) => renamed.reduce((s, r) => s.replaceAll(`CREATE TABLE \`${r.from}\``, `CREATE TABLE "${r.to}"`).replaceAll(r.from, r.to), text)
+const inStored = (sql: string) => renamed.reduce((s, r) => s.replaceAll(r.to, r.from), sql)
+
 const byReceivedAt = new Map<number, string[]>()
 for (const r of db.query("SELECT received_at, delivery_id FROM events").all() as { received_at: number; delivery_id: string }[]) {
   byReceivedAt.set(r.received_at, [...(byReceivedAt.get(r.received_at) ?? []), r.delivery_id])
@@ -33,11 +48,11 @@ for (const r of db.query("SELECT received_at, delivery_id FROM events").all() as
 
 const maskLines: string[] = []
 for (const t of TABLES) {
-  const cols = (db.query(`PRAGMA table_info(${t.name})`).all() as { name: string }[]).map((c) => c.name)
+  const cols = (db.query(`PRAGMA table_info(${stored.get(t.name)})`).all() as { name: string }[]).map((c) => c.name)
   const masked = new Set(MASKED_COLUMNS[t.name] ?? [])
   const refs = new Set(RECEIVED_AT_REFS[t.name] ?? [])
   for (const m of masked) if (!cols.includes(m)) throw new Error(`伏せる列 ${t.name}.${m} が表に無い`)
-  const rows = db.query(`SELECT ${cols.map((c) => `quote("${c}") AS "${c}"`).join(", ")} FROM ${t.name} ORDER BY ${t.order}`).all() as Record<string, string>[]
+  const rows = db.query(`SELECT ${cols.map((c) => `quote("${c}") AS "${c}"`).join(", ")} FROM ${stored.get(t.name)} ORDER BY ${t.order}`).all() as Record<string, string>[]
   const counts = new Map<string, { masked: number; refused: string[] }>([...masked].map((m) => [m, { masked: 0, refused: [] }]))
   const lines = rows.map((row) => {
     for (const m of masked) {
@@ -58,15 +73,18 @@ for (const t of TABLES) {
 }
 writeFileSync(`${out}/d1/masked.txt`, maskLines.join("\n") + "\n")
 
-const names = TABLES.map((t) => `'${t.name}'`).join(", ")
-const schema = db.query(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE tbl_name IN (${names}) ORDER BY tbl_name, type, name`).all() as Record<string, string | null>[]
-writeFileSync(`${out}/d1/schema.txt`, schema.map((s) => `${s.type} ${s.name} on ${s.tbl_name}\n${s.sql ?? "(sql なし)"}\n`).join("\n"))
+const names = [...stored.values()].map((name) => `'${name}'`).join(", ")
+const schema = (db.query(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE tbl_name IN (${names})`).all() as Record<string, string | null>[])
+  .map((s) => ({ type: s.type!, name: asRenamed(s.name!), table: asRenamed(s.tbl_name!), sql: s.sql === null ? null : asRenamed(s.sql) }))
+  .sort((a, b) => (a.table + "\n" + a.type + "\n" + a.name < b.table + "\n" + b.type + "\n" + b.name ? -1 : 1))
+writeFileSync(`${out}/d1/schema.txt`, schema.map((s) => `${s.type} ${s.name} on ${s.table}\n${s.sql ?? "(sql なし)"}\n`).join("\n"))
+writeFileSync(`${out}-renamed.txt`, renamed.map((r) => `${r.from} を ${r.to} として読んだ\n`).join(""))
 const allTables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((r) => r.name)
 writeFileSync(`${out}-tables.txt`, allTables.join("\n") + "\n")
 
 const failures: string[] = []
 const checkLines = d1Checks(buildSteps(0)).map((c) => {
-  const got = db.query(c.sql).all()
+  const got = db.query(inStored(c.sql)).all()
   if (JSON.stringify(got) !== JSON.stringify(c.expect)) failures.push(`${c.name}\n  期待 ${JSON.stringify(c.expect)}\n  実際 ${JSON.stringify(got)}`)
   return `## ${c.name}\n${JSON.stringify(got)}\n`
 })

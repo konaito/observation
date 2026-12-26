@@ -18,6 +18,9 @@ const HOOKS: [id: string, definition: object][] = [
   ["h_clock", { name: "時刻", trigger: { schedule: { cron: "*/5 * * * *", timezone: "UTC" } }, conditions: [], action: action("/clock", { body: null }) }],
 ]
 
+// 記録の後に #161 で表の名前を変えた。記録にある前の名前で、今の名前の表を読む
+const RENAMED_SINCE_RECORD: Record<string, string> = { yonabe_requests: "action_requests" }
+
 const spies: { mockRestore: () => void }[] = []
 afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore()
@@ -85,7 +88,7 @@ test("設定に ai の無い導入先では、3回の tick の batch の数、�
   expect(marks).toEqual([0, now.perTick[0], now.perTick[0] + now.perTick[1]])
   for (const i of marks) expect(now.written[i].at(-1)).toHaveLength(2)
   const withoutMarks = now.written.map((params, i) => (marks.includes(i) ? params.slice(0, -1) : params))
-  expect({ ...now, written: withoutMarks, rows: Object.fromEntries(Object.keys(before.rows).map((table) => [table, now.rows[table]])) }).toEqual(before)
+  expect({ ...now, written: withoutMarks, rows: Object.fromEntries(Object.keys(before.rows).map((table) => [table, now.rows[RENAMED_SINCE_RECORD[table] ?? table]])) }).toEqual(before)
   expect(now.sent.length).toBeGreaterThan(5)
   expect(Math.max(...sendsPerTick(now))).toBeLessThanOrEqual(3)
   expect(now.rows.judgments).toEqual([])

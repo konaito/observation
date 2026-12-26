@@ -60,7 +60,7 @@ const labeled = (label: string) => ({
   issue: { number: 7, title: "t", state: "open" },
 })
 const pullRequest = (ref: string) => ({ pull_request: { number: 501, html_url: `https://github.com/${REPO}/pull/501`, head: { ref } } })
-const rows = () => sqlite.query("SELECT delivery_id, outcome, branch, pr_number FROM yonabe_requests ORDER BY delivery_id").all() as { delivery_id: string; outcome: string; branch: string | null; pr_number: number | null }[]
+const rows = () => sqlite.query("SELECT delivery_id, outcome, branch, pr_number FROM action_requests ORDER BY delivery_id").all() as { delivery_id: string; outcome: string; branch: string | null; pr_number: number | null }[]
 
 async function request(delivery: string, env: object, label = "yonabe") {
   const work = await startYonabe(env, "issues", labeled(label), delivery, REPO, NOW)
