@@ -307,13 +307,14 @@ export const GETS = [
   "/nope",
 ]
 
-export const TABLES: { name: string; order: string }[] = [
+/** formerName は、名前を変える前の表の名前。元の版の D1 にはこの名前である */
+export const TABLES: { name: string; order: string; formerName?: string }[] = [
   { name: "events", order: "id" },
   { name: "items", order: "key" },
   { name: "item_meta", order: "key" },
   { name: "links", order: "pr_repo, pr_number, issue_repo, issue_number" },
   { name: "foreign_installations", order: "id" },
-  { name: "yonabe_requests", order: "delivery_id" },
+  { name: "action_requests", order: "delivery_id", formerName: "yonabe_requests" },
 ]
 
 export function d1Checks(steps: Step[]): { name: string; sql: string; expect: unknown[] }[] {
@@ -391,7 +392,7 @@ export function d1Checks(steps: Step[]): { name: string; sql: string; expect: un
     },
     {
       name: "yonabe ラベル",
-      sql: "SELECT delivery_id, repo, number, outcome, http_status, attempts, run_id, run_state, branch, pr_number FROM yonabe_requests ORDER BY delivery_id",
+      sql: "SELECT delivery_id, repo, number, outcome, http_status, attempts, run_id, run_state, branch, pr_number FROM action_requests ORDER BY delivery_id",
       expect: [
         { delivery_id: d("yonabe-labeled"), repo: "example/rp-yonabe", number: 30, outcome: "accepted", http_status: 202, attempts: 1, run_id: "r_fake0001", run_state: "queued", branch: "yonabe/issue-30-ke0001", pr_number: 35 },
         { delivery_id: d("yonabe-other-sender"), repo: "example/rp-yonabe", number: 31, outcome: "skipped", http_status: null, attempts: 0, run_id: null, run_state: null, branch: null, pr_number: null },

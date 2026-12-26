@@ -1,4 +1,4 @@
-// yonabe-local.sh の判定。偽の Yonabe が受けた要求（LOG）、D1 の yonabe_requests、/item の HTML を、場合ごとの期待と突き合わせる。
+// yonabe-local.sh の判定。偽の Yonabe が受けた要求（LOG）、D1 の action_requests、/item の HTML を、場合ごとの期待と突き合わせる。
 // label は設定したラベルの名前。yonabe でなければ、yonabe という名前のラベル（default）が何も起こさないことも見る。
 // 使い方: bun yonabe-check.ts <RUN> <OUT> <log.jsonl> [label] [run のブランチの接頭辞]
 import { readFileSync } from "node:fs"

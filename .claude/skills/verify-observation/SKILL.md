@@ -60,11 +60,11 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 
 - 偽の Yonabe（`scripts/fake-yonabe.ts`）を 5341〜5360 の空きに立て、立てた pid だけがそのポートで LISTEN するのを待ってから、開発サーバーの `.env` の `YONABE_URL` をそこへ向ける。`.env` があれば止まる
 - 他人のラベル、別のラベル、大文字にしたラベル、閉じた issue、許可していないアカウント、再送、401・409・422・429・500・503・時間切れ・1回目だけ 502・付け直し・done の run を、署名つきの `issues.labeled` で送る
-- `--label <名前>` を渡すと、例の設定の `yonabe.label` だけをその名前にした写しを証拠の dir に作って使い、同じ場合をその名前のラベルで送る。`yonabe` という名前のラベルも1件送り、`yonabe_requests` の行、偽の Yonabe への POST、`/item` の表のどれも無いことを見る。使った名前は `label.txt` に残る
+- `--label <名前>` を渡すと、例の設定の `yonabe.label` だけをその名前にした写しを証拠の dir に作って使い、同じ場合をその名前のラベルで送る。`yonabe` という名前のラベルも1件送り、`action_requests` の行、偽の Yonabe への POST、`/item` の表のどれも無いことを見る。使った名前は `label.txt` に残る
 - `yonabe.label` を変えた PR では、引数なしと `--label acme-bot` を1回ずつ流す
 - `--names` は、設定の節、変数と secret、偽の Yonabe が返す run のブランチの接頭辞を、新旧のどちらの名前にするかを選ぶ。`yonabe`（既定）は全部が前の名前、`action` は全部が新しい名前、`mixed` は節と変数とブランチが新しい名前で secret だけ前の名前である。使った名前は `names.txt` に残る。判定は、run のブランチがその接頭辞で始まることと、そのブランチの PR が行に結ばれることも見る
 - 名前の読み方（`src/server/action-env.ts`、`lib/settings.ts` の `action` と `yonabe`、run のブランチの接頭辞）を変えた PR では、引数なし、`--names action`、`--names mixed` を1回ずつ流す
-- 判定（`scripts/yonabe-check.ts`）: webhook の応答が全部2秒未満、偽の Yonabe が受けた POST の回数、Idempotency-Key と本文と `accept-language: ja`、やり直しの間隔、D1 の `yonabe_requests` の outcome・http_status・attempts・reason（日本語の文と code）、`/item` の `data-outcome` と `data-run-state` と PR のリンク
+- 判定（`scripts/yonabe-check.ts`）: webhook の応答が全部2秒未満、偽の Yonabe が受けた POST の回数、Idempotency-Key と本文と `accept-language: ja`、やり直しの間隔、D1 の `action_requests` の outcome・http_status・attempts・reason（日本語の文と code）、`/item` の `data-outcome` と `data-run-state` と PR のリンク
 - 結果は `check.txt`、送った webhook は `webhook.txt`、偽の Yonabe が受けたものは `fake-yonabe.jsonl`
 
 ## minimal-local.sh
@@ -74,7 +74,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 ```
 
 - 必須の値だけの設定ファイルを証拠のディレクトリに作って使う。`.env` があれば止まる
-- 判定: yonabe ラベルの webhook を積んでも `yonabe_requests` に行が無く、`/item` に Yonabe の表が出ない。`repo=` の無い `/api/links?issue=1` が 400、付ければ PR を返す。PR の本文の `Closes #1` だけを数え、番号だけの行と文の途中の `#N` は数えない。許可していないアカウントの webhook を積まない
+- 判定: yonabe ラベルの webhook を積んでも `action_requests` に行が無く、`/item` に Yonabe の表が出ない。`repo=` の無い `/api/links?issue=1` が 400、付ければ PR を返す。PR の本文の `Closes #1` だけを数え、番号だけの行と文の途中の `#N` は数えない。許可していないアカウントの webhook を積まない
 
 ## hooks-local.sh
 
@@ -289,7 +289,7 @@ AI_API_KEY=<鍵> .claude/skills/verify-observation/scripts/ai-local.sh --real [-
 - 版には、コミット（ref）か git の作業ツリーのディレクトリを渡す。コミットは `git archive` で出す。ディレクトリは `git ls-files --cached --others --exclude-standard` にあるファイルを写すので、まだコミットしていない変更と新しいファイルが入り、`.env`、`.void`、`observation.config.json` は入らない
 - 既定は、元の版が f89be27（Phase 1 の前の main）、新しい版がこの台本のある作業ツリー
 - Launch: 2つの版を別々の一時ディレクトリに出し、それぞれで `bun install`、`bunx void db migrate`、偽の Yonabe、`bunx vite --strictPort` を立てる。ポートは 5400〜5459 の空きを使い、立てた pid だけがそのポートで LISTEN していることを確かめる。手元の D1 は一時ディレクトリの `.void` にでき、毎回空から始まる
-- Drive: `scripts/replay-seq.ts` の webhook の列（64件）を、同じ delivery の id と同じバイト列で両方に同時に送る。yonabe ラベルを送った後は、両方の `yonabe_requests` の pending が消えるまで待つ。その後、同じ一覧の GET（70件）を両方に同時に送る
+- Drive: `scripts/replay-seq.ts` の webhook の列（64件）を、同じ delivery の id と同じバイト列で両方に同時に送る。yonabe ラベルを送った後は、両方の `action_requests` の pending が消えるまで待つ。その後、同じ一覧の GET（70件）を両方に同時に送る
 - 列に入れたもの: ping、許可していないアカウント（installation、installation_repositories、それ以外、アカウントの無い ping 以外）、ラベルと assignee の変更、遅れて届いた古い labeled、issue と PR へのコメント、close と reopen、transferred と同じ時刻の closed、遅れて届いた移し先の opened、deleted、改名した repo（repoAliases）の PR の opened と edited、本文の参照の追加と削除、遅れて届いた古い opened、番号だけの参照（bareRefRepos、ignoredPrefixes、PR の後の番号）、review、review comment、merged、参照が20件と17件の PR、本文の無い PR、bot の issue、重複（同じ本文と違う本文）、違う署名、署名なし、`sha256=` の無い署名、delivery の header なし、event の header なし、JSON でない本文、5MB を超える本文（署名ありと署名なし）、900KB ちょうどと900KB を超える本文、yonabe ラベル（受け付け、再送、他人、閉じた issue、PR、別のラベル、422、done の run、run のブランチの PR）
 - 列の時刻は、走らせた時刻の70分前から5分おきに作る。2つの版には同じ値を送る
 - 判定: 元の版の応答が、各 webhook の期待（status と本文の一部）と合うこと（`expect.txt`）。元の版の D1 が、900KB の境目、断った webhook、`foreign_installations`、17件の links、改名、番号だけの参照、transferred、遅れた delivery、merged と deleted、yonabe の行について期待と合うこと（`replay-seq.ts` の `d1Checks`）。そのうえで `old/` と `new/` の全部のファイルを1バイトずつ比べ、1つでも違えば FAIL にする
@@ -306,8 +306,8 @@ AI_API_KEY=<鍵> .claude/skills/verify-observation/scripts/ai-local.sh --real [-
 | `events.received_at` | Worker が受けた時刻 | `<masked>` |
 | `items.last_received_at` | 最後に書いた delivery の受けた時刻 | 同じ時刻の `events` の行が1つなら `<received_at:<delivery>>`、そうでなければ `<masked>` |
 | `foreign_installations.received_at` | 受けた時刻 | `<masked>` |
-| `yonabe_requests.requested_at` | 頼んだ delivery の受けた時刻 | `items.last_received_at` と同じ |
-| `yonabe_requests.updated_at` | 最後に書き換えた時刻 | `<masked>` |
+| `action_requests.requested_at` | 頼んだ delivery の受けた時刻 | `items.last_received_at` と同じ |
+| `action_requests.updated_at` | 最後に書き換えた時刻 | `<masked>` |
 | `/` の `[data-testid="last-received"]` | 最後に受けた時刻 | JST の時刻の部分を `<masked>` |
 | `/item` の `[data-testid="history"]` の1列目 | 受けた時刻 | 同じ |
 | `/item` の `[data-testid="yonabe"]` の1列目 | 頼んだ時刻 | 同じ |
@@ -318,6 +318,13 @@ AI_API_KEY=<鍵> .claude/skills/verify-observation/scripts/ai-local.sh --real [-
 - 伏せるのは、値が走らせた時刻の範囲の整数か、その範囲の JST の時刻（`YYYY/MM/DD HH:MM`）が1つだけあるときに限る。形が違えば伏せずに残すので、違いとして出る
 - 伏せた数は `old/masked-html.txt` と `old/d1/masked.txt` に出し、これも比べる
 - `events.id` と webhook の応答の `id`、`data-event-id` は伏せない。どちらの版も空の D1 から始めるので同じ値になる
+
+### 名前を変えた表
+
+- `yonabe_requests` は `action_requests` に名前を変えた。元の版（f89be27）の D1 では前の名前のままなので、`replay-collect.ts` と `replay-drive.ts` は、その版の D1 にある名前で読む。書き出すファイル（`d1/action_requests.jsonl`）と、`d1/schema.txt` と `d1/masked.txt` の中の名前は、今の名前にそろえてから比べる
+- 写すのは `scripts/replay-seq.ts` の `TABLES` の `formerName` に書いた名前だけである。表と索引の名前、`CREATE TABLE` の名前の引用符（`ALTER TABLE … RENAME TO` が二重引用符に書き直す）のほかは写さない。列、型、索引の列、行の値は、今までどおり1バイトずつ比べる
+- 前の名前と今の名前の両方がある D1、どちらも無い D1 は、読まずに止まる。写した名前は、証拠の dir の `old-renamed.txt` と `new-renamed.txt` に版ごとに出る
+- 表の名前を変えるときは、`TABLES` の `name` を今の名前に、`formerName` を前の名前にし、`replay-mask.ts` の鍵を今の名前にする
 
 ### 比べないもの
 

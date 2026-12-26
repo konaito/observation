@@ -102,7 +102,7 @@ async function page(repo: string, number: number): Promise<Page[]> {
   return found.map((p) => ({ ...p, result: p.result.replaceAll(/\s+/g, " ").trim(), run: p.run.trim().slice(0, p.run.trim().length - p.state.length) }))
 }
 
-const asked = (delivery: string) => one("SELECT outcome, run_id, http_status FROM yonabe_requests WHERE delivery_id = ?", delivery)
+const asked = (delivery: string) => one("SELECT outcome, run_id, http_status FROM action_requests WHERE delivery_id = ?", delivery)
 const answered = (delivery: string) => until(`いまの経路が ${delivery} を書き終えた状態`, () => asked(delivery).outcome !== "pending")
 
 /** 移す場面で付けたラベル。最後に、届いた要求と run の数を全部で数える */

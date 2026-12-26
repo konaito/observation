@@ -1,4 +1,4 @@
-// yonabe_requests 表の読み書き。呼び方の決まりは src/server/yonabe.ts にある。
+// action_requests 表の読み書き。呼び方の決まりは src/server/yonabe.ts にある。
 import { yonabeRequests } from "@schema"
 import { and, db, desc, eq } from "void/db"
 import { d1Executor } from "../core/d1"

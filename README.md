@@ -1532,7 +1532,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `items` | The current state of each issue and pull request |
 | `item_meta` | Labels, assignees and text |
 | `links` | Which pull request mentions which issue |
-| `yonabe_requests` | What was asked of Yonabe, and the result |
+| `action_requests` | What was asked of Yonabe, and the result. The table was named `yonabe_requests` before; the migration renames it and keeps its rows |
 | `foreign_installations` | Name and installation ID of other accounts that installed the App |
 | `resources` | The current state of each observed item, in the [shared form](#copy-old-rows-into-the-shared-tables). These are your issues and pull requests, the URLs in `watches`, and the resources sent to `/api/events` |
 | `observation_events` | Every observed change, one row each, in the shared form. For GitHub the body stays only in `events` |

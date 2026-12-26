@@ -1532,7 +1532,7 @@ bunx void secret put HOOK_SECRETS
 | `items` | issueとPRのいまの状態 |
 | `item_meta` | ラベル、担当者、本文 |
 | `links` | どのPRがどのissueを指すか |
-| `yonabe_requests` | Yonabeに頼んだことと、その結果 |
+| `action_requests` | Yonabeに頼んだことと、その結果。前の名前は`yonabe_requests`で、マイグレーションが行を残したまま名前を変えます |
 | `foreign_installations` | Appを入れたほかのアカウントの名前と、インストールのID |
 | `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。issueとPR、`watches`のURL、`/api/events`に送った対象が入ります |
 | `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |

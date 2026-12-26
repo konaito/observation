@@ -67,7 +67,7 @@ WHERE o.source = ?2 AND o.dedup_key IN (${keys})`
 }
 
 // 受け口の経路が先に書き終えた行（重ねて動かす期間の残り）は上書きしない
-export const COPY_SQL = `UPDATE yonabe_requests SET outcome = ?1, http_status = ?2, attempts = ?3, reason = ?4, run_id = ?5, updated_at = ?6
+export const COPY_SQL = `UPDATE action_requests SET outcome = ?1, http_status = ?2, attempts = ?3, reason = ?4, run_id = ?5, updated_at = ?6
 WHERE delivery_id = ?7 AND outcome = 'pending'`
 
 const STOPPED: Record<string, string> = {

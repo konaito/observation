@@ -7,7 +7,7 @@ import { itemKey } from "../src/server/github"
 import { repoNames } from "../src/server/repos"
 import { yonabeRowsFor, type YonabeEnv, type YonabeRow } from "../src/server/yonabe-db"
 
-// yonabe_requests の outcome を画面に出す言葉
+// action_requests の outcome を画面に出す言葉
 const outcomeLabel: Record<string, string> = {
   pending: "送信中",
   accepted: "受け付けた",

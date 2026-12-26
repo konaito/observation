@@ -1,6 +1,6 @@
 # yonabe ラベルで Yonabe に PR を頼む
 
-issue に、設定の `yonabe.label` の名前（既定は `yonabe`）のラベルを付けると、受け口（`routes/webhook/github.ts`）が保存の後に Yonabe の `POST /api/runs` を呼ぶ。決まりは `src/server/yonabe.ts`、D1 の読み書きは `src/server/yonabe-db.ts`、表は `yonabe_requests`。
+issue に、設定の `yonabe.label` の名前（既定は `yonabe`）のラベルを付けると、受け口（`routes/webhook/github.ts`）が保存の後に Yonabe の `POST /api/runs` を呼ぶ。決まりは `src/server/yonabe.ts`、D1 の読み書きは `src/server/yonabe-db.ts`、表は `action_requests`。
 
 ## Sub-features
 
