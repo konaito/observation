@@ -2,21 +2,12 @@
 import { yonabeRequests } from "@schema"
 import { and, db, desc, eq } from "void/db"
 import { d1Executor } from "../core/d1"
+import { actionVars } from "./action-env"
 import { ACTIVE_RUN_STATES, callYonabe, configOf, decide, labelOf, parseSenders, readRun, yonabeBranchOf, type CallResult, type RunInfo } from "./yonabe"
 import { withHookResults, type HookNote } from "./yonabe-hook"
 
-export type YonabeEnv = {
-  YONABE_URL?: string
-  YONABE_SENDERS?: string
-  YONABE_LABEL?: string
-  YONABE_ACCESS_CLIENT_ID?: string
-  YONABE_ACCESS_CLIENT_SECRET?: string
-  YONABE_API_TOKEN?: string
-  // 頼む run のモデル（例 claude-haiku-5-5）。無ければ Yonabe の既定。試験のときだけ secret で入れる
-  YONABE_MODEL?: string
-  // ラベルを受け持つ Hook の id（設定の yonabe.hook）。あれば受け口は Yonabe を呼ばない
-  YONABE_HOOK?: string
-}
+/** 変数と secret の名前は src/server/action-env.ts にあり、actionVars で読む */
+export type YonabeEnv = object
 
 export type YonabeRow = typeof yonabeRequests.$inferSelect & { hook?: HookNote }
 
@@ -40,7 +31,8 @@ function runColumns(run: RunInfo | null) {
 // 新しく積んだ delivery を見て、YONABE_LABEL のラベルなら行を書き、Yonabe を呼ぶ仕事を関数で返す（呼ぶ側が起こして waitUntil に渡す）。
 // Promise をそのまま返すと await で呼び出しの終わりまで待ってしまうので、関数にする。storageRepo は items と同じ保存名。呼ぶ仕事が無ければ null
 export async function startYonabe(env: YonabeEnv, event: string, payload: Record<string, any>, deliveryId: string, storageRepo: string, now: number): Promise<(() => Promise<void>) | null> {
-  const d = decide(event, payload, parseSenders(env.YONABE_SENDERS), labelOf(env))
+  const { senders, hook } = actionVars(env)
+  const d = decide(event, payload, parseSenders(senders), labelOf(env))
   if (!d) return null
   const base = { deliveryId, repo: storageRepo, number: d.target.issue, targetRepo: d.target.repo, sender: d.target.sender, attempts: 0, requestedAt: now, updatedAt: now }
   if (d.kind === "skip") {
@@ -48,7 +40,7 @@ export async function startYonabe(env: YonabeEnv, event: string, payload: Record
     return null
   }
   // 送るのは Hook。秘密の値の有無は見ない。/item を開いたときに Hook の実行の結果を写す
-  if (env.YONABE_HOOK) {
+  if (hook) {
     await db.insert(yonabeRequests).values({ ...base, outcome: "pending" }).onConflictDoNothing()
     return null
   }
@@ -100,8 +92,9 @@ export async function yonabeRowsFor(env: YonabeEnv & { DB: D1Database }, storage
     .orderBy(desc(yonabeRequests.requestedAt))
     .limit(50)
   // 秘密の値の有無を見る前に写す。YONABE_* が無くても、Hook で送った結果と run の id は出る
-  if (env.YONABE_HOOK) {
-    await withHookResults(d1Executor(env.DB), env.YONABE_HOOK, rows, Date.now()).catch((e) => console.error(`yonabe hook ${storageRepo}#${number}: ${e}`))
+  const { hook } = actionVars(env)
+  if (hook) {
+    await withHookResults(d1Executor(env.DB), hook, rows, Date.now()).catch((e) => console.error(`yonabe hook ${storageRepo}#${number}: ${e}`))
   }
   const cfg = configOf(env)
   if (!cfg) return rows

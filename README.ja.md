@@ -1448,6 +1448,7 @@ ChatGPTとclaude.aiは、URLを`https://observation.example.com/mcp`にしたcus
 | `yonabe.senders` | なし | ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
 | `yonabe.label` | `yonabe` | 頼むきっかけにするラベルの名前。大文字と小文字は区別しません。1〜50文字で、前後の空白と改行は書けません |
 | `yonabe.hook` | なし | ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります |
+| `action` | なし | `yonabe`の新しい名前です。中のキーは同じです。どちらか一方だけを書きます。`action`で書くと、Workerの変数の名前は`YONABE_`の代わりに`ACTION_`で始まります |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
@@ -1466,6 +1467,7 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | `GITHUB_WEBHOOK_SECRET` | いつも |
 | `YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN` | Yonabeを使うとき |
 | `YONABE_MODEL` | Yonabeを使うとき。無くても動きます |
+| `ACTION_ACCESS_CLIENT_ID`、`ACTION_ACCESS_CLIENT_SECRET`、`ACTION_API_TOKEN`、`ACTION_MODEL` | 上の4つの新しい名前です。Workerはこちらを先に読み、空のときだけ`YONABE_`で始まる名前を読みます。値は同じです |
 | `HOOK_SECRETS` | トークンや鍵を送るHookを使うとき。[Hookのためのキー](#hookのためのキー)を見てください |
 | `AI_API_KEY` | `ai`を使うとき。両方がそろうまでAIを呼びません |
 

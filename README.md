@@ -1448,6 +1448,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `yonabe.senders` | none | GitHub users whose label starts a run. Required with `yonabe.url` |
 | `yonabe.label` | `yonabe` | Name of the label that starts a run. Upper and lower case are not told apart. 1 to 50 characters, with no space at either end and no line break |
 | `yonabe.hook` | none | ID of the hook that takes over the label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. See [Handing the label to a hook](#handing-the-label-to-a-hook) for the steps to move |
+| `action` | none | The new name of `yonabe`, with the same keys inside. Write one of the two, not both. With `action`, the names of the Worker variables start with `ACTION_` instead of `YONABE_` |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
@@ -1466,6 +1467,7 @@ Secrets are not in this file. They are stored in the Worker with `bunx void secr
 | `GITHUB_WEBHOOK_SECRET` | Always |
 | `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET`, `YONABE_API_TOKEN` | For Yonabe |
 | `YONABE_MODEL` | Optional, for Yonabe |
+| `ACTION_ACCESS_CLIENT_ID`, `ACTION_ACCESS_CLIENT_SECRET`, `ACTION_API_TOKEN`, `ACTION_MODEL` | The new names of the four above. The Worker reads these first, and reads the names that start with `YONABE_` only when these are empty. The values are the same |
 | `HOOK_SECRETS` | For hooks that send a token or a key. See [Keys for hooks](#keys-for-hooks) |
 | `AI_API_KEY` | For `ai`. The AI is not called until both are set |
 

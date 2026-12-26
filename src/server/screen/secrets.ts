@@ -2,6 +2,7 @@
 import type { HookDeps } from "../../core/hooks/types"
 import { readCredential } from "../../sources/credentials"
 import { KINDS, sourcesIn } from "../../sources/kinds"
+import { actionEnvName, actionVars, legacyNameUsed, type ActionField } from "../action-env"
 import { hookDeps } from "../hook-env"
 import { VISIBLE_ASCII } from "../judge-env"
 import { labelOf } from "../yonabe"
@@ -9,8 +10,8 @@ import { labelOf } from "../yonabe"
 export type SecretState = "present" | "absent" | "malformed"
 /** needed は無いと動かない。optional は無くても動くか、足りない名前を hookSecretStates が言う。unused は、いまの設定で使う所が無い */
 export type SecretUse = "needed" | "optional" | "unused"
-/** uses は使う所。error は、形のどこが違うかの文 */
-export type SecretPresence = { name: string; state: SecretState; use: SecretUse; uses: string[]; error: string | null }
+/** uses は使う所。error は、形のどこが違うかの文。legacy は、値が入っている前の名前 */
+export type SecretPresence = { name: string; state: SecretState; use: SecretUse; uses: string[]; error: string | null; legacy?: string }
 export type HookSecret = { target: string; name: string }
 
 type Env = Record<string, unknown> & { SOURCES?: string }
@@ -75,16 +76,21 @@ function sourceSecrets(env: Env): SecretPresence[] {
 /** env.ts にある秘密の値の全部 */
 export function secretPresence(env: object): SecretPresence[] {
   const e = env as Env
-  const yonabe = isSet(e, "YONABE_URL")
-  const handedOver = isSet(e, "YONABE_HOOK")
-  const label = labelOf(e as { YONABE_LABEL?: string })
+  const vars = actionVars(e)
+  const yonabe = vars.url !== ""
+  const handedOver = vars.hook !== ""
+  const label = labelOf(e)
+  const actionSecret = (field: ActionField, used: boolean, uses: string, use?: SecretUse): SecretPresence => {
+    const legacy = legacyNameUsed(e, field)
+    return { ...plain(e, actionEnvName(field), used, uses, use), ...(legacy ? { state: "present" as const, legacy } : {}) }
+  }
   return [
     plain(e, "GITHUB_WEBHOOK_SECRET", true, "GitHubのwebhookの署名"),
     hookSecretsPresence(e),
     ...sourceSecrets(e),
     aiKeyPresence(e),
-    ...["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => plain(e, name, yonabe, handedOver ? "issueの画面でYonabeのrunとPRを読む" : `${label}ラベルと、issueの画面でrunとPRを読む`)),
-    plain(e, "YONABE_MODEL", yonabe && !handedOver, `${label}ラベルのモデル。無ければYonabeの既定`, "optional"),
+    ...(["clientId", "clientSecret", "token"] as const).map((field) => actionSecret(field, yonabe, handedOver ? "issueの画面でYonabeのrunとPRを読む" : `${label}ラベルと、issueの画面でrunとPRを読む`)),
+    actionSecret("model", yonabe && !handedOver, `${label}ラベルのモデル。無ければYonabeの既定`, "optional"),
   ]
 }
 

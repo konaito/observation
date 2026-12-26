@@ -326,8 +326,8 @@ const Secrets: FC<{ secrets: SecretPresence[]; lacking: Set<string> }> = ({ secr
         </tr>
       </thead>
       <tbody>
-        {secrets.map(({ name, state, use, uses, error }) => (
-          <tr data-secret={name} data-state={state} data-use={use}>
+        {secrets.map(({ name, state, use, uses, error, legacy }) => (
+          <tr data-secret={name} data-state={state} data-use={use} data-legacy={legacy}>
             <td class="main-cell">{name}</td>
             <td class="nowrap">
               <Status tone={lacking.has(name) ? "bad" : undefined}>{SECRET_WORDS[state]}</Status>
@@ -335,6 +335,11 @@ const Secrets: FC<{ secrets: SecretPresence[]; lacking: Set<string> }> = ({ secr
             <td>
               {use === "unused" ? <span class="absent">いまの設定では使わない</span> : uses.join("、")}
               {error !== null && <div class="note">{error}</div>}
+              {legacy && (
+                <div class="note">
+                  前の名前の{legacy}で入っている。<PutSecret name={name} />で入れ直す
+                </div>
+              )}
             </td>
           </tr>
         ))}

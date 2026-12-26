@@ -55,13 +55,15 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 ## yonabe-local.sh
 
 ```sh
-.claude/skills/verify-observation/scripts/yonabe-local.sh [--label <名前>]
+.claude/skills/verify-observation/scripts/yonabe-local.sh [--label <名前>] [--names yonabe|action|mixed]
 ```
 
 - 偽の Yonabe（`scripts/fake-yonabe.ts`）を 5341〜5360 の空きに立て、立てた pid だけがそのポートで LISTEN するのを待ってから、開発サーバーの `.env` の `YONABE_URL` をそこへ向ける。`.env` があれば止まる
 - 他人のラベル、別のラベル、大文字にしたラベル、閉じた issue、許可していないアカウント、再送、401・409・422・429・500・503・時間切れ・1回目だけ 502・付け直し・done の run を、署名つきの `issues.labeled` で送る
 - `--label <名前>` を渡すと、例の設定の `yonabe.label` だけをその名前にした写しを証拠の dir に作って使い、同じ場合をその名前のラベルで送る。`yonabe` という名前のラベルも1件送り、`yonabe_requests` の行、偽の Yonabe への POST、`/item` の表のどれも無いことを見る。使った名前は `label.txt` に残る
 - `yonabe.label` を変えた PR では、引数なしと `--label acme-bot` を1回ずつ流す
+- `--names` は、設定の節、変数と secret、偽の Yonabe が返す run のブランチの接頭辞を、新旧のどちらの名前にするかを選ぶ。`yonabe`（既定）は全部が前の名前、`action` は全部が新しい名前、`mixed` は節と変数とブランチが新しい名前で secret だけ前の名前である。使った名前は `names.txt` に残る。判定は、run のブランチがその接頭辞で始まることと、そのブランチの PR が行に結ばれることも見る
+- 名前の読み方（`src/server/action-env.ts`、`lib/settings.ts` の `action` と `yonabe`、run のブランチの接頭辞）を変えた PR では、引数なし、`--names action`、`--names mixed` を1回ずつ流す
 - 判定（`scripts/yonabe-check.ts`）: webhook の応答が全部2秒未満、偽の Yonabe が受けた POST の回数、Idempotency-Key と本文と `accept-language: ja`、やり直しの間隔、D1 の `yonabe_requests` の outcome・http_status・attempts・reason（日本語の文と code）、`/item` の `data-outcome` と `data-run-state` と PR のリンク
 - 結果は `check.txt`、送った webhook は `webhook.txt`、偽の Yonabe が受けたものは `fake-yonabe.jsonl`
 

@@ -1,9 +1,9 @@
 // yonabe-local.sh の判定。偽の Yonabe が受けた要求（LOG）、D1 の yonabe_requests、/item の HTML を、場合ごとの期待と突き合わせる。
 // label は設定したラベルの名前。yonabe でなければ、yonabe という名前のラベル（default）が何も起こさないことも見る。
-// 使い方: bun yonabe-check.ts <RUN> <OUT> <log.jsonl> [label]
+// 使い方: bun yonabe-check.ts <RUN> <OUT> <log.jsonl> [label] [run のブランチの接頭辞]
 import { readFileSync } from "node:fs"
 
-const [run, out, log, label = "yonabe"] = process.argv.slice(2)
+const [run, out, log, label = "yonabe", branchPrefix = "yonabe"] = process.argv.slice(2)
 const custom = label !== "yonabe"
 const rowsOf = (file: string): any[] => {
   const d = JSON.parse(readFileSync(`${out}/${file}`, "utf8"))
@@ -97,6 +97,7 @@ check("relabel: 1回目 accepted、2回目 active で同じ run", r1?.outcome ==
 check("relabel: /item に2行", (html("relabel").match(/data-delivery=/g) ?? []).length === 2, "")
 
 // PR の webhook で run に PR が結ばれ、画面にリンクが出る
+check(`accept: run のブランチが ${branchPrefix}/ で始まる`, rowBefore("accept")?.branch?.startsWith(`${branchPrefix}/`) === true, rowBefore("accept")?.branch)
 check("accept: PR #501 が結ばれた", row("accept")?.pr_number === 501, row("accept"))
 check("accept: /item に PR のリンク", /data-testid="yonabe-pr"><a href="https:\/\/github.com\/example\/yb-[^"]+\/pull\/501">/.test(html("accept")), "")
 // done: 画面を開いたときに GET /api/runs/:id で読み直し、状態と PR を書き戻す
