@@ -1,8 +1,8 @@
-// issue に yonabe ラベルが付いたら、Yonabe の POST /api/runs を呼んで PR を出させる。YONABE_URL が無ければ何もしない（routes/webhook/github.ts）。
+// issue に、設定の yonabe.label の名前（既定は yonabe）のラベルが付いたら、Yonabe の POST /api/runs を呼んで PR を出させる。YONABE_URL が無ければ何もしない（routes/webhook/github.ts）。
 // ここには DB に触らない関数だけを置く（test/yonabe.test.ts で確かめる）。D1 への記録は routes/webhook/github.ts が行う。
 //
 // 呼び方の決まり
-// - 条件: issues の labeled で、いま付いたラベルが yonabe、issue が open、sender が YONABE_SENDERS にいる。
+// - 条件: issues の labeled で、いま付いたラベルが YONABE_LABEL の名前、issue が open、sender が YONABE_SENDERS にいる。
 //   アカウントが ALLOWED_ACCOUNTS にあることは、受け口が先に確かめている
 // - Idempotency-Key は X-GitHub-Delivery。同じ delivery の再送は同じ run になり、ラベルの付け直しは新しい delivery なので新しい run を頼む
 // - やり直すのは一時的な失敗（5xx、つながらない、時間切れ）だけで、3回まで。4xx と 429 と Access の門（3xx）はやり直さない
@@ -11,7 +11,7 @@
 import { masker } from "../core/hooks/template"
 import { splitList } from "./repos"
 
-export const YONABE_LABEL = "yonabe"
+export const DEFAULT_LABEL = "yonabe"
 export const YONABE_SOURCE = "observation"
 export const MAX_ATTEMPTS = 3
 // 1回の上限。Yonabe の POST は GitHub を2回読んで保存するだけで、コンテナの起動は待たない
@@ -33,11 +33,15 @@ export function parseSenders(list: string | undefined): Set<string> {
   return new Set(splitList(list).map((s) => s.toLowerCase()))
 }
 
-// yonabe ラベルが付いた delivery かを見る。関係のない delivery は null。付いたが頼まないもの（他人が付けた、閉じた issue）は skip
-export function decide(event: string, payload: Obj, senders: Set<string>): Decision {
+export function labelOf(env: { YONABE_LABEL?: string }): string {
+  return env.YONABE_LABEL || DEFAULT_LABEL
+}
+
+// label のラベルが付いた delivery かを見る。関係のない delivery は null。付いたが頼まないもの（他人が付けた、閉じた issue）は skip
+export function decide(event: string, payload: Obj, senders: Set<string>, label: string = DEFAULT_LABEL): Decision {
   if (event !== "issues" || payload.action !== "labeled") return null
-  // issue.labels に含まれるかではなく、いま付いたラベルで見る。別のラベルを付けたときに、既にある yonabe で動かないため
-  if (typeof payload.label?.name !== "string" || payload.label.name.toLowerCase() !== YONABE_LABEL) return null
+  // issue.labels に含まれるかではなく、いま付いたラベルで見る。別のラベルを付けたときに、既にあるラベルで動かないため
+  if (typeof payload.label?.name !== "string" || payload.label.name.toLowerCase() !== label.toLowerCase()) return null
   const issue: Obj | undefined = payload.issue
   // Yonabe は GitHub を直接読むので、保存名ではなく届いたままの名前を送る
   const repo: unknown = payload.repository?.full_name

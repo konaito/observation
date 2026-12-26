@@ -27,6 +27,18 @@ describe("decide", () => {
   test("別のラベルは関係なし（issue に yonabe が既に付いていても）", () => {
     expect(decide("issues", labeled({ label: "bug" }), senders)).toBeNull()
   })
+  test("ラベル名を渡すと、その名前のラベルで頼み、yonabe ラベルは関係なしになる", () => {
+    expect(decide("issues", labeled({ label: "acme-bot" }), senders, "acme-bot")).toEqual({ kind: "run", target: { repo: "example/sandbox", issue: 7, sender: "example" } })
+    expect(decide("issues", labeled({ label: "yonabe" }), senders, "acme-bot")).toBeNull()
+  })
+  test("渡したラベル名も、届いたラベル名も、大文字小文字を問わない", () => {
+    expect(decide("issues", labeled({ label: "ACME-Bot" }), senders, "acme-bot")?.kind).toBe("run")
+    expect(decide("issues", labeled({ label: "acme-bot" }), senders, "Acme-Bot")?.kind).toBe("run")
+  })
+  test("渡したラベル名でも、他人のラベルと閉じた issue は理由を残す", () => {
+    expect(decide("issues", labeled({ label: "acme-bot", sender: "someone" }), senders, "acme-bot")?.kind).toBe("skip")
+    expect(decide("issues", labeled({ label: "acme-bot", state: "closed" }), senders, "acme-bot")?.kind).toBe("skip")
+  })
   test("閉じた issue は頼まない", () => {
     const d = decide("issues", labeled({ state: "closed" }), senders)
     expect(d?.kind).toBe("skip")

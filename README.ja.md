@@ -375,6 +375,14 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 
 動き始めるのは、`senders`の人が、開いているissueにこのラベルを付けたときだけです。ほかのラベル、PR、閉じたissueでは動きません。もう一度頼むときは、ラベルを外して付け直します。
 
+ラベルの名前は、変えなければ`yonabe`です。別の名前にするときは、`yonabe`に`label`を足して、[デプロイし直します](#更新)
+
+```json
+"yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "label": "acme-bot" }
+```
+
+大文字と小文字は区別しません。`scripts/yonabe-label.ts`は`observation.config.json`から名前を読むので、ラベルを作る前に名前を書いてください。別の名前にすると、`yonabe`という名前のラベルでは何も起きません。
+
 結果はissueの画面に出ます。受け付けたか、断られた理由、run、PRが並びます。Yonabeにつながらないときと5xxが返ったときは、3回まで試します。ほかのエラーでは試し直しません。
 
 ### ラベルをHookに任せる
@@ -468,6 +476,7 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
    ```
 
    - `["example"]`は、`yonabe.senders`と同じ一覧にします
+   - `yonabe.label`を書いたなら、`event.payload.label.name`の条件の`value`も同じ名前にします。2つの名前が違うと、Hookは自分のラベルで頼みません。手順7の後は、issueの画面の表に「Hook の条件に合わなかった」と出ます。`yonabe`という名前のラベルは、表に行が出ないままYonabeに頼みます
    - `YONABE_MODEL`を使っているなら、`body`に`"model": "claude-haiku-5-5"`のように足します
    - `acceptStatus`の4つは、閉じたissueや、Yonabeにトークンの無いリポジトリで返ります。1つのissueの失敗として扱い、Hookは止めません。トークンの誤りで返る401は入れないので、3件続くとHookが止まります
    - `maxPerHour`は、1時間に付けるラベルの数より大きくします。超えるとHookが止まり、残りのラベルは頼まれません
@@ -1436,8 +1445,9 @@ ChatGPTとclaude.aiは、URLを`https://observation.example.com/mcp`にしたcus
 | `access.apiClientIds` | なし | `/api/`を読めるサービストークンのClient ID |
 | `access.hookClientIds`、`access.eventClients`、`targets`、`notify`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
 | `yonabe.url` | なし | 自分のYonabeの住所 |
-| `yonabe.senders` | なし | `yonabe`ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
-| `yonabe.hook` | なし | `yonabe`ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります |
+| `yonabe.senders` | なし | ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
+| `yonabe.label` | `yonabe` | 頼むきっかけにするラベルの名前。大文字と小文字は区別しません。1〜50文字で、前後の空白と改行は書けません |
+| `yonabe.hook` | なし | ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |

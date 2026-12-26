@@ -33,11 +33,12 @@ export type Settings = {
   }
   /** webhook を積む GitHub のアカウント。GitHub App を public にすると誰でもインストールできるので、ここに無いものは積まない */
   allowedAccounts: string[]
-  /** yonabe ラベルで PR を頼む先と、頼める人。無ければ yonabe ラベルに何もしない */
+  /** ラベルで PR を頼む先と、頼める人。無ければラベルに何もしない */
   yonabe?: {
     url: string
     senders: string[]
-    /** yonabe ラベルを受け持つ Hook の id。書くと、受け口は Yonabe を呼ばない */
+    label?: string
+    /** そのラベルを受け持つ Hook の id。書くと、受け口は Yonabe を呼ばない */
     hook?: string
   }
   /** 改名した repo。D1 には stored で積み、画面と API は shown で返す */
@@ -91,6 +92,7 @@ const SENDER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}(\[bot\])?$/
 const REPO = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[\w.-]{1,100}$/
 const PREFIX = /^[^\s,]([^,\r\n]{0,38}[^\s,])?$/
 const HOOK_ID = /^h_[0-9a-z]{12}$/
+const LABEL = /^(?=.{1,50}$)[^\s\p{Cc}]([^\p{Cc}\p{Zl}\p{Zp}]*[^\s\p{Cc}])?$/u
 const TARGET = /^[A-Za-z][A-Za-z0-9_-]{0,38}$/
 const SOURCE = /^[a-z][a-z0-9-]{0,38}$/
 // Worker が自分で書く source と、GitHub の2つ目の実体に使う名前（github-2 など）。トークンに許すと、外から送った Event と重複の鍵がぶつかる
@@ -226,9 +228,10 @@ export function parseSettings(input: unknown): Settings {
     }
   }
   if (s.yonabe !== undefined) {
-    const y = object(s.yonabe, "yonabe", ["url", "senders", "hook"])
+    const y = object(s.yonabe, "yonabe", ["url", "senders", "label", "hook"])
     text(y.url, "yonabe.url", /^https:\/\/[^\s/?#]+\/?$/, "like https://yonabe.example.com")
     list(y.senders, "yonabe.senders", SENDER, "a GitHub user name", 1)
+    if (y.label !== undefined) text(y.label, "yonabe.label", LABEL, "a label name of 1-50 characters, with no space at either end and no line break or control character")
     if (y.hook !== undefined) text(y.hook, "yonabe.hook", HOOK_ID, "the id of a hook, like h_0123456789ab")
   }
   if (s.repoAliases !== undefined) {
@@ -314,6 +317,7 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         ALLOWED_ACCOUNTS: s.allowedAccounts.join(","),
         YONABE_URL: s.yonabe?.url ?? "",
         YONABE_SENDERS: (s.yonabe?.senders ?? []).join(","),
+        YONABE_LABEL: s.yonabe?.label ?? "",
         YONABE_HOOK: s.yonabe?.hook ?? "",
         REPO_ALIASES: (s.repoAliases ?? []).map((a) => `${a.stored}=${a.shown}`).join(","),
         DEFAULT_ISSUE_REPO: s.links?.defaultIssueRepo ?? "",

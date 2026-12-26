@@ -4,6 +4,7 @@ import { readCredential } from "../../sources/credentials"
 import { KINDS, sourcesIn } from "../../sources/kinds"
 import { hookDeps } from "../hook-env"
 import { VISIBLE_ASCII } from "../judge-env"
+import { labelOf } from "../yonabe"
 
 export type SecretState = "present" | "absent" | "malformed"
 /** needed は無いと動かない。optional は無くても動くか、足りない名前を hookSecretStates が言う。unused は、いまの設定で使う所が無い */
@@ -76,13 +77,14 @@ export function secretPresence(env: object): SecretPresence[] {
   const e = env as Env
   const yonabe = isSet(e, "YONABE_URL")
   const handedOver = isSet(e, "YONABE_HOOK")
+  const label = labelOf(e as { YONABE_LABEL?: string })
   return [
     plain(e, "GITHUB_WEBHOOK_SECRET", true, "GitHubのwebhookの署名"),
     hookSecretsPresence(e),
     ...sourceSecrets(e),
     aiKeyPresence(e),
-    ...["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => plain(e, name, yonabe, handedOver ? "issueの画面でYonabeのrunとPRを読む" : "yonabeラベルと、issueの画面でrunとPRを読む")),
-    plain(e, "YONABE_MODEL", yonabe && !handedOver, "yonabeラベルのモデル。無ければYonabeの既定", "optional"),
+    ...["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => plain(e, name, yonabe, handedOver ? "issueの画面でYonabeのrunとPRを読む" : `${label}ラベルと、issueの画面でrunとPRを読む`)),
+    plain(e, "YONABE_MODEL", yonabe && !handedOver, `${label}ラベルのモデル。無ければYonabeの既定`, "optional"),
   ]
 }
 

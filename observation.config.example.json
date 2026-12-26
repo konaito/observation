@@ -16,7 +16,7 @@
     }
   },
   "allowedAccounts": ["example"],
-  "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] },
+  "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "label": "yonabe" },
   "repoAliases": [{ "stored": "example/old-name", "shown": "example/new-name" }],
   "links": {
     "defaultIssueRepo": "example/new-name",
