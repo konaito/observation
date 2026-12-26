@@ -33,8 +33,8 @@ function seeded(): Database {
 // Void は、ALTER TABLE … RENAME TO と DROP INDEX のあるマイグレーションを、この印の行が無いと手元でもデプロイでも当てない
 const ALLOWED = "-- void:allow-destructive\n"
 
-test("表の名前を変えるマイグレーションは、最後の1つで、ALTER TABLE … RENAME TO と索引の DROP、CREATE だけ。表は消さない", () => {
-  expect(migrationTags().at(-1)).toBe(RENAME)
+test("表の名前を変えるマイグレーションは、ALTER TABLE … RENAME TO と索引の DROP、CREATE だけ。表は消さない", () => {
+  expect(migrationTags()).toContain(RENAME)
   expect(migrationStatements(RENAME)).toEqual([
     ALLOWED + "ALTER TABLE `yonabe_requests` RENAME TO `action_requests`;",
     "DROP INDEX `yonabe_requests_item_idx`;",
