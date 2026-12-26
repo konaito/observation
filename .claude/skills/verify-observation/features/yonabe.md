@@ -1,10 +1,11 @@
 # yonabe ラベルで Yonabe に PR を頼む
 
-issue に `yonabe` ラベルを付けると、受け口（`routes/webhook/github.ts`）が保存の後に Yonabe の `POST /api/runs` を呼ぶ。決まりは `src/server/yonabe.ts`、D1 の読み書きは `src/server/yonabe-db.ts`、表は `yonabe_requests`。
+issue に、設定の `yonabe.label` の名前（既定は `yonabe`）のラベルを付けると、受け口（`routes/webhook/github.ts`）が保存の後に Yonabe の `POST /api/runs` を呼ぶ。決まりは `src/server/yonabe.ts`、D1 の読み書きは `src/server/yonabe-db.ts`、表は `yonabe_requests`。
 
 ## Sub-features
 
-- 条件: `issues.labeled`、いま付いたラベルが `yonabe`、issue が open、sender が `yonabe.senders`、アカウントが `allowedAccounts` にいる。他人のラベル、閉じた issue、PR は `skipped` として理由を残す。別のラベルと許可していないアカウントは行を作らない
+- 条件: `issues.labeled`、いま付いたラベルが `yonabe.label` の名前、issue が open、sender が `yonabe.senders`、アカウントが `allowedAccounts` にいる。他人のラベル、閉じた issue、PR は `skipped` として理由を残す。別のラベルと許可していないアカウントは行を作らない
+- ラベルの名前は、設定の `yonabe.label`（vars の `YONABE_LABEL`）で決まる。書かなければ `yonabe`。大文字と小文字は区別しない。別の名前を書いた導入先では、`yonabe` という名前のラベルは行を作らない。検査は `lib/settings.ts` の `LABEL` で、1〜50文字、前後の空白と改行と制御文字を断る
 - 呼ぶのは応答の後（waitUntil）。webhook の応答は呼び出しを待たない
 - Idempotency-Key は `X-GitHub-Delivery`。同じ delivery の再送は受け口が duplicate で返すので、呼ばない。付け直しは新しい delivery なので新しい Key で呼ぶ。動いている間は Yonabe が 409 と今の run を返し、`active` として同じ run を結ぶ
 - やり直すのは 5xx、つながらない、時間切れ（7秒）だけで3回まで。待ちは1秒、3秒。401・403・404・409・422 は `rejected`、429 は `limited`、Access の 302 は `failed` で、どれも1回で止める
@@ -18,18 +19,21 @@ issue に `yonabe` ラベルを付けると、受け口（`routes/webhook/github
 
 ## How to get to it (user POV)
 
-GitHub（スマホでも）で、yonabe ラベルを作った repo の open な issue に `yonabe` を付ける。数分で PR が出る。結果は公開先の `/item?repo=<owner/name>&number=<N>` の「Yonabe」の表で見る。
+GitHub（スマホでも）で、ラベル（既定は `yonabe`）を作った repo の open な issue に、そのラベルを付ける。数分で PR が出る。結果は公開先の `/item?repo=<owner/name>&number=<N>` の「Yonabe」の表で見る。
 
 ## Driving it
 
 - `scripts/yonabe-local.sh`。偽の Yonabe（`scripts/fake-yonabe.ts`）を立て、`.env` の `YONABE_URL` をそこへ向ける。repo の名前の最後（`-s429`、`-hang` など）で偽の Yonabe の応え方を選ぶ。判定は `scripts/yonabe-check.ts`
-- ラベル: `bun scripts/yonabe-label.ts --list` で候補、`bun scripts/yonabe-label.ts <owner/repo>` で作る
+- 設定したラベル名は `scripts/yonabe-local.sh --label acme-bot`。設定ファイル、vars、受け口、`/item` を通して、その名前のラベルで行ができ、`yonabe` という名前のラベルで何も起きないのを見る
+- ラベル: `bun scripts/yonabe-label.ts --list` で候補、`bun scripts/yonabe-label.ts <owner/repo>` で作る。どちらも設定のラベル名で動く。本物の GitHub に書くので台本では流さず、`test/yonabe-label.test.ts` が偽の `gh` と偽の GitHub で見る
 - `yonabe.hook` があるときの受け口と `/item` の写し方は `test/yonabe-hook.test.ts`。`void/db` を bun:sqlite の drizzle に差し替え、7.3の表の行ごとに実行の行を直接書いて見る
-- `yonabe.hook` に移す手順と戻す手順は、`scripts/executions-local.sh --only move`。受け口、Hook、`/item` を通して、ラベルごとに run が1つなのを見る
+- `yonabe.hook` に移す手順と戻す手順は、`scripts/executions-local.sh --only move`。受け口、Hook、`/item` を通して、ラベルごとに run が1つなのを見る。`--label acme-bot` を足すと、設定、送るラベル、Hook の条件の値をその名前にして同じ判定をする
 
 ## Gotchas
 
 - `.env` があると yonabe-local.sh は止まる（YONABE_URL を偽物に向けられないため）
+- `yonabe.label` を変えても、`yonabe.hook` の Hook の条件の値は変わらない。Hook の定義の `event.payload.label.name` の値も同じ名前にする。違うと、設定したラベルの行は `data-hook` が `unmatched` のまま残り、`yonabe` という名前のラベルは行の無いまま Hook が Yonabe に頼む
+- `scripts/yonabe-label.ts` は設定ファイルからラベル名を読むので、設定ファイルが無いと止まる
 - Yonabe に Claude の鍵か、その owner の GitHub のトークンが無いと、POST は 422 で `rejected` になる。issue にはコメントが付かないので、理由は `/item` で見る
 - `yonabe.hook` があると、ラベルの直後の行は `pending` のままで、Hook が送るのは次の tick（最大で約1分）。写すのは `/item` を開いたとき。`run_state`、ブランチ、PR は、写した後の読み直しが埋めるので、`YONABE_*` の秘密の値が無いと出ない
 - `yonabe.hook` を外して前の経路に戻すと、その間に書かれて一度も `/item` で開かれなかった行は「送信中」のまま残る。`yonabe.hook` を書き直して開けば写る

@@ -2,18 +2,19 @@
 import { yonabeRequests } from "@schema"
 import { and, db, desc, eq } from "void/db"
 import { d1Executor } from "../core/d1"
-import { ACTIVE_RUN_STATES, callYonabe, configOf, decide, parseSenders, readRun, yonabeBranchOf, type CallResult, type RunInfo } from "./yonabe"
+import { ACTIVE_RUN_STATES, callYonabe, configOf, decide, labelOf, parseSenders, readRun, yonabeBranchOf, type CallResult, type RunInfo } from "./yonabe"
 import { withHookResults, type HookNote } from "./yonabe-hook"
 
 export type YonabeEnv = {
   YONABE_URL?: string
   YONABE_SENDERS?: string
+  YONABE_LABEL?: string
   YONABE_ACCESS_CLIENT_ID?: string
   YONABE_ACCESS_CLIENT_SECRET?: string
   YONABE_API_TOKEN?: string
   // 頼む run のモデル（例 claude-haiku-5-5）。無ければ Yonabe の既定。試験のときだけ secret で入れる
   YONABE_MODEL?: string
-  // yonabe ラベルを受け持つ Hook の id（設定の yonabe.hook）。あれば受け口は Yonabe を呼ばない
+  // ラベルを受け持つ Hook の id（設定の yonabe.hook）。あれば受け口は Yonabe を呼ばない
   YONABE_HOOK?: string
 }
 
@@ -36,10 +37,10 @@ function runColumns(run: RunInfo | null) {
   }
 }
 
-// 新しく積んだ delivery を見て、yonabe ラベルなら行を書き、Yonabe を呼ぶ仕事を関数で返す（呼ぶ側が起こして waitUntil に渡す）。
+// 新しく積んだ delivery を見て、YONABE_LABEL のラベルなら行を書き、Yonabe を呼ぶ仕事を関数で返す（呼ぶ側が起こして waitUntil に渡す）。
 // Promise をそのまま返すと await で呼び出しの終わりまで待ってしまうので、関数にする。storageRepo は items と同じ保存名。呼ぶ仕事が無ければ null
 export async function startYonabe(env: YonabeEnv, event: string, payload: Record<string, any>, deliveryId: string, storageRepo: string, now: number): Promise<(() => Promise<void>) | null> {
-  const d = decide(event, payload, parseSenders(env.YONABE_SENDERS))
+  const d = decide(event, payload, parseSenders(env.YONABE_SENDERS), labelOf(env))
   if (!d) return null
   const base = { deliveryId, repo: storageRepo, number: d.target.issue, targetRepo: d.target.repo, sender: d.target.sender, attempts: 0, requestedAt: now, updatedAt: now }
   if (d.kind === "skip") {

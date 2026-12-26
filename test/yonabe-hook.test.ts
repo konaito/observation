@@ -50,10 +50,10 @@ afterEach(() => {
   globalThis.fetch = realFetch
 })
 
-function labeled(over: { sender?: string; state?: string } = {}) {
+function labeled(over: { sender?: string; state?: string; label?: string } = {}) {
   return {
     action: "labeled",
-    label: { name: "yonabe" },
+    label: { name: over.label ?? "yonabe" },
     repository: { full_name: REPO, owner: { login: "example" } },
     sender: { login: over.sender ?? "example" },
     issue: { number: 7, title: "t", state: over.state ?? "open" },
@@ -155,6 +155,43 @@ describe("受け口", () => {
     expect(rowsOf().map((r) => [r.delivery_id, r.outcome, r.run_id, r.branch])).toEqual([
       ["d-call", "accepted", "r_1", "yonabe/issue-7-abc123"],
       ["d-unconf", "unconfigured", null, null],
+    ])
+  })
+})
+
+describe("設定したラベル名（yonabe.label）", () => {
+  const CUSTOM = { YONABE_LABEL: "acme-bot" }
+  const accepted = () => new Response(JSON.stringify({ run: { id: "r_1", state: "queued", branch: "yonabe/issue-7-abc123" } }), { status: 202 })
+
+  test("その名前のラベルで Yonabe を呼んで行を書き、yonabe ラベルでは呼ばず、行も書かない。大文字と小文字は区別しない", async () => {
+    answer = accepted
+    const work = await label("d-custom", { ...SECRETS, ...CUSTOM }, labeled({ label: "Acme-Bot" }))
+    expect(await label("d-yonabe", { ...SECRETS, ...CUSTOM })).toBeNull()
+    await work?.()
+    expect(rowsOf().map((r) => [r.delivery_id, r.outcome, r.run_id])).toEqual([["d-custom", "accepted", "r_1"]])
+    expect(calls.map((c) => c.url)).toEqual(["https://yonabe.example.com/api/runs"])
+  })
+
+  test("頼まない理由（他人のラベル）も、その名前のラベルで残す", async () => {
+    await label("d-sender", { ...SECRETS, ...CUSTOM }, labeled({ label: "acme-bot", sender: "someone" }))
+    await label("d-yonabe-sender", { ...SECRETS, ...CUSTOM }, labeled({ sender: "someone" }))
+    expect(rowsOf().map((r) => [r.delivery_id, r.outcome])).toEqual([["d-sender", "skipped"]])
+  })
+
+  test("yonabe.hook があれば、その名前のラベルを pending で残し、yonabe ラベルでは行を書かない", async () => {
+    expect(await label("d-custom", { ...CUSTOM, YONABE_HOOK: HOOK }, labeled({ label: "acme-bot" }))).toBeNull()
+    expect(await label("d-yonabe", { ...CUSTOM, YONABE_HOOK: HOOK })).toBeNull()
+    expect(calls).toEqual([])
+    expect(rowsOf().map((r) => [r.delivery_id, r.outcome])).toEqual([["d-custom", "pending"]])
+  })
+
+  test("YONABE_LABEL が空か無ければ、今までどおり yonabe ラベルで行を書き、別の名前のラベルでは書かない", async () => {
+    await label("d-empty", { YONABE_LABEL: "", YONABE_HOOK: HOOK })
+    await label("d-absent", { YONABE_HOOK: HOOK })
+    await label("d-other", { YONABE_LABEL: "", YONABE_HOOK: HOOK }, labeled({ label: "acme-bot" }))
+    expect(rowsOf().map((r) => [r.delivery_id, r.outcome])).toEqual([
+      ["d-absent", "pending"],
+      ["d-empty", "pending"],
     ])
   })
 })
@@ -573,6 +610,49 @@ describe("/item の表", () => {
     const after = (await open(hookEnv).rows()).find((r) => r.deliveryId === "d-broken")!
     expect(after).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/^template: /) })
     expect(after.hook).toBeUndefined()
+  })
+
+  test("設定したラベル名を条件にした Hook が頼んだ結果が、/item の表に写る。yonabe ラベルは Hook も受け口も動かさない", async () => {
+    const env = { YONABE_URL: "https://yonabe.example.com", HOOK_TARGETS: JSON.stringify({ yonabe: { origin: "https://yonabe.example.com" } }) }
+    const posted: string[] = []
+    const deps = {
+      ...hookDeps({ ...env, DB: undefined as never }, readers),
+      now: () => NOW,
+      log: () => {},
+      fetch: async (_url: string, init?: RequestInit) => {
+        posted.push(String(init?.body))
+        return new Response(JSON.stringify({ run: { id: "r_1", state: "queued" } }), { status: 202 })
+      },
+    }
+    const definition = {
+      name: "頼む",
+      trigger: { event: "github.issue.labeled" },
+      conditions: [{ path: "event.payload.label.name", op: "eq" as const, value: "acme-bot", ignoreCase: true }],
+      action: {
+        type: "http" as const,
+        target: "yonabe",
+        method: "POST" as const,
+        path: "/api/runs",
+        body: { repo: "{{event.payload.repository.full_name}}", issue: "{{event.payload.issue.number}}" },
+        track: { id: "run.id", path: "/api/runs/{{run.id}}", state: ["run.state"], states: { queued: ["queued"], running: ["running"], succeeded: ["done"], failed: ["failed"] } },
+      },
+    }
+    const made = await createHook(sqliteExecutor(sqlite), { definition, enabled: true, createdBy: null }, NOW - 120_000)
+    if (!made.ok) throw new Error(made.error)
+    const hookEnv = { YONABE_HOOK: made.hook.id, YONABE_LABEL: "acme-bot" }
+    for (const [delivery, name] of [["d-custom", "Acme-Bot"], ["d-yonabe", "yonabe"]]) {
+      const payload = labeled({ label: name })
+      await label(delivery, hookEnv, payload)
+      sqlite.query("UPDATE observation_events SET payload = ? WHERE id = ?").run(JSON.stringify(payload), addEvent(delivery))
+    }
+    await dispatch(sqliteExecutor(sqlite), deps)
+    await sendDue(sqliteExecutor(sqlite), deps)
+    expect(posted).toEqual([JSON.stringify({ repo: REPO, issue: 7 })])
+    const rows = await page(hookEnv)
+    expect(rows.map((r) => r.delivery)).toEqual(["d-custom"])
+    expect(rows[0].attrs).toContain('data-outcome="accepted"')
+    expect(rows[0].attrs).not.toContain("data-hook")
+    expect(rows[0].cells).toContain("r_1")
   })
 
   test("yonabe.hook が無ければ、pending の行は今までどおり「送信中」で、data-hook を付けない", async () => {

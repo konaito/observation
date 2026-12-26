@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# yonabe ラベルの手元の検証。偽の Yonabe（fake-yonabe.ts）を立て、開発サーバーの YONABE_URL をそこへ向けて、
-# 条件（他人のラベル、別のラベル、閉じた issue、許可していないアカウント、再送、付け直し）と応答（401、409、422、429、5xx、時間切れ）ごとに
+# Yonabe に PR を頼むラベルの手元の検証。偽の Yonabe（fake-yonabe.ts）を立て、開発サーバーの YONABE_URL をそこへ向けて、
+# 条件（他人のラベル、別のラベル、大文字のラベル、閉じた issue、許可していないアカウント、再送、付け直し）と応答（401、409、422、429、5xx、時間切れ）ごとに
 # 署名つきの issues.labeled を送る。偽の Yonabe が受けた回数、D1 の yonabe_requests の行、/item の [data-testid=yonabe] の行で判定する。
-# 使い方: .claude/skills/verify-observation/scripts/yonabe-local.sh
+# --label <名前> を渡すと、設定の yonabe.label をその名前にして同じ場合を送り、yonabe という名前のラベルが何も起こさないことも見る。
+# 使い方: .claude/skills/verify-observation/scripts/yonabe-local.sh [--label <名前>]
 set -euo pipefail
+LABEL="yonabe"
+case "${1:-}" in
+  "") ;;
+  --label) [ $# -eq 2 ] && [ -n "$2" ] || { echo "usage: yonabe-local.sh [--label <名前>]" >&2; exit 2; }; LABEL="$2" ;;
+  *) echo "usage: yonabe-local.sh [--label <名前>]" >&2; exit 2 ;;
+esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
 MAIN="$(dirname "$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)")"
@@ -11,8 +18,19 @@ fail() { echo "FAIL: $*" | tee "$OUT/result.txt"; exit 1; }
 . "$HERE/lib.sh"
 OUT="$(evidence_dir yonabe-local)"
 cd "$REPO"
-# 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる
+# 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる。--label のときは、例の yonabe.label だけを変えた写しを使わせる
 export OBSERVATION_CONFIG="$REPO/observation.config.example.json"
+if [ "$LABEL" != yonabe ]; then
+  export OBSERVATION_CONFIG="$OUT/observation.config.json"
+  python3 - "$REPO/observation.config.example.json" "$OBSERVATION_CONFIG" "$LABEL" <<'PY'
+import json, sys
+src, dst, label = sys.argv[1:4]
+config = json.load(open(src))
+config["yonabe"]["label"] = label
+json.dump(config, open(dst, "w"), ensure_ascii=False, indent=2)
+PY
+fi
+echo "$LABEL" > "$OUT/label.txt"
 KIDS_UNDER="$REPO"
 CREATED_ENV=0
 cleanup() {
@@ -72,15 +90,17 @@ PY
 }
 R() { echo "example/yb-$RUN-$1"; }
 : > "$OUT/webhook.txt"
-send accept    "$(R accept)"   example yonabe open   "$RUN-accept"
-send resend    "$(R accept)"   example yonabe open   "$RUN-accept"
-send other-sender "$(R sender)" someone yonabe open  "$RUN-sender"
+send accept    "$(R accept)"   example "$LABEL" open   "$RUN-accept"
+send resend    "$(R accept)"   example "$LABEL" open   "$RUN-accept"
+send other-sender "$(R sender)" someone "$LABEL" open  "$RUN-sender"
 send other-label  "$(R label)"  example bug    open  "$RUN-label"
-send closed    "$(R closed)"   example yonabe closed "$RUN-closed"
-send foreign   "stranger/yb-$RUN-foreign" example yonabe open "$RUN-foreign"
-for m in s401 s409 s422 s429 s500 s503 hang flaky done; do send "$m" "$(R $m)" example yonabe open "$RUN-$m"; done
-send relabel-1 "$(R relabel)"  example yonabe open   "$RUN-relabel-1"
-send relabel-2 "$(R relabel)"  example yonabe open   "$RUN-relabel-2"
+send upper     "$(R upper)"    example "$(printf %s "$LABEL" | tr '[:lower:]' '[:upper:]')" open "$RUN-upper"
+[ "$LABEL" = yonabe ] || send default "$(R default)" example yonabe open "$RUN-default"
+send closed    "$(R closed)"   example "$LABEL" closed "$RUN-closed"
+send foreign   "stranger/yb-$RUN-foreign" example "$LABEL" open "$RUN-foreign"
+for m in s401 s409 s422 s429 s500 s503 hang flaky done; do send "$m" "$(R $m)" example "$LABEL" open "$RUN-$m"; done
+send relabel-1 "$(R relabel)"  example "$LABEL" open   "$RUN-relabel-1"
+send relabel-2 "$(R relabel)"  example "$LABEL" open   "$RUN-relabel-2"
 cat "$OUT/webhook.txt"
 
 # 応答はどれも呼び出しを待たずにすぐ返る（hang は偽の Yonabe が9秒×3回待たせる）
@@ -103,7 +123,7 @@ done
 bunx void db execute --json "SELECT delivery_id, repo, number, target_repo, sender, outcome, http_status, attempts, run_id, run_state, branch, pr_number, pr_url, reason FROM yonabe_requests WHERE delivery_id LIKE '$RUN-%' ORDER BY delivery_id" > "$OUT/d1-yonabe.json" 2>&1
 
 # PR の webhook（head.ref が run のブランチ）で、run の行に PR が結ばれる
-BRANCH=$(python3 -c "$ROWS"'print(next(r["branch"] for r in rows if r["delivery_id"] == sys.argv[1]))' "$RUN-accept" < "$OUT/d1-yonabe.json")
+BRANCH=$(python3 -c "$ROWS"'print(next((r["branch"] or "" for r in rows if r["delivery_id"] == sys.argv[1]), ""))' "$RUN-accept" < "$OUT/d1-yonabe.json")
 [ -n "$BRANCH" ] || fail "accept の run のブランチが D1 に無い"
 python3 - "$OUT/payload-pr.json" "$(R accept)" "$BRANCH" "$NUM" <<'PY'
 import json, sys, datetime
@@ -117,10 +137,10 @@ PY
 WEBHOOK_SECRET="$SECRET" bun scripts/send-webhook.ts "$BASE/webhook/github" pull_request "$OUT/payload-pr.json" "$RUN-pr" > "$OUT/webhook-pr.txt"
 
 # 画面（/item）。done の run は開いたときに読み直して PR が出る
-for m in accept sender label closed s401 s409 s422 s429 s500 s503 hang flaky done relabel; do
+for m in accept sender label upper default closed s401 s409 s422 s429 s500 s503 hang flaky done relabel; do
   curl -s "$BASE/item?repo=$(R $m)&number=$NUM" > "$OUT/item-$m.html"
 done
 bunx void db execute --json "SELECT delivery_id, outcome, http_status, run_id, run_state, pr_number, pr_url FROM yonabe_requests WHERE delivery_id LIKE '$RUN-%' ORDER BY delivery_id" > "$OUT/d1-yonabe-after.json" 2>&1
 
-if ! bun "$HERE/yonabe-check.ts" "$RUN" "$OUT" "$LOG" | tee "$OUT/check.txt"; then fail "yonabe-check が落ちた（$OUT/check.txt）"; fi
-echo "PASS yonabe-local $RUN" | tee "$OUT/result.txt"
+if ! bun "$HERE/yonabe-check.ts" "$RUN" "$OUT" "$LOG" "$LABEL" | tee "$OUT/check.txt"; then fail "yonabe-check が落ちた（$OUT/check.txt）"; fi
+echo "PASS yonabe-local ${RUN}（ラベル ${LABEL}）" | tee "$OUT/result.txt"

@@ -19,6 +19,7 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
     ALLOWED_ACCOUNTS: "example",
     YONABE_URL: "https://yonabe.example.com",
     YONABE_SENDERS: "example",
+    YONABE_LABEL: "yonabe",
     YONABE_HOOK: "",
     REPO_ALIASES: "example/old-name=example/new-name",
     DEFAULT_ISSUE_REPO: "example/new-name",
@@ -47,8 +48,9 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
 test("Hook のキーを書かない設定からは、足す前と同じ vars ができ、足した名前は空になる", () => {
   const { targets, notify, watches, sources, ai, ...rest } = example()
   const { hookClientIds, eventClients, mcp, ...beforeAccess } = rest.access
-  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, SOURCES, YONABE_HOOK, AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess })).worker?.vars as Record<string, string>
-  expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, YONABE_HOOK]).toEqual(["", "", "", "", "", ""])
+  const { label, ...beforeYonabe } = rest.yonabe
+  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, SOURCES, YONABE_LABEL, YONABE_HOOK, AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess, yonabe: beforeYonabe })).worker?.vars as Record<string, string>
+  expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, YONABE_LABEL, YONABE_HOOK]).toEqual(["", "", "", "", "", "", ""])
   expect([AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS]).toEqual(["", "", ""])
   expect(SOURCES).toBe("[]")
   expect(before).toEqual({
@@ -116,6 +118,13 @@ test("yonabe を書いたら url と senders が要る。頼める人がいな�
   expect(() => parseSettings({ ...base, yonabe: { senders: ["example"] } })).toThrow("yonabe.url")
   expect(() => parseSettings({ ...base, yonabe: { url: "http://yonabe.example.com", senders: ["example"] } })).toThrow("yonabe.url")
   expect(parseSettings({ ...base, yonabe: { url, senders: ["example", "github-actions[bot]"] } }).yonabe?.senders).toHaveLength(2)
+})
+test("yonabe.label は前後に空白が無く、改行と制御文字を含まない50文字までの名前だけを受け、書いたままの形で vars の YONABE_LABEL に渡す。書かなければ空になる", () => {
+  const yonabe = { url: "https://yonabe.example.com", senders: ["example"] }
+  for (const label of ["", " ", " acme-bot", "acme-bot ", "acme\nbot", "acme-bot\n", "acme\tbot", "acme\u0000bot", "acme\u2028bot", "a".repeat(51), 1, null, true, ["acme-bot"]]) expect(() => parseSettings({ ...base, yonabe: { ...yonabe, label } })).toThrow("yonabe.label must be a label name of 1-50 characters")
+  for (const label of ["acme-bot", "Acme-Bot", "a", "ai: fix", "area/pr", "help wanted", "頼む", "a".repeat(50)]) expect(voidConfig(parseSettings({ ...base, yonabe: { ...yonabe, label } })).worker?.vars).toMatchObject({ YONABE_LABEL: label })
+  expect(voidConfig(parseSettings({ ...base, yonabe })).worker?.vars).toMatchObject({ YONABE_LABEL: "" })
+  expect(voidConfig(parseSettings(base)).worker?.vars).toMatchObject({ YONABE_LABEL: "" })
 })
 test("yonabe.hook は Hook の id だけを受け、vars の YONABE_HOOK に渡す", () => {
   const yonabe = { url: "https://yonabe.example.com", senders: ["example"] }

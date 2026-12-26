@@ -9,7 +9,7 @@
 | Access の門 | [access-gate.md](access-gate.md) | 手で。画面とトークンの権限は screens-local.sh の `token` と `forge` |
 | issue と PR の繋がり（links、/api/links、埋め戻し） | [links-api.md](links-api.md) | local.sh、minimal-local.sh（埋め戻しは手で） |
 | 全 repo の issue（/api/items、item_meta、transferred、埋め戻し） | [items-api.md](items-api.md) | local.sh（埋め戻しは手で） |
-| yonabe ラベルで Yonabe に PR を頼む（条件、やり直し、yonabe_requests、/item の表、PR を結ぶ） | [yonabe.md](yonabe.md) | yonabe-local.sh、minimal-local.sh（設定が無いとき）、executions-local.sh（Hook に移すとき） |
+| ラベル（既定は yonabe、設定の `yonabe.label`）で Yonabe に PR を頼む（条件、やり直し、yonabe_requests、/item の表、PR を結ぶ） | [yonabe.md](yonabe.md) | yonabe-local.sh（`--label` で設定したラベル名）、minimal-local.sh（設定が無いとき）、executions-local.sh（Hook に移すとき） |
 | Event をきっかけに要求を送る（Hook、承認、クールダウン、`/api/hooks`、`/api/executions`、`/api/interventions`、`POST /api/events`、watch） | [hooks.md](hooks.md) | hooks-local.sh、executions-local.sh（サービストークンの権限） |
 | 頼んだ仕事の結果を読み、人の答えを待つ（`track`、`execution.*`、介入、`yonabe.hook`） | [executions.md](executions.md) | executions-local.sh |
 | 画面で答え、Hook を動かす（`/inbox`、`/overview`、`/hooks`、`/executions`、`/events`、`/resources`、`/settings`、POST の守り、敵対的な値、390 の幅） | [screens.md](screens.md) | screens-local.sh |

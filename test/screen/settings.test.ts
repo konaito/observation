@@ -227,6 +227,12 @@ describe("足りないもの", () => {
       expect([wrong, status, missingIn(html)]).toEqual([wrong, 200, ["secret SOURCE_SLACK malformed"]])
     }
   })
+  test("Yonabe の値の使い道は、設定したラベル名で出す。YONABE_LABEL が空か無ければ yonabe", () => {
+    const usesOf = (env: Record<string, unknown>) => secretPresence(env).filter(({ name }) => ["YONABE_API_TOKEN", "YONABE_MODEL"].includes(name)).flatMap(({ uses }) => uses)
+    const standard = ["yonabeラベルと、issueの画面でrunとPRを読む", "yonabeラベルのモデル。無ければYonabeの既定"]
+    expect([usesOf(FULL), usesOf({ ...FULL, YONABE_LABEL: "" })]).toEqual([standard, standard])
+    expect(usesOf({ ...FULL, YONABE_LABEL: "acme-bot" })).toEqual(["acme-botラベルと、issueの画面でrunとPRを読む", "acme-botラベルのモデル。無ければYonabeの既定"])
+  })
   test("Yonabe の値は、URL があれば、ラベルを Hook に任せていても要る。/item が run と PR を読む。モデルは無くてもよい。AI の鍵は、設定の ai があるときだけ要る", async () => {
     const without = { ...FULL, YONABE_ACCESS_CLIENT_ID: undefined, YONABE_ACCESS_CLIENT_SECRET: undefined, YONABE_API_TOKEN: undefined, YONABE_MODEL: undefined, AI_API_KEY: undefined }
     const yonabe = ["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => `secret ${name} absent`)

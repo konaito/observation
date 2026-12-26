@@ -2,7 +2,7 @@
 // 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> bun executions-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
 import { readFileSync } from "node:fs"
 import { accessHeaders, ACTIVE, addHook, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, HOUR, must, one, out, patch, person, play, refusal, rest, retire, rows, run, scene, settle, statuses, tick, ticks, token, unread, until, webhook, WEBHOOK_SECRET, type Answer, type Facts, type Issue, type Row } from "./drive-lib"
-import { readmeHook as readme } from "./readme-json"
+import { readmeHook } from "./readme-json"
 
 const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "" } = process.env
 const AUD = "a".repeat(64)
@@ -26,7 +26,15 @@ const TELL_STOP = "Hookが止まったら知らせる"
 const TELL_PR = "PRができたら知らせる"
 const SEND_ANSWER = "質問への答えで続きを頼む"
 
-const label = (repo: string, over: Partial<Issue> = {}) => webhook({ repo: `example/${repo}`, action: "labeled", label: "yonabe", ...over })
+// executions-local.sh の --label が渡す、設定の yonabe.label の名前。README の手順4の注記のとおり、Hook の条件の値もこの名前にする
+const LABEL = process.env.DRIVE_LABEL || "yonabe"
+const readme = (name: string, hookId?: string): Record<string, any> => {
+  const definition = readmeHook(name, hookId)
+  if (name !== ASK_YONABE) return definition
+  return { ...definition, conditions: definition.conditions.map((c: Record<string, unknown>) => (c.path === "event.payload.label.name" ? { ...c, value: LABEL } : c)) }
+}
+
+const label = (repo: string, over: Partial<Issue> = {}) => webhook({ repo: `example/${repo}`, action: "labeled", label: LABEL, ...over })
 
 type Seen = { at: number; method: string; path: string; key: string | null; execution: string | null; hasAccessId: boolean; hasAccessSecret: boolean; bearer: boolean; lang: string | null; body: any }
 const seen = (): Seen[] =>

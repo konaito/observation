@@ -6,16 +6,19 @@ set -euo pipefail
 SCENES="result chain question review recheck race access limits runfail"
 MOVE="move"
 usage() {
-  echo "usage: executions-local.sh [--only <場面>[,<場面>…]] [版]"
+  echo "usage: executions-local.sh [--only <場面>[,<場面>…]] [--label <名前>] [版]"
+  echo "  --label は、設定の yonabe.label と、送るラベルと、Hook の条件の値をその名前にする。既定は yonabe"
   echo "  版はコミット（ref）か、git の作業ツリーのディレクトリ。既定はこの台本のある作業ツリーで、まだコミットしていない変更も写す"
   echo "  場面: $SCENES $MOVE"
 }
 ONLY=""
+LABEL=""
 VERSION=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
     --only) [ $# -ge 2 ] || { usage >&2; exit 2; }; ONLY="$2"; shift 2 ;;
+    --label) [ $# -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }; LABEL="$2"; shift 2 ;;
     -*) usage >&2; exit 2 ;;
     *) [ -z "$VERSION" ] || { usage >&2; exit 2; }; VERSION="$1"; shift ;;
   esac
@@ -48,7 +51,15 @@ cat "$OUT/versions.txt"
 APP="$WORK/app"
 
 export OBSERVATION_CONFIG="$OUT/observation.config.json"
-echo '{ "name": "observation", "allowedAccounts": ["example"], "yonabe": { "url": "https://yonabe.example.com", "senders": ["example", "another"] } }' > "$OBSERVATION_CONFIG"
+python3 - "$OBSERVATION_CONFIG" "$LABEL" <<'PY'
+import json, sys
+path, label = sys.argv[1:3]
+yonabe = {"url": "https://yonabe.example.com", "senders": ["example", "another"]}
+if label:
+    yonabe["label"] = label
+json.dump({"name": "observation", "allowedAccounts": ["example"], "yonabe": yonabe}, open(path, "w"), ensure_ascii=False)
+PY
+export DRIVE_LABEL="${LABEL:-yonabe}"
 mkdir "$OUT/served"
 : > "$OUT/dest.jsonl"
 : > "$OUT/yonabe.jsonl"
@@ -106,4 +117,4 @@ bun "$HERE/executions-drive.ts" "$OUT" "$APP" - finish
 
 bun "$HERE/executions-check.ts" "$OUT/facts.json" $WANTED | tee "$OUT/check.txt" || fail "判定が外れた（$OUT/check.txt）: $(grep '^FAIL' "$OUT/check.txt" | head -3 | cut -c1-160 | tr '\n' ' ')"
 bun "$HERE/executions-check.ts" --self-test "$OUT/facts.json" $WANTED > "$OUT/self-test.txt" || fail "証拠を変えても外れない判定がある（$OUT/self-test.txt）"
-echo "PASS executions-local（判定 $(grep -c '^PASS' "$OUT/check.txt") 件、場面 $(echo $WANTED | wc -w | tr -d ' ') 個${ONLY:+だけ: $ONLY}、${SECONDS}秒）" | tee "$OUT/result.txt"
+echo "PASS executions-local（判定 $(grep -c '^PASS' "$OUT/check.txt") 件、場面 $(echo $WANTED | wc -w | tr -d ' ') 個${ONLY:+だけ: $ONLY}${LABEL:+、ラベル $LABEL}、${SECONDS}秒）" | tee "$OUT/result.txt"

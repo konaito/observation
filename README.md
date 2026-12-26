@@ -375,6 +375,14 @@ Only pull requests whose webhook has arrived are included. The backfill script d
 
 A run starts only when someone in `senders` adds the label to an open issue. Other labels, pull requests and closed issues do not start one. To ask again, remove the label and add it again.
 
+The label is named `yonabe` unless you choose another name. To use another name, add `label` to `yonabe` and [deploy again](#update):
+
+```json
+"yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "label": "acme-bot" }
+```
+
+Upper and lower case are not told apart. `scripts/yonabe-label.ts` reads the name from `observation.config.json`, so write the name before you create the label. With another name, a label named `yonabe` starts nothing.
+
 The result appears on the issue's page: whether Yonabe accepted it, the reason if not, the run and the pull request. When Yonabe cannot be reached or answers with a 5xx error, the Worker tries up to 3 times. It does not retry other errors.
 
 ### Handing the label to a hook
@@ -468,6 +476,7 @@ Before you start, go through [Your first hook](#your-first-hook). You need the t
    ```
 
    - `["example"]` is the same list as `yonabe.senders`
+   - If you set `yonabe.label`, write the same name in `value` of the condition on `event.payload.label.name`. If the two names differ, the hook does not ask for your label, and after step 7 the table on the issue's page shows "Hook の条件に合わなかった" (did not match the hook's conditions). A label named `yonabe` asks Yonabe without a row in the table
    - If you use `YONABE_MODEL`, add it to `body`, for example `"model": "claude-haiku-5-5"`
    - The four values in `acceptStatus` come back for a closed issue, or for a repository Yonabe has no token for. They count as a failure of that one issue and do not stop the hook. 401, which means a wrong token, is not in the list, so three in a row stop the hook
    - Make `maxPerHour` larger than the number of labels you add in an hour. Beyond it the hook stops, and the rest of the labels are not asked for
@@ -1436,8 +1445,9 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `access.apiClientIds` | none | Client IDs of the service tokens that may read `/api/` |
 | `access.hookClientIds`, `access.eventClients`, `targets`, `notify`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
 | `yonabe.url` | none | Address of your Yonabe |
-| `yonabe.senders` | none | GitHub users whose `yonabe` label starts a run. Required with `yonabe.url` |
-| `yonabe.hook` | none | ID of the hook that takes over the `yonabe` label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. See [Handing the label to a hook](#handing-the-label-to-a-hook) for the steps to move |
+| `yonabe.senders` | none | GitHub users whose label starts a run. Required with `yonabe.url` |
+| `yonabe.label` | `yonabe` | Name of the label that starts a run. Upper and lower case are not told apart. 1 to 50 characters, with no space at either end and no line break |
+| `yonabe.hook` | none | ID of the hook that takes over the label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. See [Handing the label to a hook](#handing-the-label-to-a-hook) for the steps to move |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |

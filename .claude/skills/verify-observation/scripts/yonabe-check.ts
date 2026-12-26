@@ -1,8 +1,10 @@
 // yonabe-local.sh の判定。偽の Yonabe が受けた要求（LOG）、D1 の yonabe_requests、/item の HTML を、場合ごとの期待と突き合わせる。
-// 使い方: bun yonabe-check.ts <RUN> <OUT> <log.jsonl>
+// label は設定したラベルの名前。yonabe でなければ、yonabe という名前のラベル（default）が何も起こさないことも見る。
+// 使い方: bun yonabe-check.ts <RUN> <OUT> <log.jsonl> [label]
 import { readFileSync } from "node:fs"
 
-const [run, out, log] = process.argv.slice(2)
+const [run, out, log, label = "yonabe"] = process.argv.slice(2)
+const custom = label !== "yonabe"
 const rowsOf = (file: string): any[] => {
   const d = JSON.parse(readFileSync(`${out}/${file}`, "utf8"))
   // void db execute --json は [{"results":[行…]}] を返す
@@ -27,6 +29,8 @@ const cases: Record<string, Want> = {
   accept: { outcome: "accepted", status: 202, attempts: 1, posts: 1 },
   sender: { outcome: "skipped", posts: 0 },
   label: { outcome: null, posts: 0 },
+  upper: { outcome: "accepted", status: 202, attempts: 1, posts: 1 },
+  ...(custom ? { default: { outcome: null, posts: 0 } } : {}),
   closed: { outcome: "skipped", posts: 0 },
   foreign: { outcome: null, posts: 0 },
   s401: { outcome: "rejected", status: 401, attempts: 1, posts: 1 },
@@ -49,12 +53,16 @@ for (const [mode, w] of Object.entries(cases)) {
     if (r?.outcome !== "accepted" && r?.outcome !== undefined) check(`${mode}: 理由がある`, typeof r?.reason === "string" && r.reason.length > 0, r)
   }
   check(`${mode}: 偽の Yonabe が受けた POST=${w.posts}`, posts(mode).length === w.posts, posts(mode).length)
-  if (mode !== "label" && mode !== "foreign") {
+  if (mode !== "label" && mode !== "default" && mode !== "foreign") {
     const outcomeAttr = w.outcome ? `data-outcome="${w.outcome}"` : null
     if (outcomeAttr) check(`${mode}: /item に ${outcomeAttr}`, html(mode).includes(outcomeAttr), "")
   }
 }
 check("label: /item に Yonabe の表が無い", !html("label").includes('data-testid="yonabe"'), "")
+if (custom) check(`default: ラベル名が ${label} の設定では、yonabe ラベルで /item に Yonabe の表が無い`, !html("default").includes('data-testid="yonabe"'), "")
+// 設定した名前のラベルを送った場合（別のラベル、大文字、yonabe のままの場合を除く）が、どれもその名前で送られている
+const sentLabels = [...new Set(Object.keys(cases).filter((mode) => !["label", "upper", "default"].includes(mode)).map((mode) => JSON.parse(readFileSync(`${out}/payload-${mode === "sender" ? "other-sender" : mode}.json`, "utf8")).label.name))]
+check(`送ったラベルは ${label}`, sentLabels.length === 1 && sentLabels[0] === label, sentLabels)
 
 // 送った中身: Idempotency-Key は delivery、source は observation、Access と Bearer のヘッダがある
 const a = posts("accept")[0]
