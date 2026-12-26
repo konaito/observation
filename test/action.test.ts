@@ -1,35 +1,35 @@
 import { describe, expect, test } from "bun:test"
-import { ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS, RETRY_DELAYS_MS, callYonabe, classify, configOf, decide, parseSenders, readRun, runInfoOf, yonabeBranchOf, type FetchLike } from "../src/server/yonabe"
+import { ATTEMPT_TIMEOUT_MS, MAX_ATTEMPTS, RETRY_DELAYS_MS, callAction, classify, configOf, decide, parseSenders, readRun, runInfoOf, actionBranchOf, type FetchLike } from "../src/server/action"
 
 const senders = parseSenders("example")
 function labeled(over: { label?: string; sender?: string; state?: string; action?: string; pr?: boolean; repo?: string } = {}) {
   return {
     action: over.action ?? "labeled",
-    label: { name: over.label ?? "yonabe" },
+    label: { name: over.label ?? "action" },
     repository: { full_name: over.repo ?? "example/sandbox", owner: { login: "example" } },
     sender: { login: over.sender ?? "example" },
-    issue: { number: 7, title: "t", state: over.state ?? "open", labels: [{ name: "yonabe" }], ...(over.pr ? { pull_request: { url: "x" } } : {}) },
+    issue: { number: 7, title: "t", state: over.state ?? "open", labels: [{ name: "action" }], ...(over.pr ? { pull_request: { url: "x" } } : {}) },
   }
 }
 
 describe("decide", () => {
-  test("本人が open の issue に yonabe を付けたら頼む", () => {
+  test("本人が open の issue に action を付けたら頼む", () => {
     expect(decide("issues", labeled(), senders)).toEqual({ kind: "run", target: { repo: "example/sandbox", issue: 7, sender: "example" } })
   })
   test("ラベル名と sender は大文字小文字を問わない", () => {
-    expect(decide("issues", labeled({ label: "Yonabe", sender: "Example" }), senders)?.kind).toBe("run")
+    expect(decide("issues", labeled({ label: "Action", sender: "Example" }), senders)?.kind).toBe("run")
   })
   test("他人が付けたラベルは頼まず、理由を残す", () => {
     const d = decide("issues", labeled({ sender: "someone" }), senders)
     expect(d?.kind).toBe("skip")
     expect(d && "reason" in d && d.reason).toContain("someone")
   })
-  test("別のラベルは関係なし（issue に yonabe が既に付いていても）", () => {
+  test("別のラベルは関係なし（issue に action が既に付いていても）", () => {
     expect(decide("issues", labeled({ label: "bug" }), senders)).toBeNull()
   })
-  test("ラベル名を渡すと、その名前のラベルで頼み、yonabe ラベルは関係なしになる", () => {
+  test("ラベル名を渡すと、その名前のラベルで頼み、action ラベルは関係なしになる", () => {
     expect(decide("issues", labeled({ label: "acme-bot" }), senders, "acme-bot")).toEqual({ kind: "run", target: { repo: "example/sandbox", issue: 7, sender: "example" } })
-    expect(decide("issues", labeled({ label: "yonabe" }), senders, "acme-bot")).toBeNull()
+    expect(decide("issues", labeled({ label: "action" }), senders, "acme-bot")).toBeNull()
   })
   test("渡したラベル名も、届いたラベル名も、大文字小文字を問わない", () => {
     expect(decide("issues", labeled({ label: "ACME-Bot" }), senders, "acme-bot")?.kind).toBe("run")
@@ -55,16 +55,16 @@ describe("decide", () => {
     const d = decide("issues", labeled({ repo: "example/new-name" }), senders)
     expect(d?.target.repo).toBe("example/new-name")
   })
-  test("YONABE_SENDERS が無ければ誰も頼めない、複数も書ける", () => {
+  test("ACTION_SENDERS が無ければ誰も頼めない、複数も書ける", () => {
     expect(parseSenders(undefined).size).toBe(0)
     expect(parseSenders("a, B").has("b")).toBe(true)
   })
 })
 
 describe("classify", () => {
-  const run = { id: "r_abc", state: "queued", branch: "yonabe/issue-7-abc123", threadUrl: null }
+  const run = { id: "r_abc", state: "queued", branch: "action/issue-7-abc123", threadUrl: null }
   test("202 と 200 は受け付け", () => {
-    expect(classify(202, JSON.stringify({ run }), null)).toMatchObject({ outcome: "accepted", retry: false, run: { id: "r_abc", branch: "yonabe/issue-7-abc123" } })
+    expect(classify(202, JSON.stringify({ run }), null)).toMatchObject({ outcome: "accepted", retry: false, run: { id: "r_abc", branch: "action/issue-7-abc123" } })
     expect(classify(200, JSON.stringify({ run }), null).outcome).toBe("accepted")
   })
   test("409 で動いている run が返れば active、run が無ければ rejected", () => {
@@ -100,7 +100,7 @@ describe("classify", () => {
   })
 })
 
-describe("callYonabe", () => {
+describe("callAction", () => {
   const cfg = { baseUrl: "https://y.example/", clientId: "cid", clientSecret: "csec", token: "yon_x" }
   const target = { repo: "example/sandbox", issue: 7, sender: "example" }
   function fake(statuses: (number | "throw")[]) {
@@ -110,7 +110,7 @@ describe("callYonabe", () => {
       calls.push({ url, init })
       const s = statuses[Math.min(calls.length - 1, statuses.length - 1)]
       if (s === "throw") throw new TypeError("fetch failed")
-      const body = s === 202 || s === 200 ? { run: { id: "r_1", state: "queued", branch: "yonabe/issue-7-xxxxxx" } } : { error: `status ${s}` }
+      const body = s === 202 || s === 200 ? { run: { id: "r_1", state: "queued", branch: "action/issue-7-xxxxxx" } } : { error: `status ${s}` }
       return new Response(JSON.stringify(body), { status: s })
     }
     return { calls, slept, deps: { fetch: f, sleep: async (ms: number) => void slept.push(ms) } }
@@ -118,7 +118,7 @@ describe("callYonabe", () => {
 
   test("送る中身: 道、ヘッダ、Idempotency-Key、source", async () => {
     const t = fake([202])
-    const r = await callYonabe(cfg, target, "delivery-1", t.deps)
+    const r = await callAction(cfg, target, "delivery-1", t.deps)
     expect(r).toMatchObject({ outcome: "accepted", httpStatus: 202, attempts: 1, run: { id: "r_1" } })
     expect(t.calls[0].url).toBe("https://y.example/api/runs")
     const h = t.calls[0].init.headers as Record<string, string>
@@ -135,7 +135,7 @@ describe("callYonabe", () => {
   for (const status of [401, 403, 404, 409, 422, 429]) {
     test(`${status} は1回で止める`, async () => {
       const t = fake([status])
-      const r = await callYonabe(cfg, target, "d", t.deps)
+      const r = await callAction(cfg, target, "d", t.deps)
       expect(t.calls.length).toBe(1)
       expect(r.attempts).toBe(1)
       expect(r.outcome).toBe(status === 429 ? "limited" : "rejected")
@@ -143,9 +143,9 @@ describe("callYonabe", () => {
     })
   }
 
-  test("5xx が続けば、間隔を伸ばして3回で止める（Yonabe の停止中）", async () => {
+  test("5xx が続けば、間隔を伸ばして3回で止める（action の停止中）", async () => {
     const t = fake([503])
-    const r = await callYonabe(cfg, target, "d", t.deps)
+    const r = await callAction(cfg, target, "d", t.deps)
     expect(t.calls.length).toBe(MAX_ATTEMPTS)
     expect(t.slept).toEqual(RETRY_DELAYS_MS)
     expect(r).toMatchObject({ outcome: "failed", httpStatus: 503, attempts: 3 })
@@ -154,7 +154,7 @@ describe("callYonabe", () => {
 
   test("つながらないときも3回で止め、同じ Idempotency-Key で送り直す", async () => {
     const t = fake(["throw"])
-    const r = await callYonabe(cfg, target, "d-net", t.deps)
+    const r = await callAction(cfg, target, "d-net", t.deps)
     expect(t.calls.length).toBe(3)
     expect(r).toMatchObject({ outcome: "failed", httpStatus: null, attempts: 3 })
     expect(t.calls.map((c) => (c.init.headers as Record<string, string>)["idempotency-key"])).toEqual(["d-net", "d-net", "d-net"])
@@ -162,7 +162,7 @@ describe("callYonabe", () => {
 
   test("5xx の後に受け付けられたらそこで止める", async () => {
     const t = fake([502, 202])
-    const r = await callYonabe(cfg, target, "d", t.deps)
+    const r = await callAction(cfg, target, "d", t.deps)
     expect(t.calls.length).toBe(2)
     expect(r).toMatchObject({ outcome: "accepted", attempts: 2 })
   })
@@ -170,7 +170,7 @@ describe("callYonabe", () => {
   test("1回ごとに onAttempt を呼ぶ", async () => {
     const t = fake([500, 500, 500])
     const seen: number[] = []
-    await callYonabe(cfg, target, "d", { ...t.deps, onAttempt: async (a) => void seen.push(a) })
+    await callAction(cfg, target, "d", { ...t.deps, onAttempt: async (a) => void seen.push(a) })
     expect(seen).toEqual([1, 2, 3])
   })
 
@@ -182,7 +182,7 @@ describe("callYonabe", () => {
     test("401 の本文が authorization の値を返しても、reason に値を残さない", async () => {
       const text = JSON.stringify({ error: `bad header: authorization=Bearer ${secretCfg.token} id=${secretCfg.clientId}`, code: "api_token_malformed" })
       const seen: (string | null)[] = []
-      const r = await callYonabe(secretCfg, target, "d", { ...answer(401, text), onAttempt: async (_a, _o, reason) => void seen.push(reason) })
+      const r = await callAction(secretCfg, target, "d", { ...answer(401, text), onAttempt: async (_a, _o, reason) => void seen.push(reason) })
       expect(r.reason).toBe("bad header: authorization=Bearer *** id=***（api_token_malformed）")
       expect(seen).toEqual([r.reason])
     })
@@ -193,14 +193,14 @@ describe("callYonabe", () => {
         [500, JSON.stringify({ error: encodeURIComponent(secretCfg.clientSecret) }), {}],
         [302, "", { location: `https://example.cloudflareaccess.com/login?id=${secretCfg.clientId}` }],
       ] as const) {
-        const r = await callYonabe(secretCfg, target, "d", answer(status, text, headers))
+        const r = await callAction(secretCfg, target, "d", answer(status, text, headers))
         expect(r.reason).toContain("***")
         expect(leaks(r.reason)).toEqual([])
       }
     })
     test("500文字の境目にかかる値も、前半を残さない", async () => {
       const text = JSON.stringify({ error: `${"x".repeat(495)}${secretCfg.clientSecret}` })
-      const r = await callYonabe(secretCfg, target, "d", answer(422, text))
+      const r = await callAction(secretCfg, target, "d", answer(422, text))
       expect(r.reason).not.toContain(secretCfg.clientSecret.slice(0, 5))
       expect(r.reason).toEndWith("***")
     })
@@ -211,12 +211,12 @@ describe("callYonabe", () => {
         [403, "<html>" + "z".repeat(2000)],
         [409, JSON.stringify({ error: "もう動いています", run: { id: "r_1", state: "running" } })],
       ] as const) {
-        const r = await callYonabe(secretCfg, target, "d", answer(status, text))
+        const r = await callAction(secretCfg, target, "d", answer(status, text))
         expect(r.reason).toBe(classify(status, text, null).reason)
       }
     })
     test("受け付けた run は、秘密の値の一部に当たる文字があっても元の値で読む", async () => {
-      const r = await callYonabe({ ...secretCfg, clientId: "run" }, target, "d", answer(202, JSON.stringify({ run: { id: "r_1", state: "queued" } })))
+      const r = await callAction({ ...secretCfg, clientId: "run" }, target, "d", answer(202, JSON.stringify({ run: { id: "r_1", state: "queued" } })))
       expect(r).toMatchObject({ outcome: "accepted", run: { id: "r_1", state: "queued" } })
     })
     test("画面を開いたときに読み直す run の error も伏せる", async () => {
@@ -250,20 +250,20 @@ describe("runInfoOf", () => {
   })
 })
 
-describe("yonabeBranchOf", () => {
-  test("yonabe/ のブランチの PR だけ拾う", () => {
-    expect(yonabeBranchOf("pull_request", { pull_request: { number: 9, html_url: "u", head: { ref: "yonabe/issue-7-abc123" } } })).toEqual({ branch: "yonabe/issue-7-abc123", number: 9, url: "u" })
-    expect(yonabeBranchOf("pull_request", { pull_request: { number: 9, head: { ref: "feature/x" } } })).toBeNull()
-    expect(yonabeBranchOf("issues", { pull_request: { number: 9, head: { ref: "yonabe/x" } } })).toBeNull()
+describe("actionBranchOf", () => {
+  test("action/ のブランチの PR だけ拾う", () => {
+    expect(actionBranchOf("pull_request", { pull_request: { number: 9, html_url: "u", head: { ref: "action/issue-7-abc123" } } })).toEqual({ branch: "action/issue-7-abc123", number: 9, url: "u" })
+    expect(actionBranchOf("pull_request", { pull_request: { number: 9, head: { ref: "feature/x" } } })).toBeNull()
+    expect(actionBranchOf("issues", { pull_request: { number: 9, head: { ref: "action/x" } } })).toBeNull()
   })
 })
 
 describe("configOf", () => {
-  const full = { YONABE_URL: "https://y", YONABE_ACCESS_CLIENT_ID: "a", YONABE_ACCESS_CLIENT_SECRET: "b", YONABE_API_TOKEN: "yon_c" }
+  const full = { ACTION_URL: "https://y", ACTION_ACCESS_CLIENT_ID: "a", ACTION_ACCESS_CLIENT_SECRET: "b", ACTION_API_TOKEN: "yon_c" }
   test("4つそろえば使う", () => {
     expect(configOf(full)).toEqual({ baseUrl: "https://y", clientId: "a", clientSecret: "b", token: "yon_c" })
   })
-  test("YONABE_MODEL があれば model を送り、無ければ送らない", async () => {
+  test("ACTION_MODEL があれば model を送り、無ければ送らない", async () => {
     const bodies: any[] = []
     const f: FetchLike = async (_u, init) => {
       bodies.push(JSON.parse(String(init.body)))
@@ -271,8 +271,8 @@ describe("configOf", () => {
     }
     const deps = { fetch: f, sleep: async () => {} }
     const t = { repo: "o/r", issue: 1, sender: "example" }
-    await callYonabe(configOf({ ...full, YONABE_MODEL: "claude-haiku-5-5" })!, t, "d1", deps)
-    await callYonabe(configOf({ ...full, YONABE_MODEL: " " })!, t, "d2", deps)
+    await callAction(configOf({ ...full, ACTION_MODEL: "claude-haiku-5-5" })!, t, "d1", deps)
+    await callAction(configOf({ ...full, ACTION_MODEL: " " })!, t, "d2", deps)
     expect(bodies[0].model).toBe("claude-haiku-5-5")
     expect("model" in bodies[1]).toBe(false)
   })

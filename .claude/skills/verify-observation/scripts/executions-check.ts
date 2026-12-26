@@ -11,7 +11,7 @@ const request = ({ method, path, body, hasAccessId, hasAccessSecret, bearer, lan
 const askedFor = (repo: string, issue: number) => ({ method: "POST", path: "/api/runs", body: { repo: `example/${repo}`, issue, source: "observation" }, hasAccessId: true, hasAccessSecret: true, bearer: true, lang: "ja" })
 const pull = (repo: string) => `https://github.com/example/${repo}/pull/99`
 
-check("result", "【受け入れ条件1】README の Hook が、yonabe ラベルで1回だけ頼む", (f) => f.calls.map(request), (f: F) => [askedFor("result-step", f.number)])
+check("result", "【受け入れ条件1】README の Hook が、action ラベルで1回だけ頼む", (f) => f.calls.map(request), (f: F) => [askedFor("result-step", f.number)])
 check("result", "最初に状態を読むのは、受け付けられてから1分以内の分の頭", (f) => [between(f.wait, 0, 60_000), f.wait > 0], [true, true])
 check("result", "【受け入れ条件4】実行の状態が、queued、running、succeeded の順に API から読める", (f) => [f.states, f.execution.runState], [["queued", "running", "succeeded"], "succeeded"])
 check("result", "PR の URL と run の URL が、API から読める", (f) => [f.execution.artifactUrls, f.execution.runUrl, f.execution.runId !== null, f.listed], (f: F) => [[pull("result-step")], `http://fake.invalid/threads/x/${f.execution.runId}`, true, [[f.id, "succeeded", [pull("result-step")]]]])
@@ -76,7 +76,7 @@ check("runfail", "execution.expired で動く Hook が1回だけ知らせる", (
 check("runfail", "届いた時点で期限を過ぎていた60件は、1回目の tick で50件を溜めて Event を書かず、2回目で合計60件の execution.expired を1つ書き、溜めた行を消す", (f) => [f.old.halfway, f.old.finished], (f: F) => [{ held: [50], events: 0 }, { held: [], events: [{ resource: null, depth: 1, count: 60, last: f.old.lastId }] }])
 check("runfail", "その60件は送らずに expired のまま残し、知らせる Hook は1回だけ送る", (f) => [f.old.statuses, f.old.made, f.old.sent, f.expired.told.filter((m: F) => m.hookName === "runfail-old")], [["expired"], 60, 0, [{ hookName: "runfail-old", status: "expired", count: 60 }]])
 
-// ラベルごとの、Yonabe に届く要求の数。2は、いまの経路と Hook の両方が頼む期間
+// ラベルごとの、action に届く要求の数。2は、いまの経路と Hook の両方が頼む期間
 const POSTS: Record<string, number> = { now: 1, beforeEnable: 1, both: 2, overlap: 2, beforeHookOnly: 2, cut: 2, hookOnly: 1, approved: 1, unopened: 1, beforeBack: 1, backBoth: 2, backNow: 1 }
 const numberOf = (f: F, name: string): number => f.labels[name].number
 const issueRow = (f: F, name: string, over: F) => ({ delivery: f.labels[name].delivery, outcome: "accepted", hook: null, ...over })
@@ -91,7 +91,7 @@ check("move", "両方が動く間は、Hook の応答が 200 で、run が画面
 check("move", "いまの経路が応答を待つ間に Hook が送る場面を、確かに作れている", (f) => [f.overlapping, f.cut.before, f.cut.restarted], times(3, "pending"))
 check("move", "いまの経路が途中で落ちても、Hook が同じ run を受け取り、画面に出る", (f) => [f.cut.page.map((p: F) => [p.outcome, p.hook, p.run !== ""]), f.counts.cut], [[["accepted", null, true]], { posts: 2, runs: 1 }])
 check("move", "動いている run のある issue に付け直しても、run は増えない。画面は「動いている run あり」", (f) => [f.again, tableRow(f.onlyAgain.page[0]), f.onlyAgain.posts], (f: F) => [{ posts: 2, rows: { outcome: "active", run_id: f.both.runId, http_status: 409 }, runs: 1 }, { delivery: f.onlyAgain.delivery, outcome: "active", hook: null, run: f.only.run }, 1])
-check("move", "yonabe.hook があると、受け口は頼まず、tick の後に Hook だけが1回頼む", (f) => [f.only.before, f.only.waiting.map((p: F) => [p.outcome, p.hook, p.result]), f.only.request.length, f.only.page.map(tableRow)], (f: F) => [0, [["pending", "undecided", "Hook に任せた"]], 1, [issueRow(f, "hookOnly", { run: f.only.run })]])
+check("move", "action.hook があると、受け口は頼まず、tick の後に Hook だけが1回頼む", (f) => [f.only.before, f.only.waiting.map((p: F) => [p.outcome, p.hook, p.result]), f.only.request.length, f.only.page.map(tableRow)], (f: F) => [0, [["pending", "undecided", "Hook に任せた"]], 1, [issueRow(f, "hookOnly", { run: f.only.run })]])
 check("move", "許していない人のラベルは、どの設定でも頼まない", (f) => [f.now.stranger, f.only.stranger], [0, [0, "skipped"]])
 check("move", "422 で断られ続けても Hook は止まらず、1件ずつ「断られた」と出て、README の Hook が知らせる", (f) => [f.refused.posts, f.refused.enabled, f.refused.pages, f.refused.told, f.stops], (f: F) => [f.refused.wanted, 1, times(f.refused.wanted, "rejected"), f.refused.wanted, 0])
 check("move", "承認を付けると、人が approve するまで頼まない。画面は「承認待ち」の行になる", (f) => [f.screen.held, f.screen.answer, f.screen.approved, f.counts.approved], [{ page: ["approval"], posts: 0 }, ANSWERED, ["accepted"], { posts: 1, runs: 1 }])
@@ -99,7 +99,7 @@ check("move", "頼まない理由が画面で分かれる（条件に合わな�
 check("move", "戻す手順の2の後は、送る前の実行が残っていない", (f) => [f.back.ticked, f.back.left, f.counts.beforeBack], [true, 0, { posts: 1, runs: 1 }])
 check("move", "戻した後は、いまの経路だけが頼み、画面に run が出る", (f) => [f.back.page.map((p: F) => [p.outcome, p.hook, p.run !== ""]), f.counts.backNow], [[["accepted", null, true]], { posts: 1, runs: 1 }])
 check("move", "戻す前に開かなかった issue は「送信中」のまま残る", (f) => f.back.unopened.map((p: F) => [p.outcome, p.hook, p.result]), [["pending", null, "送信中"]])
-check("move", "yonabe.hook を書き直して開くと正しい結果になり、もう一度戻しても残る", (f) => [f.reopened.map(tableRow), f.kept.map(tableRow)], (f: F) => times(2, [issueRow(f, "unopened", { run: f.unopened.run })]))
+check("move", "action.hook を書き直して開くと正しい結果になり、もう一度戻しても残る", (f) => [f.reopened.map(tableRow), f.kept.map(tableRow)], (f: F) => times(2, [issueRow(f, "unopened", { run: f.unopened.run })]))
 check("move", "待たずに Hook を止めると、出し直す直前のラベルは頼まれない（README が待つように書く理由）", (f) => f.early.posts, 0)
 check("全体", "署名つきの JWT が、証拠のどのファイルにも無い", (all) => all.end.jwts, [])
 

@@ -8,6 +8,12 @@ export const CONFIG = {
   links: { defaultIssueRepo: "example/new-name", bareRefRepos: ["example/new-name"], ignoredPrefixes: ["oldtracker"] },
 }
 
+// 元の版（f89be27）は、設定の節 yonabe、yonabe という名前のラベル、yonabe/ で始まる run のブランチしか読まない。2つの版に同じ列を送るので、列はこの名前で作る。
+// ラベルの名前を設定で変えられる版は、既定の名前が元の版と違う。その版には、列が送る名前を設定の label に書いて渡す
+export const LABEL = "yonabe"
+export const RUN_BRANCH_PREFIX = "yonabe"
+export const configFor = (readsLabel: boolean) => (readsLabel ? { ...CONFIG, yonabe: { ...CONFIG.yonabe, label: LABEL } } : CONFIG)
+
 export type Signing = "ok" | "bad" | "none" | "no-prefix"
 
 export type Step = {
@@ -17,7 +23,7 @@ export type Step = {
   body: string
   sign: Signing
   chunked?: boolean
-  waitYonabe?: boolean
+  waitAction?: boolean
   expect: { status: number; body?: string }
 }
 
@@ -199,24 +205,24 @@ export function buildSteps(base: number): Step[] {
   add("payload-900kb", "issues", padded(R, 41, PAYLOAD_MAX_BYTES, at), stored)
   add("payload-over-900kb", "issues", padded(R, 42, PAYLOAD_MAX_BYTES + 1, at), stored)
 
-  const Y = "example/rp-yonabe"
+  const Y = "example/rp-action"
   const labeled = (full: string, n: number, o: { label: string; labels: string[]; state?: string; updated: number; sender?: string; extra?: Obj }) =>
-    issues(full, "labeled", issue(full, n, { title: `yonabe ${n}`, updated: o.updated, created: 1, state: o.state, labels: o.labels, extra: o.extra }), { label: { name: o.label } }, o.sender ?? "example")
-  add("yonabe-issue-opened", "issues", issues(Y, "opened", issue(Y, 30, { title: "yonabe 30", updated: 1, created: 1 })), stored)
-  add("yonabe-labeled", "issues", labeled(Y, 30, { label: "yonabe", labels: ["yonabe"], updated: 2 }), stored, { waitYonabe: true })
-  const yonabeLabeled = steps[steps.length - 1]
-  add("yonabe-labeled-resend", yonabeLabeled.event, yonabeLabeled.body, duplicate, { delivery: yonabeLabeled.delivery })
-  add("yonabe-other-sender", "issues", labeled(Y, 31, { label: "yonabe", labels: ["yonabe"], updated: 2, sender: "someone" }), stored)
-  add("yonabe-closed-issue", "issues", labeled(Y, 32, { label: "yonabe", labels: ["yonabe"], updated: 2, state: "closed" }), stored)
-  add("yonabe-on-pr", "issues", labeled(Y, 36, { label: "yonabe", labels: ["yonabe"], updated: 2, extra: { pull_request: { url: `https://api.github.com/repos/${Y}/pulls/36` } } }), stored)
-  add("yonabe-other-label", "issues", labeled(Y, 30, { label: "bug", labels: ["yonabe", "bug"], updated: 3 }), stored)
-  add("yonabe-rejected", "issues", labeled("example/rp-s422", 33, { label: "yonabe", labels: ["yonabe"], updated: 2 }), stored, { waitYonabe: true })
-  add("yonabe-done", "issues", labeled("example/rp-done", 34, { label: "yonabe", labels: ["yonabe"], updated: 2 }), stored, { waitYonabe: true })
-  add("yonabe-pr-opened", "pull_request", pulls(Y, "opened", pr(Y, 35, { title: "yonabe の PR", updated: 4, created: 4, body: "Closes #30", head: FIRST_FAKE_RUN_BRANCH(30) })), stored)
+    issues(full, "labeled", issue(full, n, { title: `action ${n}`, updated: o.updated, created: 1, state: o.state, labels: o.labels, extra: o.extra }), { label: { name: o.label } }, o.sender ?? "example")
+  add("action-issue-opened", "issues", issues(Y, "opened", issue(Y, 30, { title: "action 30", updated: 1, created: 1 })), stored)
+  add("action-labeled", "issues", labeled(Y, 30, { label: LABEL, labels: [LABEL], updated: 2 }), stored, { waitAction: true })
+  const actionLabeled = steps[steps.length - 1]
+  add("action-labeled-resend", actionLabeled.event, actionLabeled.body, duplicate, { delivery: actionLabeled.delivery })
+  add("action-other-sender", "issues", labeled(Y, 31, { label: LABEL, labels: [LABEL], updated: 2, sender: "someone" }), stored)
+  add("action-closed-issue", "issues", labeled(Y, 32, { label: LABEL, labels: [LABEL], updated: 2, state: "closed" }), stored)
+  add("action-on-pr", "issues", labeled(Y, 36, { label: LABEL, labels: [LABEL], updated: 2, extra: { pull_request: { url: `https://api.github.com/repos/${Y}/pulls/36` } } }), stored)
+  add("action-other-label", "issues", labeled(Y, 30, { label: "bug", labels: [LABEL, "bug"], updated: 3 }), stored)
+  add("action-rejected", "issues", labeled("example/rp-s422", 33, { label: LABEL, labels: [LABEL], updated: 2 }), stored, { waitAction: true })
+  add("action-done", "issues", labeled("example/rp-done", 34, { label: LABEL, labels: [LABEL], updated: 2 }), stored, { waitAction: true })
+  add("action-pr-opened", "pull_request", pulls(Y, "opened", pr(Y, 35, { title: "action の PR", updated: 4, created: 4, body: "Closes #30", head: FIRST_FAKE_RUN_BRANCH(30) })), stored)
   return steps
 }
 
-export const FIRST_FAKE_RUN_BRANCH = (issue: number) => `yonabe/issue-${issue}-ke0001`
+export const FIRST_FAKE_RUN_BRANCH = (issue: number) => `${RUN_BRANCH_PREFIX}/issue-${issue}-ke0001`
 
 function padded(full: string, n: number, bytes: number, at: (h: number) => string): string {
   const make = (pad: string) =>
@@ -251,10 +257,10 @@ export const GETS = [
   "/item?repo=example/obs-replay&number=21",
   "/item?repo=example/obs-replay&number=22",
   "/item?repo=example/obs-replay&number=42",
-  "/item?repo=example/rp-yonabe&number=30",
-  "/item?repo=example/rp-yonabe&number=31",
-  "/item?repo=example/rp-yonabe&number=32",
-  "/item?repo=example/rp-yonabe&number=36",
+  "/item?repo=example/rp-action&number=30",
+  "/item?repo=example/rp-action&number=31",
+  "/item?repo=example/rp-action&number=32",
+  "/item?repo=example/rp-action&number=36",
   "/item?repo=example/rp-s422&number=33",
   "/item?repo=example/rp-done&number=34",
   "/item?repo=example/rp-done&number=34",
@@ -294,7 +300,7 @@ export const GETS = [
   "/api/links?issue=101&repo=example/obs-replay",
   "/api/links?issue=118&repo=example/obs-replay",
   "/api/links?issue=200&repo=example/obs-replay",
-  "/api/links?issue=30&repo=example/rp-yonabe",
+  "/api/links?issue=30&repo=example/rp-action",
   "/api/links?pr=example/new-name%235",
   "/api/links?pr=example/old-name%235",
   "/api/links?pr=example/new-name%236",
@@ -391,15 +397,15 @@ export function d1Checks(steps: Step[]): { name: string; sql: string; expect: un
       ],
     },
     {
-      name: "yonabe ラベル",
+      name: "action ラベル",
       sql: "SELECT delivery_id, repo, number, outcome, http_status, attempts, run_id, run_state, branch, pr_number FROM action_requests ORDER BY delivery_id",
       expect: [
-        { delivery_id: d("yonabe-labeled"), repo: "example/rp-yonabe", number: 30, outcome: "accepted", http_status: 202, attempts: 1, run_id: "r_fake0001", run_state: "queued", branch: "yonabe/issue-30-ke0001", pr_number: 35 },
-        { delivery_id: d("yonabe-other-sender"), repo: "example/rp-yonabe", number: 31, outcome: "skipped", http_status: null, attempts: 0, run_id: null, run_state: null, branch: null, pr_number: null },
-        { delivery_id: d("yonabe-closed-issue"), repo: "example/rp-yonabe", number: 32, outcome: "skipped", http_status: null, attempts: 0, run_id: null, run_state: null, branch: null, pr_number: null },
-        { delivery_id: d("yonabe-on-pr"), repo: "example/rp-yonabe", number: 36, outcome: "skipped", http_status: null, attempts: 0, run_id: null, run_state: null, branch: null, pr_number: null },
-        { delivery_id: d("yonabe-rejected"), repo: "example/rp-s422", number: 33, outcome: "rejected", http_status: 422, attempts: 1, run_id: null, run_state: null, branch: null, pr_number: null },
-        { delivery_id: d("yonabe-done"), repo: "example/rp-done", number: 34, outcome: "accepted", http_status: 202, attempts: 1, run_id: "r_fake0002", run_state: "done", branch: "yonabe/issue-34-ke0002", pr_number: 99 },
+        { delivery_id: d("action-labeled"), repo: "example/rp-action", number: 30, outcome: "accepted", http_status: 202, attempts: 1, run_id: "r_fake0001", run_state: "queued", branch: FIRST_FAKE_RUN_BRANCH(30), pr_number: 35 },
+        { delivery_id: d("action-other-sender"), repo: "example/rp-action", number: 31, outcome: "skipped", http_status: null, attempts: 0, run_id: null, run_state: null, branch: null, pr_number: null },
+        { delivery_id: d("action-closed-issue"), repo: "example/rp-action", number: 32, outcome: "skipped", http_status: null, attempts: 0, run_id: null, run_state: null, branch: null, pr_number: null },
+        { delivery_id: d("action-on-pr"), repo: "example/rp-action", number: 36, outcome: "skipped", http_status: null, attempts: 0, run_id: null, run_state: null, branch: null, pr_number: null },
+        { delivery_id: d("action-rejected"), repo: "example/rp-s422", number: 33, outcome: "rejected", http_status: 422, attempts: 1, run_id: null, run_state: null, branch: null, pr_number: null },
+        { delivery_id: d("action-done"), repo: "example/rp-done", number: 34, outcome: "accepted", http_status: 202, attempts: 1, run_id: "r_fake0002", run_state: "done", branch: `${RUN_BRANCH_PREFIX}/issue-34-ke0002`, pr_number: 99 },
       ],
     },
   ]

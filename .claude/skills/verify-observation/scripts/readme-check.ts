@@ -14,7 +14,7 @@ const { hookDeps } = await import(`${app}/src/server/hook-env.ts`)
 
 const root = `${import.meta.dir}/../../../..`
 const REQUIRED = { name: "observation", allowedAccounts: ["example"] }
-const SETTINGS = ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "notify", "watches", "sources", "ai"]
+const SETTINGS = ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "action", "yonabe", "repoAliases", "links", "targets", "notify", "watches", "sources", "ai"]
 const RESPONSES = ["items", "prs"]
 // 「手順2のトークンのClient ID」のような説明の文が入っている所だけ、形の合う値にして検査する
 const filled = (value: Record<string, any>) => (value.access?.hookClientIds ? { ...value, access: { ...value.access, hookClientIds: value.access.hookClientIds.map(() => `${"0".repeat(32)}.access`) } } : value)

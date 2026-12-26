@@ -1,18 +1,18 @@
 // screens-local.sh が場面ごとに呼ぶ。画面を開いてフォームを送り、起きたこと（応答の番号、data-testid と data- の値、D1 の行、偽の相手が受けた要求）を facts.json に書く。良し悪しは screens-check.ts が決める。
-// 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> AI_AT=<偽の AI> AI_KEY=<偽の AI の鍵> DEV_PID=<開発サーバーの pid> BROWSER=<agent-browser のセッション> bun screens-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
+// 使い方: ACTION_AT=<偽の action> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> AI_AT=<偽の AI> AI_KEY=<偽の AI の鍵> DEV_PID=<開発サーバーの pid> BROWSER=<agent-browser のセッション> bun screens-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
 import { mkdirSync, readFileSync } from "node:fs"
 import { accessHeaders, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, must, one, out, person, play, rest, rows, run, scene, settle, tick, ticks, token, unread, webhook, WEBHOOK_SECRET, type Facts, type Row } from "./drive-lib"
 import { readmeHook } from "./readme-json"
 import { actAs, dangersIn, elementsIn, has, land, open, press, pressed, SAME_ORIGIN, shapeOf, shownRequest, submit, testid, the, type Page, type Pressed } from "./screen-lib"
 
-const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "", AI_AT = "", AI_KEY = "", DEV_PID = "", BROWSER = "" } = process.env
+const { ACTION_AT = "", ACCESS_AT = "", DEST_AT = "", AI_AT = "", AI_KEY = "", DEV_PID = "", BROWSER = "" } = process.env
 const AUD = "a".repeat(64)
 const MCP_AUD = "b".repeat(64)
 const ME = "one@example.com"
 const CLIENTS = { read: "read-client.access", hook: "hook-client.access", event: "event-client.access", other: "other-client.access" }
 const SECRETS = {
-  yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
-  "yonabe-answer": { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_answer" },
+  action: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
+  "action-answer": { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_answer" },
   // hostile が続いた6文字でも探すので、画面の言葉と重ならない値にする
   notify: { token: "zq7xkv2wmt9rbj4n" },
   guarded: { token: "hc5ylp8sdf3gun6w" },
@@ -165,8 +165,8 @@ function listener(): { pid: number; since: string } {
   return { pid: Number(pid), since: run("ps", "-o", "lstart=", "-p", pid) }
 }
 
-const seenByYonabe = (): Row[] =>
-  readFileSync(`${out}/yonabe.jsonl`, "utf8")
+const seenByAction = (): Row[] =>
+  readFileSync(`${out}/action.jsonl`, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line))
@@ -366,9 +366,9 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
 
   async question(f) {
     const paste = (definition: Row) => () => definition
-    const ask = await makeHook({ sample: "event", target: "yonabe" }, paste(readmeHook("yonabeラベルでPRを頼む")))
-    const reply = await makeHook({ sample: "answer", target: "yonabe-answer" }, paste(readmeHook("質問への答えで続きを頼む")))
-    const { eventId } = await webhook({ repo: "example/screen-ask", action: "labeled", label: "yonabe" })
+    const ask = await makeHook({ sample: "event", target: "action" }, paste(readmeHook("actionラベルでPRを頼む")))
+    const reply = await makeHook({ sample: "answer", target: "action-answer" }, paste(readmeHook("質問への答えで続きを頼む")))
+    const { eventId } = await webhook({ repo: "example/screen-ask", action: "labeled", label: "action" })
     await settle(ask)
     const execution = `${ask}:${eventId}`
     f.states = await follow(ask, execution)
@@ -377,7 +377,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     f.listed = elementsIn(list.html, `${testid("intervention")}[data-id="${id}"]`).map((e) => e.attributes["data-kind"])
     const item = await open(inbox(id))
     const runId = one("SELECT run_id FROM executions WHERE id = ?", execution).run_id
-    const messages = () => seenByYonabe().filter((c) => c.method === "POST" && c.path === `/api/runs/${runId}/messages`)
+    const messages = () => seenByAction().filter((c) => c.method === "POST" && c.path === `/api/runs/${runId}/messages`)
     f.item = { open: the(item, "item")?.["data-open"], question: has(item, "question"), hooks: the(item, "resolved-hooks")?.["data-count"], warned: has(item, "no-answer-hook") }
     const empty = await press(item, { name: "decision", value: "answer" })
     f.empty = { status: empty.status, problems: elementsIn(empty.html, `${testid("problems")} li`).map((e) => e.attributes["data-path"]), left: interventionOf(id).status, open: the(empty, "item")?.["data-open"] }
@@ -819,8 +819,8 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
 
 function environment(mode: string): string {
   // DEV_NO_AUTH の無い設定では、Worker が http の宛先を断る。立て直した後は何も送らないので、つながらない住所でよい
-  const [dest, yonabe] = mode === "access" ? ["https://dest.example.com", "https://yonabe.example.com"] : [DEST_AT, YONABE_AT]
-  const origins = { notify: { origin: dest }, guarded: { origin: dest, approval: true }, yonabe: { origin: yonabe }, "yonabe-answer": { origin: yonabe } }
+  const [dest, actionOrigin] = mode === "access" ? ["https://dest.example.com", "https://action.example.com"] : [DEST_AT, ACTION_AT]
+  const origins = { notify: { origin: dest }, guarded: { origin: dest, approval: true }, action: { origin: actionOrigin }, "action-answer": { origin: actionOrigin } }
   return [
     ...(mode === "access" ? [] : ["DEV_NO_AUTH=1"]),
     `GITHUB_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
@@ -834,12 +834,12 @@ function environment(mode: string): string {
     `ACCESS_API_CLIENT_IDS=${CLIENTS.read}`,
     `ACCESS_HOOK_CLIENT_IDS=${CLIENTS.hook}`,
     `ACCESS_EVENT_CLIENTS=${CLIENTS.event}=ci`,
-    `YONABE_URL=${yonabe}`,
+    `ACTION_URL=${actionOrigin}`,
     // 無い Hook の id を入れ、受け口の経路を動かさない
-    "YONABE_HOOK=h_000000000000",
-    `YONABE_ACCESS_CLIENT_ID=${SECRETS.yonabe.clientId}`,
-    `YONABE_ACCESS_CLIENT_SECRET=${SECRETS.yonabe.clientSecret}`,
-    `YONABE_API_TOKEN=${SECRETS.yonabe.token}`,
+    "ACTION_HOOK=h_000000000000",
+    `ACTION_ACCESS_CLIENT_ID=${SECRETS.action.clientId}`,
+    `ACTION_ACCESS_CLIENT_SECRET=${SECRETS.action.clientSecret}`,
+    `ACTION_API_TOKEN=${SECRETS.action.token}`,
     `HOOK_TARGETS='${JSON.stringify(origins)}'`,
     `HOOK_SECRETS='${JSON.stringify(SECRETS)}'`,
     `WATCHES='${JSON.stringify(WATCHES)}'`,

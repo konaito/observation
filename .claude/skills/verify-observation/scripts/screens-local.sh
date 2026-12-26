@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 画面だけで操作する手元の検証（docs/design/phase-6-dashboard.md の13.4）。
-# 版を一時ディレクトリに出し、空の D1、偽の Yonabe、偽の宛先、偽の Cloudflare Access、開発サーバーを立て、画面のフォームと tick で動かす。
+# 版を一時ディレクトリに出し、空の D1、偽の action、偽の宛先、偽の Cloudflare Access、開発サーバーを立て、画面のフォームと tick で動かす。
 # 流すのは screens-drive.ts、判定は screens-check.ts。phone だけは agent-browser で本物のブラウザを使う。
 set -euo pipefail
 SCENES="make fail approve question forge relate"
@@ -52,14 +52,14 @@ cat "$OUT/versions.txt"
 APP="$WORK/app"
 
 export OBSERVATION_CONFIG="$OUT/observation.config.json"
-echo '{ "name": "observation", "allowedAccounts": ["example"], "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] } }' > "$OBSERVATION_CONFIG"
+echo '{ "name": "observation", "allowedAccounts": ["example"], "action": { "url": "https://action.example.com", "senders": ["example"] } }' > "$OBSERVATION_CONFIG"
 mkdir "$OUT/served"
 : > "$OUT/dest.jsonl"
-: > "$OUT/yonabe.jsonl"
+: > "$OUT/action.jsonl"
 : > "$OUT/ai.jsonl"
 PORTS="5580 5639"
-launch yonabe "$OUT/yonabe.log" "$WORK" $PORTS bun "$HERE/fake-yonabe.ts" {port} "$OUT/yonabe.jsonl" || fail "5580-5639 に空きが無い"
-await_server yonabe "" 10 || fail "偽の Yonabe を立てられない（$OUT/yonabe.log）"
+launch action "$OUT/action.log" "$WORK" $PORTS bun "$HERE/fake-action.ts" {port} "$OUT/action.jsonl" || fail "5580-5639 に空きが無い"
+await_server action "" 10 || fail "偽の action を立てられない（$OUT/action.log）"
 launch dest "$OUT/dest.log" "$WORK" $PORTS bun "$HERE/fake-target.ts" {port} "$OUT/dest.jsonl" "$OUT/served" || fail "5580-5639 に空きが無い"
 await_server dest "" 10 || fail "偽の宛先を立てられない（$OUT/dest.log）"
 launch access "$OUT/access.log" "$WORK" $PORTS bun "$HERE/fake-access.ts" {port} "$(printf 'a%.0s' $(seq 64))" || fail "5580-5639 に空きが無い"
@@ -67,7 +67,7 @@ await_server access "" 10 || fail "偽の Cloudflare Access を立てられな�
 export AI_KEY="fake-ai-key-$(run_id k)"
 FAKE_AI_KEY="$AI_KEY" launch ai "$OUT/ai.log" "$WORK" $PORTS bun "$APP/scripts/fake-ai.ts" {port} "$OUT/ai.jsonl" || fail "5580-5639 に空きが無い"
 await_server ai "" 10 || fail "偽の AI を立てられない（$OUT/ai.log）"
-export AI_AT="http://127.0.0.1:$ai_PORT" YONABE_AT="http://127.0.0.1:$yonabe_PORT" DEST_AT="http://127.0.0.1:$dest_PORT" ACCESS_AT="http://127.0.0.1:$access_PORT"
+export AI_AT="http://127.0.0.1:$ai_PORT" ACTION_AT="http://127.0.0.1:$action_PORT" DEST_AT="http://127.0.0.1:$dest_PORT" ACCESS_AT="http://127.0.0.1:$access_PORT"
 
 (cd "$APP" && bun install --frozen-lockfile) > "$OUT/install.log" 2>&1 || fail "bun install が落ちた（$OUT/install.log）"
 write_env() { bun "$HERE/screens-drive.ts" "$OUT" "$APP" - env "$1" > "$APP/.env"; }

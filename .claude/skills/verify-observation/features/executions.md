@@ -13,17 +13,17 @@ Hook が要求を送った後、相手の仕事が終わるまで状態を読み
 - 介入: `approval`（送る前）、`review`（`policy.review` の仕事が成功した後）、`question`（`needs_input` で止まったとき）。id は `<実行の id>:<kind>`。`intervention.requested`、`resolved`、`expired` の Event を書く。7日で期限が切れる
 - 答え: `POST /api/interventions/:id/respond` は人だけ。先の1人が 200、後の人は 409 と先の答え。人の答えの Event は深さが0に戻る
 - 見直し: `delayMinutes` の待ちが終わったときに `resource.` の条件を見直し、合えば承認を頼む。承認待ちの間は、後の tick が拾わない
-- yonabe ラベル: `yonabe.hook` に Hook の id を書くと、受け口は Yonabe を呼ばない。詳しくは [yonabe.md](yonabe.md)
+- action ラベル: `action.hook` に Hook の id を書くと、受け口は action を呼ばない。詳しくは [action.md](action.md)
 
 ## How to get to it (user POV)
 
-README.ja.md の「頼んだ仕事の結果を読む」「人の承認、確認、答えを待つ」「ラベルをHookに任せる」の手順で使う。状態は `GET /api/executions/:id` の `runState`、人の番は `GET /api/interventions` で読む。画面では `/executions/:id` と `/inbox` に出る（[screens.md](screens.md)）。yonabe ラベルの結果は `/item` にも出る。
+README.ja.md の「頼んだ仕事の結果を読む」「人の承認、確認、答えを待つ」「ラベルをHookに任せる」の手順で使う。状態は `GET /api/executions/:id` の `runState`、人の番は `GET /api/interventions` で読む。画面では `/executions/:id` と `/inbox` に出る（[screens.md](screens.md)）。action ラベルの結果は `/item` にも出る。
 
 ## Driving it
 
 - `scripts/executions-local.sh`。場面は `--only <場面>` で選ぶ。判定の一覧は `scripts/executions-check.ts`
 - 状態をすぐ読ませるには、`UPDATE executions SET check_at = <いま> WHERE check_at IS NOT NULL AND status = 'sent'` の後に tick を呼ぶ。tick の呼び方は [hooks.md](hooks.md)
-- 偽の Yonabe は、repo の名前の最後で進み方を選ぶ。`-step` は Hook が読むたびに running、done と進む。`-ask` は質問で止まる。`-done` は1回目の読み取りで終わる。`-fail` は1回目の読み取りで failed（`error.kind` は `limit`、`error.code` は `claude_limit`、`error.resetAt` は `2030-01-02T03:04:05Z` のミリ秒）になる
+- 偽の action は、repo の名前の最後で進み方を選ぶ。`-step` は Hook が読むたびに running、done と進む。`-ask` は質問で止まる。`-done` は1回目の読み取りで終わる。`-fail` は1回目の読み取りで failed（`error.kind` は `limit`、`error.code` は `claude_limit`、`error.resetAt` は `2030-01-02T03:04:05Z` のミリ秒）になる
 - 偽の宛先の path が `s429` で終わると、Retry-After の無い 429 を返し続ける
 - サービストークンや別の人として呼ぶには、`scripts/fake-access.ts` を立てて `.env` の `CF_ACCESS_TEAM_DOMAIN` を向け、`Host: observation.localhost` と `cf-access-jwt-assertion` を付ける
 - README の JSON の例だけを見るには、`bun scripts/readme-check.ts <作業ツリー>`

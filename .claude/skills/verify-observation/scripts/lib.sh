@@ -8,7 +8,7 @@ evidence_dir() {
   mktemp -d "$base/$(date -u +%Y%m%dT%H%M%SZ)-$1-XXXXXX"
 }
 
-# yonabe-local.sh と minimal-local.sh の LIKE '<RUN>-%' で _ が任意の1文字になり、fake-yonabe.ts は repo の名前の最後の - の後で応え方を決めるので、英数字と - だけで作る
+# action-local.sh と minimal-local.sh の LIKE '<RUN>-%' で _ が任意の1文字になり、fake-action.ts は repo の名前の最後の - の後で応え方を決めるので、英数字と - だけで作る
 run_id() {
   echo "$1$(date +%s)-$$"
 }

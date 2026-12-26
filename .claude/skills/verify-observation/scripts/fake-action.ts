@@ -1,11 +1,11 @@
-// 偽の Yonabe（POST /api/runs、POST /api/runs/:id/messages、GET /api/runs、GET /api/runs/:id）。yonabe-local.sh と executions-local.sh が、手元の開発サーバーの YONABE_URL や HOOK_TARGETS に向ける。
+// 偽の action（POST /api/runs、POST /api/runs/:id/messages、GET /api/runs、GET /api/runs/:id）。action-local.sh と executions-local.sh が、手元の開発サーバーの ACTION_URL や HOOK_TARGETS に向ける。
 // 応え方は送られた repo の名前の最後の「-」の後で決める（example/yb-<RUN>-s429 なら 429）。受けた要求は1行1件の JSON で LOG に追記する。
-// 使い方: bun fake-yonabe.ts <port> <log.jsonl> [run のブランチの接頭辞。既定は yonabe]
+// 使い方: bun fake-action.ts <port> <log.jsonl> [run のブランチの接頭辞。既定は action]
 import { appendFileSync } from "node:fs"
 
-const [portArg, log, branchPrefix = "yonabe"] = process.argv.slice(2)
+const [portArg, log, branchPrefix = "action"] = process.argv.slice(2)
 if (!portArg || !log) {
-  console.error("usage: bun fake-yonabe.ts <port> <log.jsonl> [branch prefix]")
+  console.error("usage: bun fake-action.ts <port> <log.jsonl> [branch prefix]")
   process.exit(2)
 }
 const byKey = new Map<string, any>()
@@ -121,4 +121,4 @@ Bun.serve({
     return json(202, { run })
   },
 })
-console.log(`fake yonabe on ${portArg}`)
+console.log(`fake action on ${portArg}`)

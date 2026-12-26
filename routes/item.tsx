@@ -5,7 +5,7 @@ import { and, db, desc, eq } from "void/db"
 import { Layout, formatTime, kindLabel } from "../src/server/layout"
 import { itemKey } from "../src/server/github"
 import { repoNames } from "../src/server/repos"
-import { yonabeRowsFor, type YonabeEnv, type YonabeRow } from "../src/server/yonabe-db"
+import { actionRowsFor, type ActionEnv, type ActionRow } from "../src/server/action-db"
 
 // action_requests の outcome を画面に出す言葉
 const outcomeLabel: Record<string, string> = {
@@ -22,7 +22,7 @@ const outcomeLabel: Record<string, string> = {
 const HISTORY_LIMIT = 500
 
 export const GET = defineHandler(async (c) => {
-  const env = c.env as YonabeEnv & { REPO_ALIASES?: string; DB: D1Database }
+  const env = c.env as ActionEnv & { REPO_ALIASES?: string; DB: D1Database }
   const { displayRepo, storageRepo } = repoNames(env.REPO_ALIASES)
   const repo = storageRepo(c.req.query("repo") ?? "")
   const shown = displayRepo(repo)
@@ -44,9 +44,9 @@ export const GET = defineHandler(async (c) => {
     .orderBy(desc(events.receivedAt))
     .limit(HISTORY_LIMIT)
   if (!item && history.length === 0) return c.text("not found", 404)
-  // yonabe ラベルで Yonabe に頼んだ結果。読めなくても履歴は出す
-  const yonabe: YonabeRow[] = await yonabeRowsFor(env, repo, number).catch((e) => {
-    console.error(`yonabe rows ${repo}#${number}: ${e}`)
+  // action ラベルで action に頼んだ結果。読めなくても履歴は出す
+  const actionRows: ActionRow[] = await actionRowsFor(env, repo, number).catch((e) => {
+    console.error(`action rows ${repo}#${number}: ${e}`)
     return []
   })
   const title = item?.title ?? history[0]?.title ?? ""
@@ -84,10 +84,10 @@ export const GET = defineHandler(async (c) => {
           )}
         </dl>
       )}
-      {yonabe.length > 0 && (
+      {actionRows.length > 0 && (
         <section>
-          <h2>Yonabe</h2>
-          <table data-testid="yonabe">
+          <h2>action</h2>
+          <table data-testid="action-requests">
             <thead>
               <tr>
                 <th>頼んだ時刻</th>
@@ -99,25 +99,25 @@ export const GET = defineHandler(async (c) => {
               </tr>
             </thead>
             <tbody>
-              {yonabe.map((y) => (
-                <tr data-delivery={y.deliveryId} data-outcome={y.outcome} data-run-state={y.runState ?? ""} data-hook={y.hook?.state}>
-                  <td class="nowrap">{formatTime(y.requestedAt)}</td>
-                  <td class="nowrap">{y.sender}</td>
+              {actionRows.map((row) => (
+                <tr data-delivery={row.deliveryId} data-outcome={row.outcome} data-run-state={row.runState ?? ""} data-hook={row.hook?.state}>
+                  <td class="nowrap">{formatTime(row.requestedAt)}</td>
+                  <td class="nowrap">{row.sender}</td>
                   <td class="nowrap">
-                    {y.hook ? "Hook に任せた" : (outcomeLabel[y.outcome] ?? y.outcome)}
-                    {y.httpStatus !== null && <span class="badge">HTTP {y.httpStatus}</span>}
-                    {y.attempts > 1 && <span class="badge">{y.attempts}回</span>}
+                    {row.hook ? "Hook に任せた" : (outcomeLabel[row.outcome] ?? row.outcome)}
+                    {row.httpStatus !== null && <span class="badge">HTTP {row.httpStatus}</span>}
+                    {row.attempts > 1 && <span class="badge">{row.attempts}回</span>}
                   </td>
-                  <td class="nowrap" data-testid="yonabe-run">
-                    {y.runId && (y.threadUrl ? <a href={y.threadUrl}>{y.runId}</a> : y.runId)}
-                    {y.runState && <span class="badge">{y.runState}</span>}
+                  <td class="nowrap" data-testid="action-run">
+                    {row.runId && (row.threadUrl ? <a href={row.threadUrl}>{row.runId}</a> : row.runId)}
+                    {row.runState && <span class="badge">{row.runState}</span>}
                   </td>
-                  <td class="nowrap" data-testid="yonabe-pr">
-                    {y.prUrl ? <a href={y.prUrl}>#{y.prNumber ?? ""}</a> : ""}
+                  <td class="nowrap" data-testid="action-pr">
+                    {row.prUrl ? <a href={row.prUrl}>#{row.prNumber ?? ""}</a> : ""}
                   </td>
                   <td class="note-cell">
-                    {y.reason}
-                    {y.hook?.text}
+                    {row.reason}
+                    {row.hook?.text}
                   </td>
                 </tr>
               ))}

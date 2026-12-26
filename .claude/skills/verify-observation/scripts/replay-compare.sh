@@ -31,13 +31,28 @@ export_version old "$OLD_ARG"
 export_version new "$NEW_ARG"
 cat "$OUT/versions.txt"
 
-export OBSERVATION_CONFIG="$OUT/observation.config.json"
-bun -e "console.log(JSON.stringify((await import('$HERE/replay-seq.ts')).CONFIG, null, 2))" > "$OBSERVATION_CONFIG"
 SECRET="$(bun -e "console.log((await import('$HERE/replay-seq.ts')).SECRET)")"
+RUN_BRANCH_PREFIX="$(bun -e "console.log((await import('$HERE/replay-seq.ts')).RUN_BRANCH_PREFIX)")"
+# 既定のラベルの名前は版で違う。設定の label を読める版には、列が送るラベルの名前を書いた設定を渡す
+config_for() {
+  bun -e '
+const [seq, app] = process.argv.slice(1)
+const { configFor } = await import(seq)
+const { parseSettings } = await import(`${app}/lib/settings.ts`)
+let readsLabel = true
+try {
+  parseSettings(configFor(true))
+} catch (error) {
+  if (!String(error).includes(`unknown key "yonabe.label"`)) throw error
+  readsLabel = false
+}
+console.log(JSON.stringify(configFor(readsLabel), null, 2))
+' "$HERE/replay-seq.ts" "$WORK/$1"
+}
 for label in old new; do
-  : > "$OUT/$label-fake-yonabe.jsonl"
-  launch "fake_$label" "$OUT/$label-fake-yonabe.log" "$WORK" 5400 5459 bun "$HERE/fake-yonabe.ts" {port} "$OUT/$label-fake-yonabe.jsonl" || fail "5400-5459 に空きが無い"
-  await_server "fake_$label" "" 10 || fail "偽の Yonabe（${label}）を立てられない（${OUT}/${label}-fake-yonabe.log）"
+  : > "$OUT/$label-fake-action.jsonl"
+  launch "fake_$label" "$OUT/$label-fake-action.log" "$WORK" 5400 5459 bun "$HERE/fake-action.ts" {port} "$OUT/$label-fake-action.jsonl" "$RUN_BRANCH_PREFIX" || fail "5400-5459 に空きが無い"
+  await_server "fake_$label" "" 10 || fail "偽の action（${label}）を立てられない（${OUT}/${label}-fake-action.log）"
   eval "fport=\$fake_${label}_PORT"
   cat > "$WORK/$label/.env" <<EOF
 DEV_NO_AUTH=1
@@ -50,14 +65,14 @@ EOF
 done
 
 for label in old new; do
-  (cd "$WORK/$label" && bun install --frozen-lockfile > "$OUT/$label-install.log" 2>&1 && bunx void db migrate > "$OUT/$label-migrate.txt" 2>&1) &
+  (cd "$WORK/$label" && bun install --frozen-lockfile > "$OUT/$label-install.log" 2>&1 && config_for "$label" > "$OUT/$label-observation.config.json" 2> "$OUT/$label-config.log" && OBSERVATION_CONFIG="$OUT/$label-observation.config.json" bunx void db migrate > "$OUT/$label-migrate.txt" 2>&1) &
   eval "SETUP_$label=$!"
 done
-wait "$SETUP_old" || fail "元の版の bun install か void db migrate が落ちた（$OUT/old-install.log、$OUT/old-migrate.txt）"
-wait "$SETUP_new" || fail "新しい版の bun install か void db migrate が落ちた（$OUT/new-install.log、$OUT/new-migrate.txt）"
+wait "$SETUP_old" || fail "元の版の bun install、設定の用意、void db migrate のどれかが落ちた（$OUT/old-install.log、$OUT/old-config.log、$OUT/old-migrate.txt）"
+wait "$SETUP_new" || fail "新しい版の bun install、設定の用意、void db migrate のどれかが落ちた（$OUT/new-install.log、$OUT/new-config.log、$OUT/new-migrate.txt）"
 
 for label in old new; do
-  launch "dev_$label" "$OUT/$label-dev.log" "$WORK/$label" 5400 5459 bunx vite --port {port} --strictPort || fail "5400-5459 に空きが無い"
+  launch "dev_$label" "$OUT/$label-dev.log" "$WORK/$label" 5400 5459 env OBSERVATION_CONFIG="$OUT/$label-observation.config.json" bunx vite --port {port} --strictPort || fail "5400-5459 に空きが無い"
 done
 for label in old new; do
   await_server "dev_$label" "/?state=all" 90 || fail "開発サーバー（${label}）を立てられない（${OUT}/${label}-dev.log）"
@@ -72,11 +87,12 @@ drive=${PIPESTATUS[0]}
 set -e
 [ "$drive" = 3 ] && { echo "STOP: 送っている間に JST の日付が変わった。統計の窓が変わるので比べない。走らせ直す" | tee "$OUT/result.txt"; exit 3; }
 [ "$drive" = 4 ] && fail "元の版の応答が列の狙いと違う（$OUT/expect.txt）"
+[ "$drive" = 5 ] && fail "名前の対応が、前の名前と今の名前のどちらか一方に決まらない（$OUT/drive.txt）"
 [ "$drive" = 0 ] || fail "webhook か GET を送れなかった（$OUT/drive.txt）"
 
 stop_all
-bun "$HERE/replay-collect.ts" "$WORK/old" "$OUT/old-fake-yonabe.jsonl" "$OUT/old" "$START_MS" "$OUT/d1-old.sqlite" --expect || fail "元の版の D1 を読めないか、列の狙いと違う"
-bun "$HERE/replay-collect.ts" "$WORK/new" "$OUT/new-fake-yonabe.jsonl" "$OUT/new" "$START_MS" "$OUT/d1-new.sqlite" || fail "新しい版の D1 を読めない"
+bun "$HERE/replay-collect.ts" "$WORK/old" "$OUT/old-fake-action.jsonl" "$OUT/old" "$START_MS" "$OUT/d1-old.sqlite" --expect || fail "元の版の D1 を読めないか、列の狙いと違う"
+bun "$HERE/replay-collect.ts" "$WORK/new" "$OUT/new-fake-action.jsonl" "$OUT/new" "$START_MS" "$OUT/d1-new.sqlite" || fail "新しい版の D1 を読めない"
 
 SUMMARY="$(grep -E '^webhook ' "$OUT/drive.txt" | tail -1)"
 if bun "$HERE/replay-diff.ts" "$OUT/old" "$OUT/new" > "$OUT/diff.txt"; then

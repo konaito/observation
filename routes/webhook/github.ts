@@ -10,7 +10,7 @@ import type { Rejection } from "../../src/core/types"
 import { isInstallationEvent, itemKey, metaOf, parseAllowed, summarize, targetOf, transferTarget, type Meta, type Summary } from "../../src/server/github"
 import { extractLinks, linkRules, prBodyOf } from "../../src/server/links"
 import { actionVars } from "../../src/server/action-env"
-import { linkYonabePr, startYonabe, type YonabeEnv } from "../../src/server/yonabe-db"
+import { linkActionPr, startAction, type ActionEnv } from "../../src/server/action-db"
 import { acceptBeforeBody, github, type GithubEnv } from "../../src/sources/github/adapter"
 
 // D1 の1行は 2MB まで。本文を残すのはこの大きさまで
@@ -18,7 +18,7 @@ const PAYLOAD_MAX_BYTES = 900 * 1024
 // D1 の1文の束縛パラメータの上限（100）を links の列の数（6）で割った行数
 const LINKS_PER_INSERT = 16
 
-type Env = YonabeEnv & GithubEnv & { ALLOWED_ACCOUNTS?: string; DB: D1Database }
+type Env = ActionEnv & GithubEnv & { ALLOWED_ACCOUNTS?: string; DB: D1Database }
 
 export const POST = defineHandler(async (c) => {
   const env = c.env as Env
@@ -98,14 +98,14 @@ export const POST = defineHandler(async (c) => {
     console.error(`core ${deliveryId}: ${e}`)
   }
 
-  // yonabe ラベルなら Yonabe に PR を頼む。保存はもう終わっているので、ここの失敗で webhook を失敗にしない。
+  // action ラベルなら action に PR を頼む。保存はもう終わっているので、ここの失敗で webhook を失敗にしない。
   // 呼ぶのは応答の後（waitUntil）。新しく積んだ delivery だけがここに来るので、同じ delivery の再送では呼ばない
   if (s.repo && actionVars(env).url) {
     try {
-      await linkYonabePr(event, payload, s.repo, now)
-      const work = await startYonabe(env, event, payload, deliveryId, s.repo, now)
+      await linkActionPr(event, payload, s.repo, now)
+      const work = await startAction(env, event, payload, deliveryId, s.repo, now)
       if (work) {
-        const logged = work().catch((e) => console.error(`yonabe ${deliveryId}: ${e}`))
+        const logged = work().catch((e) => console.error(`action ${deliveryId}: ${e}`))
         try {
           c.executionCtx.waitUntil(logged)
         } catch {
@@ -113,7 +113,7 @@ export const POST = defineHandler(async (c) => {
         }
       }
     } catch (e) {
-      console.error(`yonabe ${deliveryId}: ${e}`)
+      console.error(`action ${deliveryId}: ${e}`)
     }
   }
   return c.json({ ok: true, stored: true, id: inserted[0].id })

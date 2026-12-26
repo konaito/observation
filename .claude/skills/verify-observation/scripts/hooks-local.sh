@@ -3,7 +3,7 @@
 # 流すのは hooks-drive.ts、判定は hooks-check.ts。判定は、偽の宛先が受けた要求、D1 の行、API の応答だけを見る。
 set -euo pipefail
 CRASHES="event-crash core-gap in-flight"
-SCENES="basic api copied-first old overlap limited failing late stop delay approval cooldown schedule chain path-secret notify watch yonabe"
+SCENES="basic api copied-first old overlap limited failing late stop delay approval cooldown schedule chain path-secret notify watch action-label"
 LAST="off"
 usage() {
   echo "usage: hooks-local.sh [--only <場面>[,<場面>…]] [版]"
@@ -48,7 +48,7 @@ cat "$OUT/versions.txt"
 APP="$WORK/app"
 
 export OBSERVATION_CONFIG="$OUT/observation.config.json"
-echo '{ "name": "observation", "allowedAccounts": ["example"], "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] } }' > "$OBSERVATION_CONFIG"
+echo '{ "name": "observation", "allowedAccounts": ["example"], "action": { "url": "https://action.example.com", "senders": ["example"] } }' > "$OBSERVATION_CONFIG"
 mkdir "$OUT/served"
 bun "$HERE/hooks-drive.ts" "$OUT" "$APP" - init
 for name in dest now; do

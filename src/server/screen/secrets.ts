@@ -5,7 +5,7 @@ import { KINDS, sourcesIn } from "../../sources/kinds"
 import { actionEnvName, actionVars, legacyNameUsed, type ActionField } from "../action-env"
 import { hookDeps } from "../hook-env"
 import { VISIBLE_ASCII } from "../judge-env"
-import { labelOf } from "../yonabe"
+import { labelOf } from "../action"
 
 export type SecretState = "present" | "absent" | "malformed"
 /** needed は無いと動かない。optional は無くても動くか、足りない名前を hookSecretStates が言う。unused は、いまの設定で使う所が無い */
@@ -77,7 +77,7 @@ function sourceSecrets(env: Env): SecretPresence[] {
 export function secretPresence(env: object): SecretPresence[] {
   const e = env as Env
   const vars = actionVars(e)
-  const yonabe = vars.url !== ""
+  const connected = vars.url !== ""
   const handedOver = vars.hook !== ""
   const label = labelOf(e)
   const actionSecret = (field: ActionField, used: boolean, uses: string, use?: SecretUse): SecretPresence => {
@@ -89,8 +89,8 @@ export function secretPresence(env: object): SecretPresence[] {
     hookSecretsPresence(e),
     ...sourceSecrets(e),
     aiKeyPresence(e),
-    ...(["clientId", "clientSecret", "token"] as const).map((field) => actionSecret(field, yonabe, handedOver ? "issueの画面でYonabeのrunとPRを読む" : `${label}ラベルと、issueの画面でrunとPRを読む`)),
-    actionSecret("model", yonabe && !handedOver, `${label}ラベルのモデル。無ければYonabeの既定`, "optional"),
+    ...(["clientId", "clientSecret", "token"] as const).map((field) => actionSecret(field, connected, handedOver ? "issueの画面でactionのrunとPRを読む" : `${label}ラベルと、issueの画面でrunとPRを読む`)),
+    actionSecret("model", connected && !handedOver, `${label}ラベルのモデル。無ければactionの既定`, "optional"),
   ]
 }
 

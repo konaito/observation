@@ -1,26 +1,26 @@
-// Yonabe に PR を頼むきっかけのラベルを repo に作る台本と、作る候補の一覧。ラベルは repo ごとに要る。
-// ラベルの名前は、設定（observation.config.json）の yonabe.label で、無ければ yonabe。
+// action に PR を頼むきっかけのラベルを repo に作る台本と、作る候補の一覧。ラベルは repo ごとに要る。
+// ラベルの名前は、設定（observation.config.json）の action.label で、無ければ action。
 //
-//   bun scripts/yonabe-label.ts --list [--limit N]     候補: App が見えている repo のうち、アーカイブされておらず issue が使えるもの。
+//   bun scripts/action-label.ts --list [--limit N]     候補: App が見えている repo のうち、アーカイブされておらず issue が使えるもの。
 //                                                     push の新しい順に N 件（既定 30）。ラベルが既にあるかも出す。何も書かない
-//   bun scripts/yonabe-label.ts <owner/repo> ...       ラベルを作る。既にある repo は上書きせずに飛ばす
+//   bun scripts/action-label.ts <owner/repo> ...       ラベルを作る。既にある repo は上書きせずに飛ばす
 //
 // 一覧は GitHub App の installation token（scripts/lib/github-app.ts の環境変数）で読む。App には書き込みの権限が無いので、ラベルは自分の gh の認証で作る。
-// Yonabe の API は repo の owner ごとに GitHub のトークンが要る。Yonabe の画面でその owner のトークンを足すまで 422 で断られる。
-import { allowedAccounts, yonabeLabel } from "./lib/config"
+// action の API は repo の owner ごとに GitHub のトークンが要る。action の画面でその owner のトークンを足すまで 422 で断られる。
+import { allowedAccounts, actionLabel } from "./lib/config"
 import { appJwt, ghList, installationToken, installations } from "./lib/github-app"
 
 const COLOR = "5319e7"
-const DESCRIPTION = "付けると Yonabe が PR を出す（observation）"
+const DESCRIPTION = "付けると action が PR を出す（observation）"
 
 const args = process.argv.slice(2)
 const listing = args[0] === "--list"
 const targets = args.filter((a) => !a.startsWith("--"))
 if (!listing && (targets.length === 0 || targets.some((t) => !/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(t)))) {
-  console.error("usage: bun scripts/yonabe-label.ts --list [--limit N] | <owner/repo> ...")
+  console.error("usage: bun scripts/action-label.ts --list [--limit N] | <owner/repo> ...")
   process.exit(2)
 }
-const LABEL = yonabeLabel()
+const LABEL = actionLabel()
 const LABEL_PATH = encodeURIComponent(LABEL)
 
 if (listing) {

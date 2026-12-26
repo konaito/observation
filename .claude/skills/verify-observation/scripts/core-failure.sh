@@ -4,7 +4,7 @@ case "${1:-}" in
   -h | --help)
     echo "usage: core-failure.sh [元の版]"
     echo "  この作業ツリーに observation_events を消すマイグレーションを足した版を作り、replay-compare.sh で元の版と比べる"
-    echo "  Core の書き込みが毎回失敗しても、応答、画面、API、既存の6表、Yonabe への要求が元の版と同じことを見る。元の版の既定は f89be27"
+    echo "  Core の書き込みが毎回失敗しても、応答、画面、API、既存の6表、action への要求が元の版と同じことを見る。元の版の既定は f89be27"
     exit 0
     ;;
 esac
