@@ -3,13 +3,24 @@
 # 条件（他人のラベル、別のラベル、大文字のラベル、閉じた issue、許可していないアカウント、再送、付け直し）と応答（401、409、422、429、5xx、時間切れ）ごとに
 # 署名つきの issues.labeled を送る。偽の Yonabe が受けた回数、D1 の yonabe_requests の行、/item の [data-testid=yonabe] の行で判定する。
 # --label <名前> を渡すと、設定の yonabe.label をその名前にして同じ場合を送り、yonabe という名前のラベルが何も起こさないことも見る。
-# 使い方: .claude/skills/verify-observation/scripts/yonabe-local.sh [--label <名前>]
+# --names で、設定の節、変数と secret、run のブランチの接頭辞を、新旧のどちらの名前にするかを選ぶ。
+#   yonabe（既定）: 全部が前の名前。action: 全部が新しい名前。mixed: 節と変数とブランチは新しい名前で、secret だけ前の名前
+# 使い方: .claude/skills/verify-observation/scripts/yonabe-local.sh [--label <名前>] [--names yonabe|action|mixed]
 set -euo pipefail
 LABEL="yonabe"
-case "${1:-}" in
-  "") ;;
-  --label) [ $# -eq 2 ] && [ -n "$2" ] || { echo "usage: yonabe-local.sh [--label <名前>]" >&2; exit 2; }; LABEL="$2" ;;
-  *) echo "usage: yonabe-local.sh [--label <名前>]" >&2; exit 2 ;;
+NAMES="yonabe"
+usage() { echo "usage: yonabe-local.sh [--label <名前>] [--names yonabe|action|mixed]" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --label) [ -n "${2:-}" ] || usage; LABEL="$2"; shift 2 ;;
+    --names) case "${2:-}" in yonabe|action|mixed) NAMES="$2" ;; *) usage ;; esac; shift 2 ;;
+    *) usage ;;
+  esac
+done
+case "$NAMES" in
+  yonabe) SECTION=yonabe; VAR=YONABE; SECRET_VAR=YONABE; BRANCH_PREFIX=yonabe ;;
+  action) SECTION=action; VAR=ACTION; SECRET_VAR=ACTION; BRANCH_PREFIX=action ;;
+  mixed) SECTION=action; VAR=ACTION; SECRET_VAR=YONABE; BRANCH_PREFIX=action ;;
 esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
@@ -20,17 +31,20 @@ OUT="$(evidence_dir yonabe-local)"
 cd "$REPO"
 # 自分の observation.config.json があってもなくても同じ値で確かめるため、例の設定ファイルを使わせる。--label のときは、例の yonabe.label だけを変えた写しを使わせる
 export OBSERVATION_CONFIG="$REPO/observation.config.example.json"
-if [ "$LABEL" != yonabe ]; then
+if [ "$LABEL" != yonabe ] || [ "$SECTION" != yonabe ]; then
   export OBSERVATION_CONFIG="$OUT/observation.config.json"
-  python3 - "$REPO/observation.config.example.json" "$OBSERVATION_CONFIG" "$LABEL" <<'PY'
+  python3 - "$REPO/observation.config.example.json" "$OBSERVATION_CONFIG" "$LABEL" "$SECTION" <<'PY'
 import json, sys
-src, dst, label = sys.argv[1:4]
+src, dst, label, section = sys.argv[1:5]
 config = json.load(open(src))
 config["yonabe"]["label"] = label
+if section != "yonabe":
+    config = {section if key == "yonabe" else key: value for key, value in config.items()}
 json.dump(config, open(dst, "w"), ensure_ascii=False, indent=2)
 PY
 fi
 echo "$LABEL" > "$OUT/label.txt"
+echo "$NAMES 節=$SECTION 変数=${VAR}_ secret=${SECRET_VAR}_ ブランチ=$BRANCH_PREFIX/" > "$OUT/names.txt"
 KIDS_UNDER="$REPO"
 CREATED_ENV=0
 cleanup() {
@@ -46,17 +60,17 @@ lock_worktree
 # .env は検証用に作り、終わりに消す。.env が既にあれば上書きしない
 [ -f .env ] && fail ".env がある。YONABE_URL を偽の Yonabe に向けられないので、退けてから走らせる"
 LOG="$OUT/fake-yonabe.jsonl"; : > "$LOG"
-launch fake "$OUT/fake.log" "$REPO" 5341 5360 bun "$HERE/fake-yonabe.ts" {port} "$LOG" || fail "5341-5360 に空きが無い"
+launch fake "$OUT/fake.log" "$REPO" 5341 5360 bun "$HERE/fake-yonabe.ts" {port} "$LOG" "$BRANCH_PREFIX" || fail "5341-5360 に空きが無い"
 await_server fake "" 10 || fail "偽の Yonabe を立てられない（$OUT/fake.log）"
 SECRET="local-test-secret"
 CREATED_ENV=1
 cat > .env <<EOF
 DEV_NO_AUTH=1
 GITHUB_WEBHOOK_SECRET=$SECRET
-YONABE_URL=http://127.0.0.1:$fake_PORT
-YONABE_ACCESS_CLIENT_ID=fake-client.access
-YONABE_ACCESS_CLIENT_SECRET=fake-secret
-YONABE_API_TOKEN=yon_fake
+${VAR}_URL=http://127.0.0.1:$fake_PORT
+${SECRET_VAR}_ACCESS_CLIENT_ID=fake-client.access
+${SECRET_VAR}_ACCESS_CLIENT_SECRET=fake-secret
+${SECRET_VAR}_API_TOKEN=yon_fake
 EOF
 
 bun install --frozen-lockfile >/dev/null
@@ -142,5 +156,5 @@ for m in accept sender label upper default closed s401 s409 s422 s429 s500 s503 
 done
 bunx void db execute --json "SELECT delivery_id, outcome, http_status, run_id, run_state, pr_number, pr_url FROM yonabe_requests WHERE delivery_id LIKE '$RUN-%' ORDER BY delivery_id" > "$OUT/d1-yonabe-after.json" 2>&1
 
-if ! bun "$HERE/yonabe-check.ts" "$RUN" "$OUT" "$LOG" "$LABEL" | tee "$OUT/check.txt"; then fail "yonabe-check が落ちた（$OUT/check.txt）"; fi
-echo "PASS yonabe-local ${RUN}（ラベル ${LABEL}）" | tee "$OUT/result.txt"
+if ! bun "$HERE/yonabe-check.ts" "$RUN" "$OUT" "$LOG" "$LABEL" "$BRANCH_PREFIX" | tee "$OUT/check.txt"; then fail "yonabe-check が落ちた（$OUT/check.txt）"; fi
+echo "PASS yonabe-local ${RUN}（ラベル ${LABEL}、名前 ${NAMES}）" | tee "$OUT/result.txt"

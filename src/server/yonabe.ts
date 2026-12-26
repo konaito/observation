@@ -9,6 +9,7 @@
 // - webhook の応答の後に waitUntil で呼ぶ。waitUntil は応答から約30秒で切れるので、3回の時間切れと待ちの合計を30秒より短くする
 
 import { masker } from "../core/hooks/template"
+import { actionVars } from "./action-env"
 import { splitList } from "./repos"
 
 export const DEFAULT_LABEL = "yonabe"
@@ -33,8 +34,8 @@ export function parseSenders(list: string | undefined): Set<string> {
   return new Set(splitList(list).map((s) => s.toLowerCase()))
 }
 
-export function labelOf(env: { YONABE_LABEL?: string }): string {
-  return env.YONABE_LABEL || DEFAULT_LABEL
+export function labelOf(env: object): string {
+  return actionVars(env).label || DEFAULT_LABEL
 }
 
 // label のラベルが付いた delivery かを見る。関係のない delivery は null。付いたが頼まないもの（他人が付けた、閉じた issue）は skip
@@ -192,17 +193,21 @@ export async function readRun(cfg: YonabeConfig, runId: string, f: FetchLike): P
 
 export const ACTIVE_RUN_STATES = ["queued", "starting", "running"]
 
-export function configOf(env: { YONABE_URL?: string; YONABE_ACCESS_CLIENT_ID?: string; YONABE_ACCESS_CLIENT_SECRET?: string; YONABE_API_TOKEN?: string; YONABE_MODEL?: string }): YonabeConfig | null {
-  if (!env.YONABE_URL || !env.YONABE_ACCESS_CLIENT_ID || !env.YONABE_ACCESS_CLIENT_SECRET || !env.YONABE_API_TOKEN) return null
-  const model = env.YONABE_MODEL?.trim()
-  return { baseUrl: env.YONABE_URL, clientId: env.YONABE_ACCESS_CLIENT_ID, clientSecret: env.YONABE_ACCESS_CLIENT_SECRET, token: env.YONABE_API_TOKEN, ...(model ? { model } : {}) }
+export function configOf(env: object): YonabeConfig | null {
+  const { url, clientId, clientSecret, token, model: given } = actionVars(env)
+  if (!url || !clientId || !clientSecret || !token) return null
+  const model = given.trim()
+  return { baseUrl: url, clientId, clientSecret, token, ...(model ? { model } : {}) }
 }
 
-// Yonabe の run のブランチ（yonabe/issue-<N>-<6文字>）。PR の head.ref がこれなら run に結ぶ
+// 前の名前の頃に始めた run の PR も結ぶため、前の接頭辞も残す
+const RUN_BRANCH_PREFIXES = ["action/", "yonabe/"]
+
+// run のブランチ（action/issue-<N>-<6文字>）。PR の head.ref がこれなら run に結ぶ
 export function yonabeBranchOf(event: string, payload: Obj): { branch: string; number: number; url: string | null } | null {
   if (event !== "pull_request") return null
   const pr = payload.pull_request
   const ref = pr?.head?.ref
-  if (typeof ref !== "string" || !ref.startsWith("yonabe/") || typeof pr.number !== "number") return null
+  if (typeof ref !== "string" || !RUN_BRANCH_PREFIXES.some((prefix) => ref.startsWith(prefix)) || typeof pr.number !== "number") return null
   return { branch: ref, number: pr.number, url: typeof pr.html_url === "string" ? pr.html_url : null }
 }

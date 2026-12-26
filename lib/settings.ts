@@ -34,13 +34,9 @@ export type Settings = {
   /** webhook を積む GitHub のアカウント。GitHub App を public にすると誰でもインストールできるので、ここに無いものは積まない */
   allowedAccounts: string[]
   /** ラベルで PR を頼む先と、頼める人。無ければラベルに何もしない */
-  yonabe?: {
-    url: string
-    senders: string[]
-    label?: string
-    /** そのラベルを受け持つ Hook の id。書くと、受け口は Yonabe を呼ばない */
-    hook?: string
-  }
+  action?: ActionSetting
+  /** action の前の名前。前から書いてある導入先のために読む。action と両方は書けない */
+  yonabe?: ActionSetting
   /** 改名した repo。D1 には stored で積み、画面と API は shown で返す */
   repoAliases?: { stored: string; shown: string }[]
   links?: {
@@ -63,6 +59,14 @@ export type Settings = {
   ai?: AiSetting
 }
 
+export type ActionSetting = {
+  url: string
+  senders: string[]
+  label?: string
+  /** そのラベルを受け持つ Hook の id。書くと、受け口は頼む先を呼ばない */
+  hook?: string
+}
+
 export type Watch = {
   id: string
   target: string
@@ -77,6 +81,7 @@ export type Watch = {
 /** 設定ファイルが無いときの値。手元の開発とテストとビルドのためのもので、公開先は持たない。example は test/fixtures の送り主 */
 export const LOCAL_SETTINGS: Settings = { name: "observation", allowedAccounts: ["example"] }
 const NOTIFY_KINDS: readonly Notify["kind"][] = ["discord"]
+const ACTION_KEYS = ["action", "yonabe"] as const
 
 // Discord は user-agent に呼び手の URL を求める（https://discord.com/developers/docs/reference#user-agent）
 const siteOf = (s: Settings): { site?: string } =>
@@ -186,7 +191,7 @@ function checkAi(value: unknown): void {
 }
 
 export function parseSettings(input: unknown): Settings {
-  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "yonabe", "repoAliases", "links", "targets", "notify", "watches", "sources", "ai"])
+  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "action", "yonabe", "repoAliases", "links", "targets", "notify", "watches", "sources", "ai"])
   text(s.name, "name", /^[a-z]([a-z0-9-]{0,52}[a-z0-9])?$/, "1-54 lowercase letters, digits or hyphens, starting with a letter")
   list(s.allowedAccounts, "allowedAccounts", LOGIN, "a GitHub user or organization name", 1)
   if (s.accountId !== undefined) text(s.accountId, "accountId", /^[0-9a-f]{32}$/, "32 hex characters")
@@ -227,12 +232,14 @@ export function parseSettings(input: unknown): Settings {
       }
     }
   }
-  if (s.yonabe !== undefined) {
-    const y = object(s.yonabe, "yonabe", ["url", "senders", "label", "hook"])
-    text(y.url, "yonabe.url", /^https:\/\/[^\s/?#]+\/?$/, "like https://yonabe.example.com")
-    list(y.senders, "yonabe.senders", SENDER, "a GitHub user name", 1)
-    if (y.label !== undefined) text(y.label, "yonabe.label", LABEL, "a label name of 1-50 characters, with no space at either end and no line break or control character")
-    if (y.hook !== undefined) text(y.hook, "yonabe.hook", HOOK_ID, "the id of a hook, like h_0123456789ab")
+  if (s.action !== undefined && s.yonabe !== undefined) fail('"yonabe" is the former name of "action": write "action" only')
+  for (const key of ACTION_KEYS) {
+    if (s[key] === undefined) continue
+    const a = object(s[key], key, ["url", "senders", "label", "hook"])
+    text(a.url, `${key}.url`, /^https:\/\/[^\s/?#]+\/?$/, `like https://${key}.example.com`)
+    list(a.senders, `${key}.senders`, SENDER, "a GitHub user name", 1)
+    if (a.label !== undefined) text(a.label, `${key}.label`, LABEL, "a label name of 1-50 characters, with no space at either end and no line break or control character")
+    if (a.hook !== undefined) text(a.hook, `${key}.hook`, HOOK_ID, "the id of a hook, like h_0123456789ab")
   }
   if (s.repoAliases !== undefined) {
     if (!Array.isArray(s.repoAliases)) fail("repoAliases must be an array")
@@ -303,6 +310,8 @@ export function readSettings(): Settings | null {
 /** Access の値がそろうまでは、workers.dev にも独自ドメインにも出さない。プレビューの URL は、いつも出さない */
 export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
   const open = s.access !== undefined
+  // 前の名前の節で書いた導入先には、変数も前の名前で渡す。導入先が変数を名前で検査していても、節を書き換えるまで何も変わらない
+  const [actionPrefix, action] = s.yonabe !== undefined && s.action === undefined ? (["YONABE", s.yonabe] as const) : (["ACTION", s.action] as const)
   return {
     worker: {
       compatibility_date: "2026-11-01",
@@ -315,10 +324,10 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         ACCESS_HOOK_CLIENT_IDS: (s.access?.hookClientIds ?? []).join(","),
         ACCESS_EVENT_CLIENTS: (s.access?.eventClients ?? []).map((e) => `${e.clientId}=${e.source}`).join(","),
         ALLOWED_ACCOUNTS: s.allowedAccounts.join(","),
-        YONABE_URL: s.yonabe?.url ?? "",
-        YONABE_SENDERS: (s.yonabe?.senders ?? []).join(","),
-        YONABE_LABEL: s.yonabe?.label ?? "",
-        YONABE_HOOK: s.yonabe?.hook ?? "",
+        [`${actionPrefix}_URL`]: action?.url ?? "",
+        [`${actionPrefix}_SENDERS`]: (action?.senders ?? []).join(","),
+        [`${actionPrefix}_LABEL`]: action?.label ?? "",
+        [`${actionPrefix}_HOOK`]: action?.hook ?? "",
         REPO_ALIASES: (s.repoAliases ?? []).map((a) => `${a.stored}=${a.shown}`).join(","),
         DEFAULT_ISSUE_REPO: s.links?.defaultIssueRepo ?? "",
         BARE_REF_REPOS: (s.links?.bareRefRepos ?? []).join(","),

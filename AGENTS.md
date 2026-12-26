@@ -17,7 +17,8 @@
 - Source を問わない処理（Core）は `src/core/` に、Source ごとの処理は `src/sources/<id>/` に置く。`src/core/` には Source の名前を書かず、`src/sources/` と `src/server/` を import しない。設計は docs/design/phase-1-core.md、docs/design/phase-2-hooks.md、docs/design/phase-3-executions.md、docs/design/phase-4-sources.md にある
 - Source を足すときは docs/adding-a-source.ja.md に従う。登録は `src/sources/registry.ts` の `POLLING` か `WEBHOOKS` の表に1行足す
 - 表を変えたら `bunx void db generate` で作ったマイグレーションを同じ PR でコミットする。`db/migrations/` の既存のファイルは、導入先の D1 に適用済みなので、名前も中身も変えない
-- Worker の vars、secret、D1 の binding（`DB`）の名前は、導入先が使っているので変えない
+- Worker の vars と secret の名前は、導入先が使っている。変えるときは、新しい名前を先に読み、無ければ前の名前を読む版を先に出す。前の名前を外すのは、別の PR にする
+- D1 の binding（`DB`）の名前は変えない
 - 画面の色は `src/server/layout.tsx` の `:root` のトークンだけを使う
 - コメントには、外の仕様や過去の事故など、コードから読めない理由だけを書く
 

@@ -8,6 +8,7 @@ import { createHook, updateHook } from "../../src/core/hooks/store"
 import { costCeiling } from "../../src/core/judge"
 import type { HookDefinition } from "../../src/core/hooks/types"
 import { secretPresence } from "../../src/server/screen/secrets"
+import { LEGACY_ENV_NAMES } from "../../src/server/action-env"
 import { ENABLED_HOOKS } from "../../src/server/screen/settings"
 import { migratedDatabase, sqliteExecutor } from "../helpers/sqlite"
 import { elementsIn, screenApp, shapeOf, type Element } from "./helpers"
@@ -25,7 +26,7 @@ const SETTINGS: Settings = {
     eventClients: [{ clientId: CLIENTS[3], source: "ci" }],
     mcp: { aud: "1".repeat(64), proposers: ["owner@example.com", CLIENTS[4]] },
   },
-  yonabe: { url: "https://yonabe.example.com", senders: ["example"] },
+  action: { url: "https://action.example.com", senders: ["example"] },
   targets: { notify: { origin: "https://notify.example.com" }, guarded: { origin: "https://guarded.example.com", approval: true } },
   watches: [{ id: "status", target: "notify", path: "/watched-path.json", headers: { authorization: "Bearer {{secret.watchKey}}" } }],
   sources: [
@@ -45,10 +46,10 @@ function secretsOf(seed: string, length = 24): Record<string, string> {
   const value = () => new Bun.CryptoHasher("sha512").update(`${seed}${(made += 1)}`).digest("base64").slice(0, length)
   return {
     GITHUB_WEBHOOK_SECRET: value(),
-    YONABE_ACCESS_CLIENT_ID: value(),
-    YONABE_ACCESS_CLIENT_SECRET: value(),
-    YONABE_API_TOKEN: value(),
-    YONABE_MODEL: value(),
+    ACTION_ACCESS_CLIENT_ID: value(),
+    ACTION_ACCESS_CLIENT_SECRET: value(),
+    ACTION_API_TOKEN: value(),
+    ACTION_MODEL: value(),
     HOOK_SECRETS: JSON.stringify({ notify: { token: value(), watchKey: value() }, guarded: { token: value() } }),
     SOURCE_GOOGLE: JSON.stringify({ default: { clientId: value(), clientSecret: value(), refreshToken: value() }, second: { clientId: value(), clientSecret: value(), refreshToken: value() } }),
     SOURCE_SLACK: JSON.stringify({ default: { signingSecret: value() } }),
@@ -132,7 +133,8 @@ describe("秘密の値を出さない", () => {
   test("env.ts の secret を1つも落とさず、知らない名前を足していない", () => {
     const names = [...readFileSync(join(import.meta.dir, "../../env.ts"), "utf8").matchAll(/^ {2}([A-Z][A-Z0-9_]*): string\(\)/gm)].map(([, name]) => name)
     expect(names.length).toBeGreaterThan(5)
-    expect(secretPresence({}).map(({ name }) => name).sort()).toEqual(names.sort())
+    expect([...secretPresence({}).map(({ name }) => name), ...LEGACY_ENV_NAMES.filter((name) => names.includes(name))].sort()).toEqual(names.sort())
+    expect(LEGACY_ENV_NAMES.filter((name) => names.includes(name))).toHaveLength(4)
   })
 })
 
@@ -227,22 +229,55 @@ describe("足りないもの", () => {
       expect([wrong, status, missingIn(html)]).toEqual([wrong, 200, ["secret SOURCE_SLACK malformed"]])
     }
   })
-  test("Yonabe の値の使い道は、設定したラベル名で出す。YONABE_LABEL が空か無ければ yonabe", () => {
-    const usesOf = (env: Record<string, unknown>) => secretPresence(env).filter(({ name }) => ["YONABE_API_TOKEN", "YONABE_MODEL"].includes(name)).flatMap(({ uses }) => uses)
+  test("Yonabe の値の使い道は、設定したラベル名で出す。ACTION_LABEL が空か無ければ yonabe", () => {
+    const usesOf = (env: Record<string, unknown>) => secretPresence(env).filter(({ name }) => ["ACTION_API_TOKEN", "ACTION_MODEL"].includes(name)).flatMap(({ uses }) => uses)
     const standard = ["yonabeラベルと、issueの画面でrunとPRを読む", "yonabeラベルのモデル。無ければYonabeの既定"]
-    expect([usesOf(FULL), usesOf({ ...FULL, YONABE_LABEL: "" })]).toEqual([standard, standard])
-    expect(usesOf({ ...FULL, YONABE_LABEL: "acme-bot" })).toEqual(["acme-botラベルと、issueの画面でrunとPRを読む", "acme-botラベルのモデル。無ければYonabeの既定"])
+    expect([usesOf(FULL), usesOf({ ...FULL, ACTION_LABEL: "" })]).toEqual([standard, standard])
+    expect(usesOf({ ...FULL, ACTION_LABEL: "acme-bot" })).toEqual(["acme-botラベルと、issueの画面でrunとPRを読む", "acme-botラベルのモデル。無ければYonabeの既定"])
   })
   test("Yonabe の値は、URL があれば、ラベルを Hook に任せていても要る。/item が run と PR を読む。モデルは無くてもよい。AI の鍵は、設定の ai があるときだけ要る", async () => {
-    const without = { ...FULL, YONABE_ACCESS_CLIENT_ID: undefined, YONABE_ACCESS_CLIENT_SECRET: undefined, YONABE_API_TOKEN: undefined, YONABE_MODEL: undefined, AI_API_KEY: undefined }
-    const yonabe = ["YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN"].map((name) => `secret ${name} absent`)
+    const without = { ...FULL, ACTION_ACCESS_CLIENT_ID: undefined, ACTION_ACCESS_CLIENT_SECRET: undefined, ACTION_API_TOKEN: undefined, ACTION_MODEL: undefined, AI_API_KEY: undefined }
+    const yonabe = ["ACTION_ACCESS_CLIENT_ID", "ACTION_ACCESS_CLIENT_SECRET", "ACTION_API_TOKEN"].map((name) => `secret ${name} absent`)
     expect(missingIn((await open(without)).html)).toEqual(["secret AI_API_KEY absent", ...yonabe])
     expect(missingIn((await open({ ...without, AI_SETTINGS: "" })).html)).toEqual(yonabe)
-    const handedOver = { AI_SETTINGS: "", YONABE_HOOK: "h_0123456789ab" }
+    const handedOver = { AI_SETTINGS: "", ACTION_HOOK: "h_0123456789ab" }
     expect(missingIn((await open({ ...without, ...handedOver })).html)).toEqual(yonabe)
     const useOf = async (env: Record<string, unknown>, name: string) => rowOf((await open(env)).html, "data-secret", name)?.["data-use"]
-    expect([await useOf({ ...FULL, ...handedOver }, "YONABE_API_TOKEN"), await useOf({ ...FULL, ...handedOver }, "YONABE_MODEL"), await useOf(FULL, "YONABE_MODEL")]).toEqual(["needed", "unused", "optional"])
-    expect(missingIn((await open({ ...without, AI_SETTINGS: "", YONABE_URL: "" })).html)).toEqual([])
+    expect([await useOf({ ...FULL, ...handedOver }, "ACTION_API_TOKEN"), await useOf({ ...FULL, ...handedOver }, "ACTION_MODEL"), await useOf(FULL, "ACTION_MODEL")]).toEqual(["needed", "unused", "optional"])
+    expect(missingIn((await open({ ...without, AI_SETTINGS: "", ACTION_URL: "" })).html)).toEqual([])
+  })
+})
+
+describe("前の名前（YONABE_…）で入っている値", () => {
+  const SECRET_NAMES = ["ACTION_ACCESS_CLIENT_ID", "ACTION_ACCESS_CLIENT_SECRET", "ACTION_API_TOKEN", "ACTION_MODEL"]
+  const former = (env: Record<string, unknown>) => Object.fromEntries(Object.entries(env).map(([name, value]) => [name.replace(/^ACTION_/, "YONABE_"), value]))
+  const legacyOf = async (env: Record<string, unknown>) => {
+    const { html } = await open(env)
+    return SECRET_NAMES.map((name) => [rowOf(html, "data-secret", name)?.["data-state"], rowOf(html, "data-secret", name)?.["data-legacy"]])
+  }
+  test("変数も secret も前の名前だけの導入先は、足りないものが無い。行は新しい名前で出て、入っている前の名前と入れ直し方を言う", async () => {
+    const env = former(FULL)
+    expect(Object.keys(env).filter((name) => name.startsWith("ACTION_"))).toEqual([])
+    const { html } = await open(env)
+    expect(missingIn(html)).toEqual([])
+    expect(await legacyOf(env)).toEqual([["present", "YONABE_ACCESS_CLIENT_ID"], ["present", "YONABE_ACCESS_CLIENT_SECRET"], ["present", "YONABE_API_TOKEN"], ["present", "YONABE_MODEL"]])
+    expect(html).toContain("前の名前のYONABE_API_TOKENで入っている。<code>bunx void secret put ACTION_API_TOKEN</code>で入れ直す")
+    expect(leaksOf(html, valuesIn(secretsOf("a")))).toEqual([])
+  })
+  test("新しい名前で入れた値には、前の名前を出さない。両方あるときも出さない", async () => {
+    expect(await legacyOf(FULL)).toEqual(SECRET_NAMES.map(() => ["present", undefined]))
+    expect(await legacyOf({ ...former(FULL), ...FULL })).toEqual(SECRET_NAMES.map(() => ["present", undefined]))
+    expect((await open(FULL)).html).not.toContain("前の名前の")
+  })
+  test("設定の節だけを action に書き換え、secret は前の名前のままでも、足りないものは無い。1つだけ入れ直した途中でも同じ", async () => {
+    const oldSecrets = Object.fromEntries(Object.entries(former(FULL)).filter(([name]) => SECRET_NAMES.some((s) => name === s.replace("ACTION_", "YONABE_"))))
+    const newVars = Object.fromEntries(Object.entries(FULL).filter(([name]) => !SECRET_NAMES.includes(name)))
+    expect(missingIn((await open({ ...newVars, ...oldSecrets })).html)).toEqual([])
+    expect(await legacyOf({ ...newVars, ...oldSecrets, ACTION_API_TOKEN: FULL.ACTION_API_TOKEN })).toEqual([["present", "YONABE_ACCESS_CLIENT_ID"], ["present", "YONABE_ACCESS_CLIENT_SECRET"], ["present", undefined], ["present", "YONABE_MODEL"]])
+  })
+  test("どちらの名前にも無ければ、新しい名前で足りないと言う", async () => {
+    const without = Object.fromEntries(Object.entries(FULL).filter(([name]) => !SECRET_NAMES.includes(name)))
+    expect(missingIn((await open({ ...without, AI_API_KEY: FULL.AI_API_KEY })).html)).toEqual(["ACTION_ACCESS_CLIENT_ID", "ACTION_ACCESS_CLIENT_SECRET", "ACTION_API_TOKEN"].map((name) => `secret ${name} absent`))
   })
 })
 

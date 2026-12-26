@@ -1,11 +1,11 @@
 // 偽の Yonabe（POST /api/runs、POST /api/runs/:id/messages、GET /api/runs、GET /api/runs/:id）。yonabe-local.sh と executions-local.sh が、手元の開発サーバーの YONABE_URL や HOOK_TARGETS に向ける。
 // 応え方は送られた repo の名前の最後の「-」の後で決める（example/yb-<RUN>-s429 なら 429）。受けた要求は1行1件の JSON で LOG に追記する。
-// 使い方: bun fake-yonabe.ts <port> <log.jsonl>
+// 使い方: bun fake-yonabe.ts <port> <log.jsonl> [run のブランチの接頭辞。既定は yonabe]
 import { appendFileSync } from "node:fs"
 
-const [portArg, log] = process.argv.slice(2)
+const [portArg, log, branchPrefix = "yonabe"] = process.argv.slice(2)
 if (!portArg || !log) {
-  console.error("usage: bun fake-yonabe.ts <port> <log.jsonl>")
+  console.error("usage: bun fake-yonabe.ts <port> <log.jsonl> [branch prefix]")
   process.exit(2)
 }
 const byKey = new Map<string, any>()
@@ -26,7 +26,7 @@ function advance(run: any) {
 function newRun(repo: string, issue: number) {
   seq++
   const id = `r_fake${String(seq).padStart(4, "0")}`
-  const run = { id, repo, issue, state: "queued", branch: `yonabe/issue-${issue}-${id.slice(-6)}`, threadUrl: `http://fake.invalid/threads/x/${id}`, prNumber: null, prUrl: null, error: null }
+  const run = { id, repo, issue, state: "queued", branch: `${branchPrefix}/issue-${issue}-${id.slice(-6)}`, threadUrl: `http://fake.invalid/threads/x/${id}`, prNumber: null, prUrl: null, error: null }
   runs.set(id, run)
   return run
 }

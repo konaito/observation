@@ -25,6 +25,7 @@ GitHub（スマホでも）で、ラベル（既定は `yonabe`）を作った r
 
 - `scripts/yonabe-local.sh`。偽の Yonabe（`scripts/fake-yonabe.ts`）を立て、`.env` の `YONABE_URL` をそこへ向ける。repo の名前の最後（`-s429`、`-hang` など）で偽の Yonabe の応え方を選ぶ。判定は `scripts/yonabe-check.ts`
 - 設定したラベル名は `scripts/yonabe-local.sh --label acme-bot`。設定ファイル、vars、受け口、`/item` を通して、その名前のラベルで行ができ、`yonabe` という名前のラベルで何も起きないのを見る
+- 新しい名前（設定の節 `action`、変数と secret の `ACTION_…`、run のブランチの `action/`）は `scripts/yonabe-local.sh --names action`。節と変数だけを新しい名前にし、secret を前の名前のまま残した導入先は `--names mixed`。名前は `src/server/action-env.ts` が新しいほうから読み、空のときだけ前の名前を読む。設定の節は `lib/settings.ts` がどちらか一方だけを受け、書いた節の名前で vars を出す
 - ラベル: `bun scripts/yonabe-label.ts --list` で候補、`bun scripts/yonabe-label.ts <owner/repo>` で作る。どちらも設定のラベル名で動く。本物の GitHub に書くので台本では流さず、`test/yonabe-label.test.ts` が偽の `gh` と偽の GitHub で見る
 - `yonabe.hook` があるときの受け口と `/item` の写し方は `test/yonabe-hook.test.ts`。`void/db` を bun:sqlite の drizzle に差し替え、7.3の表の行ごとに実行の行を直接書いて見る
 - `yonabe.hook` に移す手順と戻す手順は、`scripts/executions-local.sh --only move`。受け口、Hook、`/item` を通して、ラベルごとに run が1つなのを見る。`--label acme-bot` を足すと、設定、送るラベル、Hook の条件の値をその名前にして同じ判定をする

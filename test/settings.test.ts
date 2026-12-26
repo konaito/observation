@@ -124,12 +124,37 @@ test("yonabe.label は前後に空白が無く、改行と制御文字を含ま�
   for (const label of ["", " ", " acme-bot", "acme-bot ", "acme\nbot", "acme-bot\n", "acme\tbot", "acme\u0000bot", "acme\u2028bot", "a".repeat(51), 1, null, true, ["acme-bot"]]) expect(() => parseSettings({ ...base, yonabe: { ...yonabe, label } })).toThrow("yonabe.label must be a label name of 1-50 characters")
   for (const label of ["acme-bot", "Acme-Bot", "a", "ai: fix", "area/pr", "help wanted", "頼む", "a".repeat(50)]) expect(voidConfig(parseSettings({ ...base, yonabe: { ...yonabe, label } })).worker?.vars).toMatchObject({ YONABE_LABEL: label })
   expect(voidConfig(parseSettings({ ...base, yonabe })).worker?.vars).toMatchObject({ YONABE_LABEL: "" })
-  expect(voidConfig(parseSettings(base)).worker?.vars).toMatchObject({ YONABE_LABEL: "" })
+  expect(voidConfig(parseSettings(base)).worker?.vars).toMatchObject({ ACTION_LABEL: "" })
 })
 test("yonabe.hook は Hook の id だけを受け、vars の YONABE_HOOK に渡す", () => {
   const yonabe = { url: "https://yonabe.example.com", senders: ["example"] }
   for (const hook of ["", "h_", "h_0123456789a", "h_0123456789abc", "h_0123456789AB", "0123456789abcd", "h_0123456789ab\n", "h_0123456789ab:1", 1, null, true]) expect(() => parseSettings({ ...base, yonabe: { ...yonabe, hook } })).toThrow("yonabe.hook must be the id of a hook")
   expect(voidConfig({ ...base, yonabe: { ...yonabe, hook: "h_0123456789ab" } }).worker?.vars).toMatchObject({ YONABE_URL: yonabe.url, YONABE_SENDERS: "example", YONABE_HOOK: "h_0123456789ab" })
+})
+test("action は yonabe と同じ形を受け、vars を ACTION_ の名前で渡す。前の名前の yonabe で書いた設定は、vars も前の名前のまま渡す", () => {
+  const { yonabe, ...rest } = example()
+  const [renamed, former] = [voidConfig(parseSettings({ ...rest, action: yonabe })).worker?.vars, voidConfig(parseSettings({ ...rest, yonabe })).worker?.vars] as Record<string, string>[]
+  const named = (vars: Record<string, string>, prefix: string) => Object.keys(vars).filter((name) => name.startsWith(prefix))
+  expect([named(renamed, "ACTION_"), named(renamed, "YONABE_")]).toEqual([["ACTION_URL", "ACTION_SENDERS", "ACTION_LABEL", "ACTION_HOOK"], []])
+  expect([named(former, "YONABE_"), named(former, "ACTION_")]).toEqual([["YONABE_URL", "YONABE_SENDERS", "YONABE_LABEL", "YONABE_HOOK"], []])
+  expect(Object.fromEntries(Object.entries(renamed).map(([name, value]) => [name.replace(/^ACTION_/, "YONABE_"), value]))).toEqual(former)
+  expect(named(voidConfig(parseSettings(base)).worker?.vars as Record<string, string>, "YONABE_")).toEqual([])
+})
+test("action の検査は yonabe と同じで、文には書いたほうの名前が出る。読んだ設定は書いたままの形で返す", () => {
+  const url = "https://action.example.com"
+  for (const action of [{ url }, { url, senders: [] }]) expect(() => parseSettings({ ...base, action })).toThrow("action.senders")
+  expect(() => parseSettings({ ...base, action: { senders: ["example"] } })).toThrow("action.url must be like https://action.example.com")
+  expect(() => parseSettings({ ...base, action: { url, senders: ["example"], label: " acme-bot" } })).toThrow("action.label must be a label name of 1-50 characters")
+  expect(() => parseSettings({ ...base, action: { url, senders: ["example"], hook: "h_" } })).toThrow("action.hook must be the id of a hook")
+  expect(() => parseSettings({ ...base, action: { url, senders: ["example"], model: "x" } })).toThrow('unknown key "action.model"')
+  const written = { ...base, yonabe: { url, senders: ["example"] } }
+  expect(parseSettings(written)).toBe(written as never)
+  expect(parseSettings({ ...base, action: written.yonabe }).action).toEqual(written.yonabe)
+})
+test("action と yonabe の両方を書いた設定は、どちらを使うか決めずに止める", () => {
+  const section = { url: "https://action.example.com", senders: ["example"] }
+  expect(() => parseSettings({ ...base, action: section, yonabe: section })).toThrow('observation.config.json: "yonabe" is the former name of "action": write "action" only')
+  expect(() => parseSettings({ ...base, action: section, yonabe: {} })).toThrow('write "action" only')
 })
 test("知らないキーと形の違う値は、既定に戻さずに止め、どこが違うかを言う", () => {
   const cases: [unknown, string][] = [

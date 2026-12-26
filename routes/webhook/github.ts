@@ -9,6 +9,7 @@ import { record } from "../../src/core/store"
 import type { Rejection } from "../../src/core/types"
 import { isInstallationEvent, itemKey, metaOf, parseAllowed, summarize, targetOf, transferTarget, type Meta, type Summary } from "../../src/server/github"
 import { extractLinks, linkRules, prBodyOf } from "../../src/server/links"
+import { actionVars } from "../../src/server/action-env"
 import { linkYonabePr, startYonabe, type YonabeEnv } from "../../src/server/yonabe-db"
 import { acceptBeforeBody, github, type GithubEnv } from "../../src/sources/github/adapter"
 
@@ -99,7 +100,7 @@ export const POST = defineHandler(async (c) => {
 
   // yonabe ラベルなら Yonabe に PR を頼む。保存はもう終わっているので、ここの失敗で webhook を失敗にしない。
   // 呼ぶのは応答の後（waitUntil）。新しく積んだ delivery だけがここに来るので、同じ delivery の再送では呼ばない
-  if (s.repo && env.YONABE_URL) {
+  if (s.repo && actionVars(env).url) {
     try {
       await linkYonabePr(event, payload, s.repo, now)
       const work = await startYonabe(env, event, payload, deliveryId, s.repo, now)

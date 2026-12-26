@@ -3,12 +3,17 @@ import { defineEnv, string } from "void/env"
 export default defineEnv({
   // GitHub App の設定画面に入れた webhook secret と同じ値
   GITHUB_WEBHOOK_SECRET: string(),
-  // Yonabe の /api/runs を呼ぶための値。YONABE_URL があるのにこの値が無ければ、yonabe ラベルを「未設定」と記録して呼ばない。
+  // action（ラベルで PR を頼む先のアプリ）の /api/runs を呼ぶための値。ACTION_URL があるのにこの値が無ければ、ラベルを「未設定」と記録して呼ばない。
   // 値を入れる前のデプロイで受け口ごと落ちないよう optional にする
+  ACTION_ACCESS_CLIENT_ID: string().optional(),
+  ACTION_ACCESS_CLIENT_SECRET: string().optional(),
+  ACTION_API_TOKEN: string().optional(),
+  // run のモデル。無ければ action の既定で動く
+  ACTION_MODEL: string().optional(),
+  // 上の4つの前の名前。新しい名前が無いときだけ読む（src/server/action-env.ts）
   YONABE_ACCESS_CLIENT_ID: string().optional(),
   YONABE_ACCESS_CLIENT_SECRET: string().optional(),
   YONABE_API_TOKEN: string().optional(),
-  // run のモデル。無ければ Yonabe の既定で動く
   YONABE_MODEL: string().optional(),
   // Hook と watch の要求の header に差し込む値。{"<targets の名前>":{"<名前>":"<値>"}} の JSON。値の無い導入先のデプロイが止まらないよう optional にする
   HOOK_SECRETS: string().optional(),
