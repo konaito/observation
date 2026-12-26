@@ -12,7 +12,7 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 | 台本 | 設定 | 確かめること |
 | --- | --- | --- |
 | `scripts/local.sh` | `observation.config.example.json` | 署名、追記、一覧、履歴、links、改名した repo、items、統計 |
-| `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける | yonabe ラベルの条件、やり直し、記録、画面 |
+| `scripts/yonabe-local.sh` | 同じ。`YONABE_URL` だけ偽の Yonabe に向ける。`--label <名前>` を渡すと、`yonabe.label` だけを変えた写しを使う | Yonabe に PR を頼むラベルの条件、やり直し、記録、画面。設定したラベル名（`yonabe.label`） |
 | `scripts/minimal-local.sh` | `name` と `allowedAccounts` だけ | 省ける機能の設定が無いときに、何もしないか断ること |
 | `scripts/hooks-local.sh` | 台本が作る設定。`HOOK_TARGETS` と `YONABE_URL` は偽の宛先に向ける | Event から要求を1回だけ送ること、やり直し、停止、途中で落ちた後の続き、待ちと時刻、承認とクールダウン、`/api/hooks` と `/api/interventions` と `/api/events`、watch、Hook の要求がいまの yonabe の経路の要求と同じこと |
 | `scripts/executions-local.sh` | 台本が作る設定。`HOOK_TARGETS`、`YONABE_URL`、`CF_ACCESS_TEAM_DOMAIN` は偽の相手に向ける | 実行の状態と結果の Event、Hook の連鎖、人とトークンの答え、yonabe ラベルを Hook に移す手順と戻す手順、README の JSON の例 |
@@ -55,11 +55,13 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 ## yonabe-local.sh
 
 ```sh
-.claude/skills/verify-observation/scripts/yonabe-local.sh
+.claude/skills/verify-observation/scripts/yonabe-local.sh [--label <名前>]
 ```
 
 - 偽の Yonabe（`scripts/fake-yonabe.ts`）を 5341〜5360 の空きに立て、立てた pid だけがそのポートで LISTEN するのを待ってから、開発サーバーの `.env` の `YONABE_URL` をそこへ向ける。`.env` があれば止まる
-- 他人のラベル、別のラベル、閉じた issue、許可していないアカウント、再送、401・409・422・429・500・503・時間切れ・1回目だけ 502・付け直し・done の run を、署名つきの `issues.labeled` で送る
+- 他人のラベル、別のラベル、大文字にしたラベル、閉じた issue、許可していないアカウント、再送、401・409・422・429・500・503・時間切れ・1回目だけ 502・付け直し・done の run を、署名つきの `issues.labeled` で送る
+- `--label <名前>` を渡すと、例の設定の `yonabe.label` だけをその名前にした写しを証拠の dir に作って使い、同じ場合をその名前のラベルで送る。`yonabe` という名前のラベルも1件送り、`yonabe_requests` の行、偽の Yonabe への POST、`/item` の表のどれも無いことを見る。使った名前は `label.txt` に残る
+- `yonabe.label` を変えた PR では、引数なしと `--label acme-bot` を1回ずつ流す
 - 判定（`scripts/yonabe-check.ts`）: webhook の応答が全部2秒未満、偽の Yonabe が受けた POST の回数、Idempotency-Key と本文と `accept-language: ja`、やり直しの間隔、D1 の `yonabe_requests` の outcome・http_status・attempts・reason（日本語の文と code）、`/item` の `data-outcome` と `data-run-state` と PR のリンク
 - 結果は `check.txt`、送った webhook は `webhook.txt`、偽の Yonabe が受けたものは `fake-yonabe.jsonl`
 
@@ -133,8 +135,10 @@ observation を手元で動かして、証拠を `artifacts/verify-observation/<
 ## executions-local.sh
 
 ```sh
-.claude/skills/verify-observation/scripts/executions-local.sh [--only <場面>[,<場面>…]] [版]
+.claude/skills/verify-observation/scripts/executions-local.sh [--only <場面>[,<場面>…]] [--label <名前>] [版]
 ```
+
+- `--label <名前>` を渡すと、台本が作る設定の `yonabe.label`、送るラベル、README の Hook の条件の値を、その名前にする。判定は引数なしのときと同じ。`yonabe.label` を変えた PR では、`--only move --label acme-bot` を1回流す
 
 - #25 の受け入れ条件4つを、Hook の定義に README.ja.md の例をそのまま使って判定する。条件に当たる行には【受け入れ条件N】、設計の文に当たる行には【設計の6.3】のように付く
 - 版の渡し方は hooks-local.sh と同じ。偽の相手と README は、この台本のある作業ツリーの物を使う
