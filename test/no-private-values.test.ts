@@ -58,14 +58,14 @@ test("名前を残すと決めた行だけを通し、行が無くなれば知�
   expect(run({ LICENSE: "Copyright (c) 2026 someone other" })).toEqual(["LICENSE:1 .private-values の 1 番目", "LICENSE:1 .private-values の 2 番目", "LICENSE 名前を残すと決めた行が無い: Copyright (c) 2026 {name}"])
   expect(run({ LICENSE: "MIT" })).toEqual(["LICENSE 名前を残すと決めた行が無い: Copyright (c) 2026 {name}"])
 })
-test("Yonabe への URL は README の中だけで通す", () => {
+test.each(["yonabe", "action"])("頼む先の repo への URL（repo の名前は %s）は README の中だけで通す", (name) => {
   const dir = tempDir("observation-url-")
   const run = (file: string, body: string) => {
     writeFileSync(join(dir, file), body)
     return scan(dir, [file], ["someone"], []).length
   }
-  const url = "https://github.com/someone/yonabe"
-  expect(run("README.md", `[Yonabe](${url}) and [setup](${url}#setup)`)).toBe(0)
+  const url = `https://github.com/someone/${name}`
+  expect(run("README.md", `[action](${url}) and [setup](${url}#setup)`)).toBe(0)
   expect(run("README.md", `${url} by someone`)).toBe(1)
   expect(run("README.md", `${url}-private`)).toBe(1)
   expect(run("AGENTS.md", url)).toBe(1)

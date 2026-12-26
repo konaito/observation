@@ -113,28 +113,28 @@ export const itemMeta = sqliteTable(
   },
 )
 
-// yonabe ラベルを付けた delivery ごとに、Yonabe（POST /api/runs）へ頼んだ結果を1行で残す。
-// 呼ぶ前に pending で書き、試すたびに attempts と理由を書き進める。Yonabe が POST の時点で断ったとき issue にはコメントが付かないので、
+// action ラベルを付けた delivery ごとに、action（POST /api/runs）へ頼んだ結果を1行で残す。
+// 呼ぶ前に pending で書き、試すたびに attempts と理由を書き進める。action が POST の時点で断ったとき issue にはコメントが付かないので、
 // 理由はこの表と /item の画面で見る。PR は pull_request の webhook の head.ref が branch と同じときに結ぶ。
-export const yonabeRequests = sqliteTable(
+export const actionRequests = sqliteTable(
   "action_requests",
   {
-    // X-GitHub-Delivery。Yonabe の Idempotency-Key にも使う
+    // X-GitHub-Delivery。action の Idempotency-Key にも使う
     deliveryId: text("delivery_id").primaryKey(),
     // items と同じ保存名（REPO_ALIASES の stored）。/item の画面がこの名前で引く
     repo: text("repo").notNull(),
     number: integer("number").notNull(),
-    // Yonabe に送った名前（届いたままの repository.full_name）
+    // action に送った名前（届いたままの repository.full_name）
     targetRepo: text("target_repo").notNull(),
     // ラベルを付けた人
     sender: text("sender"),
-    // pending、accepted、active、rejected、limited、failed、unconfigured、skipped（src/server/yonabe.ts の Outcome）
+    // pending、accepted、active、rejected、limited、failed、unconfigured、skipped（src/server/action.ts の Outcome）
     outcome: text("outcome").notNull(),
     httpStatus: integer("http_status"),
     attempts: integer("attempts").notNull(),
     reason: text("reason"),
     runId: text("run_id"),
-    // Yonabe の run の状態（queued、starting、running、done、failed、cancelled）。画面を開いたときに読み直す
+    // action の run の状態（queued、starting、running、done、failed、cancelled）。画面を開いたときに読み直す
     runState: text("run_state"),
     branch: text("branch"),
     threadUrl: text("thread_url"),

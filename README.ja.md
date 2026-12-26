@@ -20,7 +20,7 @@ English: [README.md](README.md)
 - [統計](#画面)を出します。日ごとの作成とcloseの件数、closeまでの時間、リポジトリごとと、人やbotごとの件数です
 - 同じデータを[`/api/items`](#apiitems)からJSONで返します。リポジトリ、状態、ラベル、担当者で絞れます
 - どのPRがissueを指しているか、PRがどのissueを指しているかを[`/api/links`](#apilinks)で返します
-- issueに`yonabe`ラベルを付けると、[Yonabe](https://github.com/konaito/yonabe)にPRを頼めます。使わなくてもかまいません。[設定](#yonabeにprを頼む)
+- issueに`action`ラベルを付けると、[action](https://github.com/konaito/yonabe)にPRを頼めます。使わなくてもかまいません。[設定](#actionにprを頼む)
 - イベントが届いたとき、決めたURLの中身が変わったとき、決めた時刻に、自分の選んだ相手へHTTPの要求を送れます。頼んだ仕事が終わるまで状態を読み、人の承認や答えを待つこともできます。使わなくてもかまいません。[Hook](#hook)
 - Gmail、Googleカレンダー、議事録、Slack、freeeを観測できます。使わなくてもかまいません。[Source](#source)
 
@@ -48,7 +48,7 @@ flowchart LR
   A --> P[Worker<br>ログインをもう一度確かめる]
   W --> D[(D1)]
   P --> D
-  W -.->|"yonabeラベル、任意"| Y[Yonabe]
+  W -.->|"actionラベル、任意"| Y[action]
 ```
 
 [Void](https://void.cloud)のアプリです。`lib/settings.ts`が`observation.config.json`をWorkerの構成に直します。Cloudflare Accessの外にあるのは`POST /webhook/github`だけで、webhookのsecretで署名された要求だけを受け付けます。
@@ -344,97 +344,97 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 
 返すのは、webhookが届いたPRだけです。前からあるissueを足す台本は、つながりを足しません。
 
-## YonabeにPRを頼む
+## actionにPRを頼む
 
-[Yonabe](https://github.com/konaito/yonabe)は、自分のCloudflareアカウントでClaude Codeを動かし、issueからPRを作る道具です。つないでおくと、スマホのGitHubなどからissueに`yonabe`ラベルを付けるだけで、Yonabeが動き始めます。使わないなら、この節は飛ばしてください。
+[action](https://github.com/konaito/yonabe)は、自分のCloudflareアカウントでClaude Codeを動かし、issueからPRを作る道具です。つないでおくと、スマホのGitHubなどからissueに`action`ラベルを付けるだけで、actionが動き始めます。使わないなら、この節は飛ばしてください。
 
-1. Yonabeの[APIでissueを直す](https://github.com/konaito/yonabe/blob/main/README.ja.md#apiでissueを直す)の用意をします。APIトークンと、サービストークンのClient IDとClient Secretが手に入ります
-2. `observation.config.json`に、自分のYonabeと、頼める人を足します
+1. actionの[APIでissueを直す](https://github.com/konaito/yonabe/blob/main/README.ja.md#apiでissueを直す)の用意をします。APIトークンと、サービストークンのClient IDとClient Secretが手に入ります
+2. `observation.config.json`に、自分のactionと、頼める人を足します
 
    ```json
-   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] }
+   "action": { "url": "https://action.example.com", "senders": ["example"] }
    ```
 
 3. 3つの値をWorkerに入れます。コマンドごとに値を尋ねられます
 
    ```sh
-   bunx void secret put YONABE_ACCESS_CLIENT_ID
-   bunx void secret put YONABE_ACCESS_CLIENT_SECRET
-   bunx void secret put YONABE_API_TOKEN
+   bunx void secret put ACTION_ACCESS_CLIENT_ID
+   bunx void secret put ACTION_ACCESS_CLIENT_SECRET
+   bunx void secret put ACTION_API_TOKEN
    ```
 
-   Yonabeの既定と違うモデルを使うなら、`YONABE_MODEL`も入れます。例は`claude-haiku-5-5`です
+   actionの既定と違うモデルを使うなら、`ACTION_MODEL`も入れます。例は`claude-haiku-5-5`です
 4. [デプロイし直します](#更新)
 5. リポジトリごとにラベルを作ります。Appは書き込めないので、自分の[GitHub CLI](https://cli.github.com)のログインを使います
 
    ```sh
-   bun scripts/yonabe-label.ts example/app
+   bun scripts/action-label.ts example/app
    ```
 
-   `bun scripts/yonabe-label.ts --list`は、Appから見えるリポジトリと、ラベルがあるかを一覧します。[手順7](#7-前からあるissueを足す)のApp IDと秘密鍵が要ります。既定は30件で、`--limit N`で変えられます
+   `bun scripts/action-label.ts --list`は、Appから見えるリポジトリと、ラベルがあるかを一覧します。[手順7](#7-前からあるissueを足す)のApp IDと秘密鍵が要ります。既定は30件で、`--limit N`で変えられます
 
 動き始めるのは、`senders`の人が、開いているissueにこのラベルを付けたときだけです。ほかのラベル、PR、閉じたissueでは動きません。もう一度頼むときは、ラベルを外して付け直します。
 
-ラベルの名前は、変えなければ`yonabe`です。別の名前にするときは、`yonabe`に`label`を足して、[デプロイし直します](#更新)
+ラベルの名前は、変えなければ`action`です。別の名前にするときは、`action`に`label`を足して、[デプロイし直します](#更新)
 
 ```json
-"yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "label": "acme-bot" }
+"action": { "url": "https://action.example.com", "senders": ["example"], "label": "acme-bot" }
 ```
 
-大文字と小文字は区別しません。`scripts/yonabe-label.ts`は`observation.config.json`から名前を読むので、ラベルを作る前に名前を書いてください。別の名前にすると、`yonabe`という名前のラベルでは何も起きません。
+大文字と小文字は区別しません。`scripts/action-label.ts`は`observation.config.json`から名前を読むので、ラベルを作る前に名前を書いてください。別の名前にすると、`action`という名前のラベルでは何も起きません。
 
-結果はissueの画面に出ます。受け付けたか、断られた理由、run、PRが並びます。Yonabeにつながらないときと5xxが返ったときは、3回まで試します。ほかのエラーでは試し直しません。
+結果はissueの画面に出ます。受け付けたか、断られた理由、run、PRが並びます。actionにつながらないときと5xxが返ったときは、3回まで試します。ほかのエラーでは試し直しません。
 
 ### ラベルをHookに任せる
 
-ここまでの設定では、ラベルのwebhookを受けたWorkerが、その場でYonabeを呼びます。同じことを[Hook](#hook)でもできます。いまの形で困っていなければ、移さなくてかまいません。移すと、次のことができます。
+ここまでの設定では、ラベルのwebhookを受けたWorkerが、その場でactionを呼びます。同じことを[Hook](#hook)でもできます。いまの形で困っていなければ、移さなくてかまいません。移すと、次のことができます。
 
-- Yonabeが429で断ったとき、時刻を待って送り直します。ラベルを付け直さずに済みます
+- actionが429で断ったとき、時刻を待って送り直します。ラベルを付け直さずに済みます
 - runが終わるまで、Workerが状態を読みます。PRができた、失敗した、質問があるといった結果がイベントになり、別のHookを動かせます
 - 頼む前に、人の承認を待てます
 
 その代わり、ラベルを付けてから頼むまでの時間は、数秒から1分ほどに延びます。
 
-移す間は、いまの形とHookの両方を動かします。どちらも、webhookの配送のIDを`Idempotency-Key`に入れて送ります。Yonabeは、同じ値の2つ目には前と同じrunを返すので、runは1つです。次の順に進めれば、ラベルを付けても頼まれない時間はできません。
+移す間は、いまの形とHookの両方を動かします。どちらも、webhookの配送のIDを`Idempotency-Key`に入れて送ります。actionは、同じ値の2つ目には前と同じrunを返すので、runは1つです。次の順に進めれば、ラベルを付けても頼まれない時間はできません。
 
 始める前に、[最初のHookを動かす](#最初のhookを動かす)を通してください。そこで作ったトークンと、`api`の関数を使います。
 
-1. **送る相手を足します。** `observation.config.json`の`targets`に、自分のYonabeと、知らせを受け取る相手を足します。いまある`yonabe`のキーはそのまま残します。`notify`は、鍵をheaderで受け取る自分の相手です
+1. **送る相手を足します。** `observation.config.json`の`targets`に、自分のactionと、知らせを受け取る相手を足します。いまある`action`のキーはそのまま残します。`notify`は、鍵をheaderで受け取る自分の相手です
 
    ```json
    "targets": {
-     "yonabe": { "origin": "https://yonabe.example.com" },
+     "action": { "origin": "https://action.example.com" },
      "notify": { "origin": "https://notify.example.com" }
    }
    ```
 
-2. **鍵を入れて、出し直します。** `bunx void secret put HOOK_SECRETS`を流し、次の形で入れます。`yonabe`の3つは、`YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN`に入れたものと同じ値です。ほかの宛先の値があれば、一緒に入れます。その後で[デプロイし直します](#更新)
+2. **鍵を入れて、出し直します。** `bunx void secret put HOOK_SECRETS`を流し、次の形で入れます。`action`の3つは、`ACTION_ACCESS_CLIENT_ID`、`ACTION_ACCESS_CLIENT_SECRET`、`ACTION_API_TOKEN`に入れたものと同じ値です。ほかの宛先の値があれば、一緒に入れます。その後で[デプロイし直します](#更新)
 
    ```json
    {
-     "yonabe": { "clientId": "自分のClient ID", "clientSecret": "自分のClient Secret", "token": "YonabeのAPIトークン" },
+     "action": { "clientId": "自分のClient ID", "clientSecret": "自分のClient Secret", "token": "actionのAPIトークン" },
      "notify": { "token": "自分のトークン" }
    }
    ```
 
-   1行にして入れてください。`YONABE_`で始まる3つは、移した後も消しません。issueの画面がrunとPRを読むときと、元に戻すときに使います
+   1行にして入れてください。`ACTION_`で始まる3つは、移した後も消しません。issueの画面がrunとPRを読むときと、元に戻すときに使います
 3. **失敗を知らせるHookを作ります。** [止まったことを知らせるHook](#止まるときと止まったことの知らせ)と、[人の番を知らせるHook](#人の番を知らせる)を、有効にして作ります。頼めなかったことに、画面を開かなくても気づけるようにするためです
-4. **ラベルを受け持つHookを書きます。** 次の中身で`yonabe.json`を作ります
+4. **ラベルを受け持つHookを書きます。** 次の中身で`action.json`を作ります
 
    ```json
    {
      "definition": {
-       "name": "yonabeラベルでPRを頼む",
+       "name": "actionラベルでPRを頼む",
        "trigger": { "event": "github.issue.labeled" },
        "conditions": [
-         { "path": "event.payload.label.name", "op": "eq", "value": "yonabe", "ignoreCase": true },
+         { "path": "event.payload.label.name", "op": "eq", "value": "action", "ignoreCase": true },
          { "path": "event.payload.sender.login", "op": "in", "value": ["example"], "ignoreCase": true },
          { "path": "event.payload.issue.state", "op": "eq", "value": "open" },
          { "path": "event.payload.issue.pull_request", "op": "exists", "not": true }
        ],
        "action": {
          "type": "http",
-         "target": "yonabe",
+         "target": "action",
          "method": "POST",
          "path": "/api/runs",
          "headers": {
@@ -475,20 +475,20 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
    }
    ```
 
-   - `["example"]`は、`yonabe.senders`と同じ一覧にします
-   - `yonabe.label`を書いたなら、`event.payload.label.name`の条件の`value`も同じ名前にします。2つの名前が違うと、Hookは自分のラベルで頼みません。手順7の後は、issueの画面の表に「Hook の条件に合わなかった」と出ます。`yonabe`という名前のラベルは、表に行が出ないままYonabeに頼みます
-   - `YONABE_MODEL`を使っているなら、`body`に`"model": "claude-haiku-5-5"`のように足します
-   - `acceptStatus`の4つは、閉じたissueや、Yonabeにトークンの無いリポジトリで返ります。1つのissueの失敗として扱い、Hookは止めません。トークンの誤りで返る401は入れないので、3件続くとHookが止まります
+   - `["example"]`は、設定の`action.senders`と同じ一覧にします
+   - 設定に`action.label`を書いたなら、`event.payload.label.name`の条件の`value`も同じ名前にします。2つの名前が違うと、Hookは自分のラベルで頼みません。手順7の後は、issueの画面の表に「Hook の条件に合わなかった」と出ます。`action`という名前のラベルは、表に行が出ないままactionに頼みます
+   - `ACTION_MODEL`を使っているなら、`body`に`"model": "claude-haiku-5-5"`のように足します
+   - `acceptStatus`の4つは、閉じたissueや、actionにトークンの無いリポジトリで返ります。1つのissueの失敗として扱い、Hookは止めません。トークンの誤りで返る401は入れないので、3件続くとHookが止まります
    - `maxPerHour`は、1時間に付けるラベルの数より大きくします。超えるとHookが止まり、残りのラベルは頼まれません
 5. **止めたまま作り、過去のラベルで試します。** 自分がラベルを付けた開いているissueで`"matched":true`、ほかの人が付けたものや閉じたissueで`false`なら、条件は合っています。まだ何も送りません
 
    ```sh
-   api hooks --data @yonabe.json
+   api hooks --data @action.json
    HOOK=h_0123456789ab   # 返ったid
    api "hooks/$HOOK/test" --data '{}'
    ```
 
-6. **有効にします。** ここから、1つのラベルで2つの要求がYonabeに届きます
+6. **有効にします。** ここから、1つのラベルで2つの要求がactionに届きます
 
    ```sh
    api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":true}'
@@ -500,19 +500,19 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
    | --- | --- |
    | `api "executions?hook=$HOOK"` | `status`が`sent`、`responseStatus`が200、`runId`がある |
    | issueの画面 | 「受け付けた」。runのIDが、上の`runId`と同じ |
-   | Yonabe | そのissueのrunが1つ |
+   | action | そのissueのrunが1つ |
 
-7. **Hookだけにします。** `yonabe`に`hook`を足して、[デプロイし直します](#更新)。Workerはwebhookを受けたときにYonabeを呼ばなくなり、Hookだけが頼みます。もう1回ラベルで試すと、`responseStatus`は202になります
+7. **Hookだけにします。** 設定の`action`に`hook`を足して、[デプロイし直します](#更新)。Workerはwebhookを受けたときにactionを呼ばなくなり、Hookだけが頼みます。もう1回ラベルで試すと、`responseStatus`は202になります
 
    ```json
-   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
+   "action": { "url": "https://action.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
    ```
 
 移した後も、結果は同じissueの画面に出ます。Hookが送り終えるまでは「Hook に任せた」と出て、理由の欄に「Hook の判定を待っている」「承認待ち」などが並びます。
 
 元の形に戻すときは、次の順に進めます。
 
-1. Hookは有効のまま、`yonabe.hook`を消して[デプロイし直します](#更新)。ここから、また両方が頼みます
+1. Hookは有効のまま、設定の`action.hook`を消して[デプロイし直します](#更新)。ここから、また両方が頼みます
 2. 2分ほど待ってから、送る前の実行が残っていないのを見ます
 
    ```sh
@@ -528,7 +528,7 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
    api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
    ```
 
-Hookだけにしていた間にラベルを付け、画面を一度も開かなかったissueでは、戻した後の表が「送信中」のまま残ります。Yonabeにはもう頼んであるので、ラベルを付け直す必要はありません。実際の結果は`api "executions?hook=$HOOK"`で読めます。表も直したいときは、戻す前にそのissueの画面を1回ずつ開いてください。戻した後に気づいたときは、`yonabe.hook`をもう一度書いて出し直し、画面を開いてから、同じ順で戻します。その間もラベルが頼まれるよう、先にHookを有効にしてください。
+Hookだけにしていた間にラベルを付け、画面を一度も開かなかったissueでは、戻した後の表が「送信中」のまま残ります。actionにはもう頼んであるので、ラベルを付け直す必要はありません。実際の結果は`api "executions?hook=$HOOK"`で読めます。表も直したいときは、戻す前にそのissueの画面を1回ずつ開いてください。戻した後に気づいたときは、設定の`action.hook`をもう一度書いて出し直し、画面を開いてから、同じ順で戻します。その間もラベルが頼まれるよう、先にHookを有効にしてください。
 
 ## Hook
 
@@ -751,7 +751,7 @@ api "hooks/$HOOK" -X DELETE
 
 相手が、要求を受け付けたとだけ応答し、仕事は後で終わらせることがあります。そのときは`action`に`track`を書きます。毎分の処理が相手のAPIで状態を読み、仕事が終わるとイベントにします。書かなければ、相手が受け付けたところで終わりです。
 
-次は、`POST /jobs`に`{"job":{"id":"42"}}`と応答し、`GET /jobs/42`で状態を返す相手の例です。Yonabeの例は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります。
+次は、`POST /jobs`に`{"job":{"id":"42"}}`と応答し、`GET /jobs/42`で状態を返す相手の例です。action（PRを出す側のアプリ）の例は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります。
 
 ```json
 "track": {
@@ -785,7 +785,7 @@ api "hooks/$HOOK" -X DELETE
 
 結果は`GET /api/executions`の`runState`、`runUrl`、`artifactUrls`、`runError`、`runErrorCode`、`retryAt`でも読めます。読めなかったときの理由は`checkError`にあります。
 
-終わった仕事の結果で、次のHookを動かせます。次は、上のYonabeのHookがPRを作ったら知らせる例です。`h_0123456789ab`は、仕事を頼んだHookの`id`に書き換えます。
+終わった仕事の結果で、次のHookを動かせます。次は、上のactionのHookがPRを作ったら知らせる例です。`h_0123456789ab`は、仕事を頼んだHookの`id`に書き換えます。
 
 ```json
 {
@@ -921,10 +921,10 @@ Hookは次のように書きます。
 
 #### 質問に答えて続きを頼む
 
-Yonabeのrunが質問で止まると、`question`が1つできます。その答えをYonabeへ送れば、同じスレッドで続きを頼めます。まず`targets`に、`origin`が`yonabe`と同じ宛先をもう1つ足します。
+actionのrunが質問で止まると、`question`が1つできます。その答えをactionへ送れば、同じスレッドで続きを頼めます。まず`targets`に、`origin`が`action`と同じ宛先をもう1つ足します。
 
 ```json
-"targets": { "yonabe-answer": { "origin": "https://yonabe.example.com" } }
+"targets": { "action-answer": { "origin": "https://action.example.com" } }
 ```
 
 次の中身でHookを作ります。
@@ -940,7 +940,7 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
     ],
     "action": {
       "type": "http",
-      "target": "yonabe-answer",
+      "target": "action-answer",
       "method": "POST",
       "path": "/api/runs/{{event.after.runId}}/messages",
       "headers": {
@@ -977,9 +977,9 @@ Yonabeのrunが質問で止まると、`question`が1つできます。その答
 }
 ```
 
-- `HOOK_SECRETS`の`yonabe-answer`には、Yonabeの側で文を受けることを許したAPIトークンを入れます。ラベルのHookのトークンには許しません。Hookを書けるトークンを持つ人は、この宛先へ好きな文を送れます
+- `HOOK_SECRETS`の`action-answer`には、actionの側で文を受けることを許したAPIトークンを入れます。ラベルのHookのトークンには許しません。Hookを書けるトークンを持つ人は、この宛先へ好きな文を送れます
 - 続きのrunが終わると、このHookの結果として`execution.succeeded`などのイベントができます。また質問で止まれば、`question`がもう1つできます
-- Yonabeのほかにも`track`で追う相手があれば、条件で`event.after.hookId`を絞ります
+- actionのほかにも`track`で追う相手があれば、条件で`event.after.hookId`を絞ります
 - スレッドを開いて直接答えたときは、`dismiss`で閉じます
 
 ### HookのAPI
@@ -1444,11 +1444,11 @@ ChatGPTとclaude.aiは、URLを`https://observation.example.com/mcp`にしたcus
 | `access.teamDomain`、`access.aud` | なし | Accessのチームとアプリ。`access`が無い間は、Workerに外から届く住所を付けません |
 | `access.apiClientIds` | なし | `/api/`を読めるサービストークンのClient ID |
 | `access.hookClientIds`、`access.eventClients`、`targets`、`notify`、`watches` | なし | [Hook](#hook)のためのキー。[Hookのためのキー](#hookのためのキー)を見てください |
-| `yonabe.url` | なし | 自分のYonabeの住所 |
-| `yonabe.senders` | なし | ラベルで頼めるGitHubのユーザー。`yonabe.url`を書くなら必須です |
-| `yonabe.label` | `yonabe` | 頼むきっかけにするラベルの名前。大文字と小文字は区別しません。1〜50文字で、前後の空白と改行は書けません |
-| `yonabe.hook` | なし | ラベルを受け持たせるHookのid。書くと、受け口はYonabeを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります |
-| `action` | なし | `yonabe`の新しい名前です。中のキーは同じです。どちらか一方だけを書きます。`action`で書くと、Workerの変数の名前は`YONABE_`の代わりに`ACTION_`で始まります |
+| `action.url` | なし | 自分のactionの住所 |
+| `action.senders` | なし | ラベルで頼めるGitHubのユーザー。`action.url`を書くなら必須です |
+| `action.label` | `action` | 頼むきっかけにするラベルの名前。大文字と小文字は区別しません。1〜50文字で、前後の空白と改行は書けません |
+| `action.hook` | なし | ラベルを受け持たせるHookのid。書くと、受け口はactionを呼ばず、`/item`の表にHookの実行の結果を出します。移す手順は[ラベルをHookに任せる](#ラベルをhookに任せる)にあります |
+| `yonabe` | なし | `action`の前の名前です。中のキーは同じです。どちらか一方だけを書きます。`yonabe`で書くと、Workerの変数の名前は`ACTION_`の代わりに`YONABE_`で始まります。移し方は[更新](#yonabeからactionへ名前が変わった版に上げる)にあります |
 | `repoAliases` | なし | 名前を変えたリポジトリ。データベースにある名前を`stored`に、新しい名前を`shown`に書きます |
 | `links.defaultIssueRepo` | なし | `/api/links?issue=`で`repo`を省いたときのリポジトリ |
 | `links.bareRefRepos` | なし | PRの本文の、番号だけの`#12`をissueとして数えるリポジトリ。[/api/links](#apilinks)を見てください |
@@ -1465,9 +1465,9 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | 名前 | 要るとき |
 | --- | --- |
 | `GITHUB_WEBHOOK_SECRET` | いつも |
-| `YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN` | Yonabeを使うとき |
-| `YONABE_MODEL` | Yonabeを使うとき。無くても動きます |
-| `ACTION_ACCESS_CLIENT_ID`、`ACTION_ACCESS_CLIENT_SECRET`、`ACTION_API_TOKEN`、`ACTION_MODEL` | 上の4つの新しい名前です。Workerはこちらを先に読み、空のときだけ`YONABE_`で始まる名前を読みます。値は同じです |
+| `ACTION_ACCESS_CLIENT_ID`、`ACTION_ACCESS_CLIENT_SECRET`、`ACTION_API_TOKEN` | actionを使うとき |
+| `ACTION_MODEL` | actionを使うとき。無くても動きます |
+| `YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN`、`YONABE_MODEL` | 上の4つの前の名前です。Workerは`ACTION_`で始まる名前を先に読み、空のときだけこちらを読みます。値は同じです |
 | `HOOK_SECRETS` | トークンや鍵を送るHookを使うとき。[Hookのためのキー](#hookのためのキー)を見てください |
 | `AI_API_KEY` | `ai`を使うとき。両方がそろうまでAIを呼びません |
 
@@ -1532,7 +1532,7 @@ bunx void secret put HOOK_SECRETS
 | `items` | issueとPRのいまの状態 |
 | `item_meta` | ラベル、担当者、本文 |
 | `links` | どのPRがどのissueを指すか |
-| `action_requests` | Yonabeに頼んだことと、その結果。前の名前は`yonabe_requests`で、マイグレーションが行を残したまま名前を変えます |
+| `action_requests` | actionに頼んだことと、その結果。前の名前は`yonabe_requests`で、マイグレーションが行を残したまま名前を変えます |
 | `foreign_installations` | Appを入れたほかのアカウントの名前と、インストールのID |
 | `resources` | 観測した対象のいまの状態。[共通の形の表](#共通の形の表へ写す)です。issueとPR、`watches`のURL、`/api/events`に送った対象が入ります |
 | `observation_events` | 観測した変化。1件が1行の、共通の形の表です。GitHubの本文は`events`にだけ残します |
@@ -1569,7 +1569,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - 無料プランで1日の上限に届くと、D1は00:00 UTCまで問い合わせを断ります。その間に失敗した配送は、自動では送り直されません
 - 無料プランで足りるかは測っていません。特に、大きい配送がCPU時間の10ミリ秒に収まるかは分かりません
 - [AIの判定](#aiの判定)を使うと、AIの提供元の費用が別にかかります。目安は[上限と費用](#上限と費用)にあります
-- ドメインの料金とYonabeの費用は別です
+- ドメインの料金とactionの費用は別です
 
 ## 安全
 
@@ -1604,6 +1604,42 @@ bunx void deploy --platform cloudflare
 ```sh
 bunx void db execute --remote "SELECT (SELECT count(*) FROM executions) + (SELECT count(*) FROM observation_events WHERE cause_execution_id IS NOT NULL) AS n"
 ```
+
+### Yonabeからactionへ名前が変わった版に上げる
+
+PRを頼む先のアプリの名前が、Yonabeからactionに変わりました。observationの側の名前も、次のように変わっています。
+
+| 場所 | 前の名前 | 新しい名前 |
+| --- | --- | --- |
+| 設定の節 | `yonabe` | `action` |
+| Workerの変数 | `YONABE_URL`、`YONABE_SENDERS`、`YONABE_LABEL`、`YONABE_HOOK` | `ACTION_URL`、`ACTION_SENDERS`、`ACTION_LABEL`、`ACTION_HOOK` |
+| secret | `YONABE_ACCESS_CLIENT_ID`、`YONABE_ACCESS_CLIENT_SECRET`、`YONABE_API_TOKEN`、`YONABE_MODEL` | `ACTION_ACCESS_CLIENT_ID`、`ACTION_ACCESS_CLIENT_SECRET`、`ACTION_API_TOKEN`、`ACTION_MODEL` |
+| D1の表 | `yonabe_requests` | `action_requests` |
+| ラベルの名前の既定 | `yonabe` | `action` |
+| ラベルを作る台本 | `scripts/yonabe-label.ts` | `scripts/action-label.ts` |
+
+設定の節、変数、secretは、前の名前のままでも動きます。表は、更新のときにマイグレーションが行を残したまま`action_requests`に変えます。上げるときに手を入れるのは、ラベルの名前の既定に頼っていた導入だけです。
+
+設定に`label`を書かず、`yonabe`という名前のラベルで頼んでいた導入は、上げるときに`"label": "yonabe"`を足してください。節の名前が`yonabe`のままでも、既定は`action`になります。足さないと、`yonabe`ラベルを付けても頼まれなくなります。
+
+```json
+"yonabe": { "url": "https://action.example.com", "senders": ["example"], "label": "yonabe" }
+```
+
+名前は、次の2つで移します。どちらを先にしても、片方だけ済ませた途中でも動きます。
+
+1. 設定の節の名前を`yonabe`から`action`に書き換えて、デプロイし直します。中のキーは同じです。Workerの変数は`ACTION_`で始まる名前で出ます。両方の節を書くと、ビルドが止まります
+2. secretを新しい名前で入れ直します。値は前と同じです。`YONABE_MODEL`を使っていたなら、`ACTION_MODEL`も入れます
+
+   ```sh
+   bunx void secret put ACTION_ACCESS_CLIENT_ID
+   bunx void secret put ACTION_ACCESS_CLIENT_SECRET
+   bunx void secret put ACTION_API_TOKEN
+   ```
+
+Workerは、新しい名前を先に読み、空のときだけ前の名前を読みます。前の名前で入っているsecretは、`/settings`の行に注記が出ます。
+
+Hookの宛先の名前は、自分で付けた名前です。`targets`のキー、`HOOK_SECRETS`の外側のキー、Hookの定義の`target`の3か所にあります。このREADMEの例は`action`と`action-answer`に変わりましたが、前から`yonabe`や`yonabe-answer`で動かしている導入は、そのままで動きます。名前を変えるときは、`targets`と`HOOK_SECRETS`に新しい名前を同じ値で足してデプロイし直し、Hookの定義の`target`を書き換えてから、前の名前を消します。
 
 ### 共通の形の表へ写す
 
@@ -1658,7 +1694,7 @@ bun scripts/backfill-core.ts --remote --apply
 3. Zero Trustで、Accessのアプリ2つを消します。次に、**Access controls** > **Policies**に手順2の方針3つが残っていれば消します。サービストークンは最後に消します。方針が使っているトークンは、Cloudflareが削除を断るためです
 4. 手元のフォルダとAppの秘密鍵を消します。`artifacts/`にはissueの本文が入っていることがあります
 
-Yonabeを使っていたなら、そちらのAPIトークンとサービストークンも消してください。
+actionを使っていたなら、そちらのAPIトークンとサービストークンも消してください。
 
 ## できないこと
 

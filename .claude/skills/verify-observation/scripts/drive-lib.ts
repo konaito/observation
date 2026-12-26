@@ -178,7 +178,7 @@ export function finish(secrets: string[]): void {
     leaks: [...leaks, ...["api.jsonl", "webhook.jsonl", "screen.jsonl", "dev.log"].filter((file) => secrets.some((s) => text(file).includes(s)))],
     delivered: secrets.map((s) => text("dest.jsonl").includes(s)),
     jwts: jwtsIn(),
-    stageErrors: devLog.split("\n").filter((line) => /^(?:tick |core |yonabe )\S+: /.test(line)),
+    stageErrors: devLog.split("\n").filter((line) => /^(?:tick |core |action )\S+: /.test(line)),
     stopLines: devLog.split("\n").filter((line) => /^hook h_\w+ を止めた/.test(line)).length,
     integrity: one("PRAGMA integrity_check").integrity_check,
   }

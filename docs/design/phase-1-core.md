@@ -29,7 +29,7 @@ Phase 1で作らないもの。Hook、Polling、Cron、`POST /api/events`、外�
 - 断るときの応答と順番も変えない。503（secretが無い）、413、401、400（headerが無い）、400（JSONでない）、202（許可していないアカウント）、200の重複の順に判定する
 - `void deploy`は、マイグレーションを当ててから新しいWorkerを出す。Workerのreadinessが通らなければ前の版に戻すが、D1は戻さない。`void project rollback`もD1を戻さない。前の版のコードは、いつでも新しいD1の上で動く必要がある
 - そのため、マイグレーションは表と索引を足すだけにする。既存の表の名前、列、NOT NULL、索引は変えない。Workerのvars、secret、binding（`DB`）の名前も変えない
-- Phase 1の間、新版もevents、items、item_meta、links、foreign_installations、yonabe_requestsをいまと同じ中身で書き続ける。前の版に戻したとき、前の版の画面とAPIがそのまま読めるようにするためである
+- Phase 1の間、新版もevents、items、item_meta、links、foreign_installations、action_requestsをいまと同じ中身で書き続ける。前の版に戻したとき、前の版の画面とAPIがそのまま読めるようにするためである
 - 本番のマイグレーションは、1つのファイルを1回のD1のbatchで流す（Voidの`d1-handler`の実装）。D1の1回の問い合わせの上限30秒はbatch全体にかかる
 - D1の上限は、1文100KB、束縛のパラメータ100個、1行2MB、1回の問い合わせ30秒である。課金のrows writtenは、索引の行も1行と数える
 
@@ -253,7 +253,7 @@ GitHubだけの決まりは、次の場所に残す。
 | PRの本文からの参照の抜き出し（BARE_REF_REPOS、IGNORED_REF_PREFIXES） | `src/server/links.ts`の`extractLinks`を`map.ts`から呼ぶ |
 | transferredの移し先の行と、同じ時刻でopenに戻さない決まり | `map.ts`が2つ目のResourceを返し、`statesKeptOnTie`で止める |
 | closed_atとmerged_atの「キーが無ければ上書きしない」 | itemsにだけある。Phase 1のResourceはこの2つを持たない |
-| Yonabe | `routes/webhook/github.ts`と`src/server/yonabe*.ts`（いまのまま） |
+| action（PRを出す側のアプリ） | `routes/webhook/github.ts`と`src/server/action*.ts`（いまのまま） |
 | 900KBを超える本文をnullにする決まり | 既存のeventsの書き込み（いまのまま）。Coreのpayloadはいつもnull |
 
 `src/server/github.ts`、`links.ts`、`repos.ts`は動かさない。動かすと既存のrouteのimportがすべて変わるためである。`src/sources/github/`は`github.ts`と`links.ts`をimportして使う。`repos.ts`は`links.ts`を通して使う。
@@ -264,8 +264,8 @@ GitHubだけの決まりは、次の場所に残す。
 
 1. 本文を読む前に`acceptBeforeBody`を呼び、503（secretが無い）と、content-lengthが5MBを超える413を返す。受け口はAccessの外にあるので、大きい本文をWorkerのメモリに載せないためである
 2. 本文を読んで`github.accept`に渡し、残りの断るものを断る。content-lengthの無い大きい本文は、ここで読んだ後のバイト数を見て413にする。1と2のstatusと本文はいまと同じで、`c.json`で返す
-3. いまの処理をそのまま行う。許可していないアカウント、eventsのINSERTと重複、items、item_meta、links、transferred、Yonabe
-4. 重複でなければ、3のYonabeの前に`record(d1Executor(env.DB), github, github.normalize(...), now)`を呼ぶ。`now`はeventsとitemsに書いたのと同じ値を渡す。失敗は`console.error`に残し、応答は変えない
+3. いまの処理をそのまま行う。許可していないアカウント、eventsのINSERTと重複、items、item_meta、links、transferred、action
+4. 重複でなければ、3のactionの前に`record(d1Executor(env.DB), github, github.normalize(...), now)`を呼ぶ。`now`はeventsとitemsに書いたのと同じ値を渡す。失敗は`console.error`に残し、応答は変えない
 
 `accept`も中で`acceptBeforeBody`を呼ぶので、`accept`だけを呼んでも断る順は同じである。
 
@@ -393,7 +393,7 @@ SQLでの対応（type、id、after）は、`src/sources/github/map.ts`のTypeSc
 
 1. 比べる元の版を`git archive`で一時ディレクトリに出し、いまの版と別々の手元のD1で開発サーバーを2つ立てる。元の版は引数で渡し、既定はPhase 1の前のmain（f89be27）にする
 2. 同じwebhookの列を、同じdeliveryのidで両方に送る。列には、改名したrepo、transferredと同じ時刻のclosed、遅れて届いた古いopened、merged、review、deleted、許可していないアカウント、重複、違う署名、署名なし、deliveryのheaderが無いもの、5MBを超える本文、JSONでない本文を入れる
-3. 各webhookのstatus、content-type、本文と、画面とAPIのGETの応答を残す。D1の既存の表（events、items、item_meta、links、foreign_installations、yonabe_requests）の中身も残す。受けた時刻のように必ず違う値は、画面とD1のどちらでも伏せる。伏せる場所は`replay-mask.ts`に名前で書く
+3. 各webhookのstatus、content-type、本文と、画面とAPIのGETの応答を残す。D1の既存の表（events、items、item_meta、links、foreign_installations、action_requests）の中身も残す。受けた時刻のように必ず違う値は、画面とD1のどちらでも伏せる。伏せる場所は`replay-mask.ts`に名前で書く
 4. 2つの結果をdiffし、1バイトでも違えばFAILにする
 
 手順5と6は、#9がCoreの表との突き合わせとして`core-compare.sh`で足した。`replay-compare.sh`が残した新しい版のD1の写しを読み、webhookは送り直さない。
@@ -498,7 +498,7 @@ bun:sqliteに`db/migrations/`の7つのSQLを当て、5.2のupsertと関連の�
 | --- | --- | --- |
 | 2 Hook | hooksとexecutionsの表を足す。typeで読む索引`(type, id)`を足す。因果のidと連鎖の深さ（REQ-22）はobservation_eventsにNULL可の列で足す。Polling、Cron、`POST /api/events`は、それぞれのAdapterが`record`を呼ぶ。Sourceごとの設定と認証情報は`sources`の表に置く | 要らない（表と索引とNULL可の列を足すだけ） |
 | 2 Hookの発火 | 発火を`record`の戻り値から行えば、表を読み回さずに済む。ただし写す台本がwebhookより先にCoreのEventを書くと、`record`はそのEventを重複と返し、その1件でHookが動かない。どう扱うかはHookを作るときに決める。写した過去の行は`record`を通らないので、Hookは動かない | 要らない |
-| 3 Execution | YonabeをSourceにし、runをResource、結果をEvent、runからPRへの関連をresource_relationsに置く（REQ-20） | 要らない |
+| 3 Execution | actionをSourceにし、runをResource、結果をEvent、runからPRへの関連をresource_relationsに置く（REQ-20） | 要らない |
 | 4外部サービス | Adapterを足す。`routes/webhook/[source].ts`と、Accessを通さない受け口の一覧（いまは`middleware/01.access.ts`が`/webhook/github`だけを通す）が要る。導入先のAccessの設定にも同じ道を足す必要がある | 要らない |
 | 5 AI | resourcesとobservation_eventsを読む。ResourceのdataにSourceごとの値を足す | 要らない |
 | 6 Dashboard | 読み取りのAPI（REQ-23）を足し、一覧に要る索引を足す。Eventを1件返すとき、payloadがnullのGitHubの行は、既存のevents.payloadをdedup_keyで引いて返す | 要らない |

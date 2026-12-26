@@ -7,7 +7,7 @@ import { ACTIVE, addHook, api, app, base, callsOf, close, DAY, db, executions, f
 const SECRETS = {
   dest: { token: "fake-dest-token", room: "998877665544332211", path_token: "tok_PATH-fake_0123456789", wide: "x/path-secret-refused" },
   guarded: { token: "fake-guarded-token" },
-  yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
+  action: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
   discord: { webhookId: "112233445566778899", webhookToken: "fake-notify-token_0123" },
 }
 const SECRETS_SENT = Object.values(SECRETS).flatMap((s) => Object.values(s))
@@ -634,20 +634,20 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
     retire(hook.id)
   },
 
-  // いまの経路と Hook に同じ webhook を届け、2つの偽の Yonabe が受けた要求を比べる。定義は設計11.1のまま
-  async yonabe(f) {
+  // いまの経路と Hook に同じ webhook を届け、2つの偽の action が受けた要求を比べる。定義は設計11.1のまま
+  async "action-label"(f) {
     const hook = await addHook({
-      name: "yonabeラベルでPRを頼む",
+      name: "actionラベルでPRを頼む",
       trigger: { event: "github.issue.labeled" },
       conditions: [
-        { path: "event.payload.label.name", op: "eq", value: "yonabe", ignoreCase: true },
+        { path: "event.payload.label.name", op: "eq", value: "action", ignoreCase: true },
         { path: "event.payload.sender.login", op: "in", value: ["example"], ignoreCase: true },
         { path: "event.payload.issue.state", op: "eq", value: "open" },
         { path: "event.payload.issue.pull_request", op: "exists", not: true },
       ],
       action: {
         type: "http",
-        target: "yonabe",
+        target: "action",
         method: "POST",
         path: "/api/runs",
         headers: {
@@ -662,9 +662,9 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
       },
       policy: { maxPerHour: 10 },
     })
-    const labeled = (repo: string, over: Partial<Issue> = {}) => webhook({ repo: `example/${repo}`, action: "labeled", label: "yonabe", ...over })
-    const asked = [await labeled("yonabe"), await labeled("yonabe", { label: "Yonabe", sender: "Example" }), await labeled("yonabe-s409")].map((w) => w.delivery)
-    const skipped = [await labeled("yonabe", { label: "bug" }), await labeled("yonabe", { sender: "someone" }), await labeled("yonabe", { state: "closed" }), await labeled("yonabe", { pull: true })].map((w) => w.delivery)
+    const labeled = (repo: string, over: Partial<Issue> = {}) => webhook({ repo: `example/${repo}`, action: "labeled", label: "action", ...over })
+    const asked = [await labeled("action"), await labeled("action", { label: "Action", sender: "Example" }), await labeled("action-s409")].map((w) => w.delivery)
+    const skipped = [await labeled("action", { label: "bug" }), await labeled("action", { sender: "someone" }), await labeled("action", { state: "closed" }), await labeled("action", { pull: true })].map((w) => w.delivery)
     await until("いまの経路の呼び出しが終わった状態", () => rows("SELECT 1 FROM action_requests WHERE outcome = 'pending'").length === 0 && callsOf("now", "/api/runs").length >= asked.length)
     f.before = calls("/api/runs").length
     await settle(hook.id)
@@ -774,15 +774,15 @@ const scenes: Record<string, (f: Facts) => Promise<void> | void> = {
 }
 
 function environment(dest: string, now: string): string {
-  const targets = dest ? JSON.stringify({ dest: { origin: dest }, bare: { origin: dest }, yonabe: { origin: dest }, guarded: { origin: dest, approval: true }, discord: { origin: dest } }) : ""
+  const targets = dest ? JSON.stringify({ dest: { origin: dest }, bare: { origin: dest }, action: { origin: dest }, guarded: { origin: dest, approval: true }, discord: { origin: dest } }) : ""
   const watches = dest === "" ? [] : [{ id: "state", target: "dest", path: "/watch.json", everyMinutes: 5, select: "incidents", headers: { authorization: "Bearer {{secret.token}}" } }]
   return [
     "DEV_NO_AUTH=1",
     `GITHUB_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
-    `YONABE_URL=${now}`,
-    `YONABE_ACCESS_CLIENT_ID=${SECRETS.yonabe.clientId}`,
-    `YONABE_ACCESS_CLIENT_SECRET=${SECRETS.yonabe.clientSecret}`,
-    `YONABE_API_TOKEN=${SECRETS.yonabe.token}`,
+    `ACTION_URL=${now}`,
+    `ACTION_ACCESS_CLIENT_ID=${SECRETS.action.clientId}`,
+    `ACTION_ACCESS_CLIENT_SECRET=${SECRETS.action.clientSecret}`,
+    `ACTION_API_TOKEN=${SECRETS.action.token}`,
     `HOOK_TARGETS='${targets}'`,
     `HOOK_SECRETS='${JSON.stringify(SECRETS)}'`,
     `WATCHES='${JSON.stringify(watches)}'`,

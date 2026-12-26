@@ -1,10 +1,10 @@
-// yonabe.hook を書いた導入先で、受け口が pending のまま残した行に、Hook の実行の結果を写す（docs/design/phase-3-executions.md の7.3）。
+// action.hook を書いた導入先で、受け口が pending のまま残した行に、Hook の実行の結果を写す（docs/design/phase-3-executions.md の7.3）。
 // 写すのは終わった実行だけで、1行につき1回だけ書く。終わっていない実行と、実行の無い行は、画面にだけ状態を出す
 import type { Executor } from "../core/types"
 import { GITHUB_SOURCE } from "../sources/github/map"
 import { formatTime } from "./layout"
 import { errorWord, isHeld, isJudging } from "./screen/words"
-import { classify, clip, type Outcome } from "./yonabe"
+import { classify, clip, type Outcome } from "./action"
 
 export type HookNote = { state: HookNoteState; text: string }
 export type HookNoteState =

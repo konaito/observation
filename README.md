@@ -20,7 +20,7 @@ observation is an unofficial tool. It is not affiliated with, endorsed by, or su
 - Shows [statistics](#pages): opened and closed per day, time to close, and counts by repository and by person or bot
 - Returns the same data as JSON from [`/api/items`](#apiitems), filtered by repository, state, label or assignee
 - Answers which pull requests mention an issue, and which issues a pull request mentions, from [`/api/links`](#apilinks)
-- Optionally, asks [Yonabe](https://github.com/konaito/yonabe) for a pull request when you put the label `yonabe` on an issue. [Setup](#asking-yonabe-for-a-pull-request)
+- Optionally, asks [action](https://github.com/konaito/yonabe) for a pull request when you put the label `action` on an issue. [Setup](#asking-action-for-a-pull-request)
 - Optionally, sends an HTTP request to a place you choose when an event arrives, when the content of a URL changes, or at a set time. It can follow the work it asked for until it ends, and wait for a person to approve or answer. [Hooks](#hooks)
 - Optionally, observes Gmail, Google Calendar, meeting notes, Slack and freee. [Sources](#sources)
 
@@ -48,7 +48,7 @@ flowchart LR
   A --> P[Worker<br>checks the login again]
   W --> D[(D1)]
   P --> D
-  W -.->|"label yonabe, optional"| Y[Yonabe]
+  W -.->|"label action, optional"| Y[action]
 ```
 
 It is a [Void](https://void.cloud) app. `lib/settings.ts` turns `observation.config.json` into the Worker configuration. `POST /webhook/github` is the only path outside Cloudflare Access, and it accepts only requests signed with your webhook secret.
@@ -344,97 +344,97 @@ There are no further pages. When more rows match than `limit`, `truncated` is `t
 
 Only pull requests whose webhook has arrived are included. The backfill script does not add links.
 
-## Asking Yonabe for a pull request
+## Asking action for a pull request
 
-[Yonabe](https://github.com/konaito/yonabe) runs Claude Code in your own Cloudflare account and can turn an issue into a pull request. With this connection, you put the label `yonabe` on an issue, from your phone for example, and Yonabe starts. Skip this section if you do not use it.
+[action](https://github.com/konaito/yonabe) runs Claude Code in your own Cloudflare account and can turn an issue into a pull request. With this connection, you put the label `action` on an issue, from your phone for example, and action starts. Skip this section if you do not use it.
 
-1. In Yonabe, follow [Fixing an issue through the API](https://github.com/konaito/yonabe#fixing-an-issue-through-the-api). You get an API token, and the Client ID and Client Secret of a service token
-2. Add your Yonabe and the people who may start it to `observation.config.json`:
+1. In action, follow [Fixing an issue through the API](https://github.com/konaito/yonabe#fixing-an-issue-through-the-api). You get an API token, and the Client ID and Client Secret of a service token
+2. Add your action and the people who may start it to `observation.config.json`:
 
    ```json
-   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"] }
+   "action": { "url": "https://action.example.com", "senders": ["example"] }
    ```
 
 3. Store the three values in the Worker. Each command asks for the value:
 
    ```sh
-   bunx void secret put YONABE_ACCESS_CLIENT_ID
-   bunx void secret put YONABE_ACCESS_CLIENT_SECRET
-   bunx void secret put YONABE_API_TOKEN
+   bunx void secret put ACTION_ACCESS_CLIENT_ID
+   bunx void secret put ACTION_ACCESS_CLIENT_SECRET
+   bunx void secret put ACTION_API_TOKEN
    ```
 
-   To use a model other than Yonabe's default, also set `YONABE_MODEL`, for example to `claude-haiku-5-5`
+   To use a model other than action's default, also set `ACTION_MODEL`, for example to `claude-haiku-5-5`
 4. [Deploy again](#update)
 5. Create the label in each repository. This uses your own login of the [GitHub CLI](https://cli.github.com), because the App cannot write:
 
    ```sh
-   bun scripts/yonabe-label.ts example/app
+   bun scripts/action-label.ts example/app
    ```
 
-   `bun scripts/yonabe-label.ts --list` shows the repositories the App can see and whether they have the label. It needs the App ID and the private key from [step 7](#7-add-the-issues-you-already-had). `--limit N` changes how many it shows from 30
+   `bun scripts/action-label.ts --list` shows the repositories the App can see and whether they have the label. It needs the App ID and the private key from [step 7](#7-add-the-issues-you-already-had). `--limit N` changes how many it shows from 30
 
 A run starts only when someone in `senders` adds the label to an open issue. Other labels, pull requests and closed issues do not start one. To ask again, remove the label and add it again.
 
-The label is named `yonabe` unless you choose another name. To use another name, add `label` to `yonabe` and [deploy again](#update):
+The label is named `action` unless you choose another name. To use another name, add `label` to `action` and [deploy again](#update):
 
 ```json
-"yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "label": "acme-bot" }
+"action": { "url": "https://action.example.com", "senders": ["example"], "label": "acme-bot" }
 ```
 
-Upper and lower case are not told apart. `scripts/yonabe-label.ts` reads the name from `observation.config.json`, so write the name before you create the label. With another name, a label named `yonabe` starts nothing.
+Upper and lower case are not told apart. `scripts/action-label.ts` reads the name from `observation.config.json`, so write the name before you create the label. With another name, a label named `action` starts nothing.
 
-The result appears on the issue's page: whether Yonabe accepted it, the reason if not, the run and the pull request. When Yonabe cannot be reached or answers with a 5xx error, the Worker tries up to 3 times. It does not retry other errors.
+The result appears on the issue's page: whether action accepted it, the reason if not, the run and the pull request. When action cannot be reached or answers with a 5xx error, the Worker tries up to 3 times. It does not retry other errors.
 
 ### Handing the label to a hook
 
-With the setup above, the Worker calls Yonabe as soon as the webhook for the label arrives. A [hook](#hooks) can do the same. If the setup above works for you, you do not have to move. Moving gives you these:
+With the setup above, the Worker calls action as soon as the webhook for the label arrives. A [hook](#hooks) can do the same. If the setup above works for you, you do not have to move. Moving gives you these:
 
-- When Yonabe refuses with 429, the hook waits and sends again. You do not have to add the label again
+- When action refuses with 429, the hook waits and sends again. You do not have to add the label again
 - The Worker follows the run until it ends. Results such as a pull request, a failure or a question become events, and they can start other hooks
 - A person can approve each request before it is sent
 
 In return, the time from the label to the request grows from a few seconds to about a minute.
 
-While you move, both ways run at once. Both send the ID of the webhook delivery as `Idempotency-Key`. Yonabe answers the second request with the same key with the same run, so there is one run. If you follow the steps in this order, there is no time when a label is ignored.
+While you move, both ways run at once. Both send the ID of the webhook delivery as `Idempotency-Key`. action answers the second request with the same key with the same run, so there is one run. If you follow the steps in this order, there is no time when a label is ignored.
 
 Before you start, go through [Your first hook](#your-first-hook). You need the token and the `api` function from there.
 
-1. **Add the targets.** In `targets` in `observation.config.json`, add your Yonabe and a place that receives notices. Leave the `yonabe` key as it is. `notify` is a place of your own that takes its key in a header
+1. **Add the targets.** In `targets` in `observation.config.json`, add your action and a place that receives notices. Leave the `action` key as it is. `notify` is a place of your own that takes its key in a header
 
    ```json
    "targets": {
-     "yonabe": { "origin": "https://yonabe.example.com" },
+     "action": { "origin": "https://action.example.com" },
      "notify": { "origin": "https://notify.example.com" }
    }
    ```
 
-2. **Store the keys and deploy again.** Run `bunx void secret put HOOK_SECRETS` and enter the following. The three values of `yonabe` are the ones you stored in `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET` and `YONABE_API_TOKEN`. If you already have values for other targets, include them. Then [deploy again](#update)
+2. **Store the keys and deploy again.** Run `bunx void secret put HOOK_SECRETS` and enter the following. The three values of `action` are the ones you stored in `ACTION_ACCESS_CLIENT_ID`, `ACTION_ACCESS_CLIENT_SECRET` and `ACTION_API_TOKEN`. If you already have values for other targets, include them. Then [deploy again](#update)
 
    ```json
    {
-     "yonabe": { "clientId": "your Client ID", "clientSecret": "your Client Secret", "token": "your Yonabe API token" },
+     "action": { "clientId": "your Client ID", "clientSecret": "your Client Secret", "token": "your action API token" },
      "notify": { "token": "your token" }
    }
    ```
 
-   Enter it as one line. Keep the three values that start with `YONABE_` even after you move. The issue's page uses them to read the run and the pull request, and you need them to move back
+   Enter it as one line. Keep the three values that start with `ACTION_` even after you move. The issue's page uses them to read the run and the pull request, and you need them to move back
 3. **Create the hooks that tell you about failures.** Create and turn on the [hook that tells you when a hook stops](#when-a-hook-stops-and-how-to-hear-about-it) and the [hook that tells you when it is your turn](#hearing-that-it-is-your-turn). With them, you hear about a failed request without opening a page
-4. **Write the hook that takes over the label.** Make `yonabe.json` with this content
+4. **Write the hook that takes over the label.** Make `action.json` with this content
 
    ```json
    {
      "definition": {
-       "name": "Ask Yonabe for a pull request",
+       "name": "Ask action for a pull request",
        "trigger": { "event": "github.issue.labeled" },
        "conditions": [
-         { "path": "event.payload.label.name", "op": "eq", "value": "yonabe", "ignoreCase": true },
+         { "path": "event.payload.label.name", "op": "eq", "value": "action", "ignoreCase": true },
          { "path": "event.payload.sender.login", "op": "in", "value": ["example"], "ignoreCase": true },
          { "path": "event.payload.issue.state", "op": "eq", "value": "open" },
          { "path": "event.payload.issue.pull_request", "op": "exists", "not": true }
        ],
        "action": {
          "type": "http",
-         "target": "yonabe",
+         "target": "action",
          "method": "POST",
          "path": "/api/runs",
          "headers": {
@@ -475,20 +475,20 @@ Before you start, go through [Your first hook](#your-first-hook). You need the t
    }
    ```
 
-   - `["example"]` is the same list as `yonabe.senders`
-   - If you set `yonabe.label`, write the same name in `value` of the condition on `event.payload.label.name`. If the two names differ, the hook does not ask for your label, and after step 7 the table on the issue's page shows "Hook の条件に合わなかった" (did not match the hook's conditions). A label named `yonabe` asks Yonabe without a row in the table
-   - If you use `YONABE_MODEL`, add it to `body`, for example `"model": "claude-haiku-5-5"`
-   - The four values in `acceptStatus` come back for a closed issue, or for a repository Yonabe has no token for. They count as a failure of that one issue and do not stop the hook. 401, which means a wrong token, is not in the list, so three in a row stop the hook
+   - `["example"]` is the same list as `action.senders` in the settings
+   - If you set `action.label` in the settings, write the same name in `value` of the condition on `event.payload.label.name`. If the two names differ, the hook does not ask for your label, and after step 7 the table on the issue's page shows "Hook の条件に合わなかった" (did not match the hook's conditions). A label named `action` asks action without a row in the table
+   - If you use `ACTION_MODEL`, add it to `body`, for example `"model": "claude-haiku-5-5"`
+   - The four values in `acceptStatus` come back for a closed issue, or for a repository action has no token for. They count as a failure of that one issue and do not stop the hook. 401, which means a wrong token, is not in the list, so three in a row stop the hook
    - Make `maxPerHour` larger than the number of labels you add in an hour. Beyond it the hook stops, and the rest of the labels are not asked for
 5. **Create it stopped and test it on past labels.** The conditions are right if `"matched"` is `true` for open issues you labeled yourself, and `false` for closed issues and labels from others. Nothing is sent yet
 
    ```sh
-   api hooks --data @yonabe.json
+   api hooks --data @action.json
    HOOK=h_0123456789ab   # the id in the answer
    api "hooks/$HOOK/test" --data '{}'
    ```
 
-6. **Turn it on.** From here, Yonabe gets two requests for each label
+6. **Turn it on.** From here, action gets two requests for each label
 
    ```sh
    api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":true}'
@@ -500,19 +500,19 @@ Before you start, go through [Your first hook](#your-first-hook). You need the t
    | --- | --- |
    | `api "executions?hook=$HOOK"` | `status` is `sent`, `responseStatus` is 200, and there is a `runId` |
    | The issue's page | 受け付けた (accepted). The run has the same ID as the `runId` above |
-   | Yonabe | One run for the issue |
+   | action | One run for the issue |
 
-7. **Leave it to the hook alone.** Add `hook` to `yonabe` and [deploy again](#update). The Worker stops calling Yonabe when the webhook arrives, and only the hook asks. Try one more label, and `responseStatus` is 202
+7. **Leave it to the hook alone.** Add `hook` to `action` in the settings and [deploy again](#update). The Worker stops calling action when the webhook arrives, and only the hook asks. Try one more label, and `responseStatus` is 202
 
    ```json
-   "yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
+   "action": { "url": "https://action.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
    ```
 
 After the move, the results still appear on the same issue's page. Until the hook has sent the request, the result is "Hook に任せた" (left to the hook), and the reason column says why, such as "Hook の判定を待っている" (waiting for the hook to check it) or "承認待ち" (waiting for approval).
 
 To go back, follow this order.
 
-1. Leave the hook on, remove `yonabe.hook`, and [deploy again](#update). From here, both ask again
+1. Leave the hook on, remove `action.hook` from the settings, and [deploy again](#update). From here, both ask again
 2. Wait about two minutes. Then check that no request is left to send
 
    ```sh
@@ -528,7 +528,7 @@ To go back, follow this order.
    api "hooks/$HOOK" -X PATCH --data '{"version":1,"enabled":false}'
    ```
 
-If you added a label while only the hook was asking, and never opened that issue's page, its table stays at "送信中" (sending) after you go back. Yonabe already has the request, so do not add the label again. `api "executions?hook=$HOOK"` shows the real result. To have the table right too, open each of those pages once before you go back. If you notice it only later, put `yonabe.hook` back, deploy, open the pages, and go back in the same order. Turn the hook on before you do this, so that labels are still asked for.
+If you added a label while only the hook was asking, and never opened that issue's page, its table stays at "送信中" (sending) after you go back. action already has the request, so do not add the label again. `api "executions?hook=$HOOK"` shows the real result. To have the table right too, open each of those pages once before you go back. If you notice it only later, put `action.hook` back in the settings, deploy, open the pages, and go back in the same order. Turn the hook on before you do this, so that labels are still asked for.
 
 ## Hooks
 
@@ -751,7 +751,7 @@ In `path`, `headers` and `body` you can insert the same names, written like `{{e
 
 A receiver may only say that it accepted the request, and finish the work later. For that, write `track` in `action`. The every-minute job reads the state from the receiver's API, and writes an event when the work ends. Without `track`, it ends when the receiver accepts the request.
 
-This example is for a receiver that answers `POST /jobs` with `{"job":{"id":"42"}}` and gives the state at `GET /jobs/42`. The one for Yonabe is in [Handing the label to a hook](#handing-the-label-to-a-hook).
+This example is for a receiver that answers `POST /jobs` with `{"job":{"id":"42"}}` and gives the state at `GET /jobs/42`. The one for action (the app that makes the pull requests) is in [Handing the label to a hook](#handing-the-label-to-a-hook).
 
 ```json
 "track": {
@@ -785,7 +785,7 @@ This example is for a receiver that answers `POST /jobs` with `{"job":{"id":"42"
 
 `GET /api/executions` also shows the result in `runState`, `runUrl`, `artifactUrls`, `runError`, `runErrorCode` and `retryAt`. If the state could not be read, `checkError` says why.
 
-The result can start the next hook. This one tells you when the Yonabe hook above made a pull request. Replace `h_0123456789ab` with the `id` of the hook that asked for the work.
+The result can start the next hook. This one tells you when the action hook above made a pull request. Replace `h_0123456789ab` with the `id` of the hook that asked for the work.
 
 ```json
 {
@@ -921,10 +921,10 @@ Then write the hook like this.
 
 #### Answering a question to continue
 
-When a Yonabe run stops with a question, one `question` is made. Send the answer to Yonabe, and the work continues in the same thread. First add another target to `targets`, with the same `origin` as `yonabe`.
+When an action run stops with a question, one `question` is made. Send the answer to action, and the work continues in the same thread. First add another target to `targets`, with the same `origin` as `action`.
 
 ```json
-"targets": { "yonabe-answer": { "origin": "https://yonabe.example.com" } }
+"targets": { "action-answer": { "origin": "https://action.example.com" } }
 ```
 
 Then create a hook with this content.
@@ -940,7 +940,7 @@ Then create a hook with this content.
     ],
     "action": {
       "type": "http",
-      "target": "yonabe-answer",
+      "target": "action-answer",
       "method": "POST",
       "path": "/api/runs/{{event.after.runId}}/messages",
       "headers": {
@@ -977,7 +977,7 @@ Then create a hook with this content.
 }
 ```
 
-- In `HOOK_SECRETS`, `yonabe-answer` gets an API token that Yonabe allows to send text. Do not allow that for the token of the label hook. Anyone with a token that can write hooks can send any text to this target
+- In `HOOK_SECRETS`, `action-answer` gets an API token that action allows to send text. Do not allow that for the token of the label hook. Anyone with a token that can write hooks can send any text to this target
 - When the continued run ends, events such as `execution.succeeded` are written as the result of this hook. If it stops with a question again, another `question` is made
 - If you follow work of other receivers with `track` too, add a condition on `event.after.hookId`
 - If you answered directly in the thread, close the question with `dismiss`
@@ -1444,11 +1444,11 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | `access.teamDomain`, `access.aud` | none | Your Access team and application. Without `access`, the Worker gets no public address at all |
 | `access.apiClientIds` | none | Client IDs of the service tokens that may read `/api/` |
 | `access.hookClientIds`, `access.eventClients`, `targets`, `notify`, `watches` | none | For [hooks](#hooks). See [Keys for hooks](#keys-for-hooks) |
-| `yonabe.url` | none | Address of your Yonabe |
-| `yonabe.senders` | none | GitHub users whose label starts a run. Required with `yonabe.url` |
-| `yonabe.label` | `yonabe` | Name of the label that starts a run. Upper and lower case are not told apart. 1 to 50 characters, with no space at either end and no line break |
-| `yonabe.hook` | none | ID of the hook that takes over the label. With it, the webhook no longer calls Yonabe, and the table on `/item` shows the result of the hook's execution. See [Handing the label to a hook](#handing-the-label-to-a-hook) for the steps to move |
-| `action` | none | The new name of `yonabe`, with the same keys inside. Write one of the two, not both. With `action`, the names of the Worker variables start with `ACTION_` instead of `YONABE_` |
+| `action.url` | none | Address of your action |
+| `action.senders` | none | GitHub users whose label starts a run. Required with `action.url` |
+| `action.label` | `action` | Name of the label that starts a run. Upper and lower case are not told apart. 1 to 50 characters, with no space at either end and no line break |
+| `action.hook` | none | ID of the hook that takes over the label. With it, the webhook no longer calls action, and the table on `/item` shows the result of the hook's execution. See [Handing the label to a hook](#handing-the-label-to-a-hook) for the steps to move |
+| `yonabe` | none | The former name of `action`, with the same keys inside. Write one of the two, not both. With `yonabe`, the names of the Worker variables start with `YONABE_` instead of `ACTION_`. [Update](#updating-to-the-version-that-renames-yonabe-to-action) has the steps to move |
 | `repoAliases` | none | Repositories you renamed. Each entry has `stored`, the name already in the database, and `shown`, the new name |
 | `links.defaultIssueRepo` | none | Repository used by `/api/links?issue=` when `repo` is missing |
 | `links.bareRefRepos` | none | Repositories where a bare `#12` in a pull request counts as an issue. See [/api/links](#apilinks) |
@@ -1465,9 +1465,9 @@ Secrets are not in this file. They are stored in the Worker with `bunx void secr
 | Name | Needed |
 | --- | --- |
 | `GITHUB_WEBHOOK_SECRET` | Always |
-| `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET`, `YONABE_API_TOKEN` | For Yonabe |
-| `YONABE_MODEL` | Optional, for Yonabe |
-| `ACTION_ACCESS_CLIENT_ID`, `ACTION_ACCESS_CLIENT_SECRET`, `ACTION_API_TOKEN`, `ACTION_MODEL` | The new names of the four above. The Worker reads these first, and reads the names that start with `YONABE_` only when these are empty. The values are the same |
+| `ACTION_ACCESS_CLIENT_ID`, `ACTION_ACCESS_CLIENT_SECRET`, `ACTION_API_TOKEN` | For action |
+| `ACTION_MODEL` | Optional, for action |
+| `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET`, `YONABE_API_TOKEN`, `YONABE_MODEL` | The former names of the four above. The Worker reads the names that start with `ACTION_` first, and reads these only when those are empty. The values are the same |
 | `HOOK_SECRETS` | For hooks that send a token or a key. See [Keys for hooks](#keys-for-hooks) |
 | `AI_API_KEY` | For `ai`. The AI is not called until both are set |
 
@@ -1532,7 +1532,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `items` | The current state of each issue and pull request |
 | `item_meta` | Labels, assignees and text |
 | `links` | Which pull request mentions which issue |
-| `action_requests` | What was asked of Yonabe, and the result. The table was named `yonabe_requests` before; the migration renames it and keeps its rows |
+| `action_requests` | What was asked of action, and the result. The table was named `yonabe_requests` before; the migration renames it and keeps its rows |
 | `foreign_installations` | Name and installation ID of other accounts that installed the App |
 | `resources` | The current state of each observed item, in the [shared form](#copy-old-rows-into-the-shared-tables). These are your issues and pull requests, the URLs in `watches`, and the resources sent to `/api/events` |
 | `observation_events` | Every observed change, one row each, in the shared form. For GitHub the body stays only in `events` |
@@ -1569,7 +1569,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 - On the free plan, D1 refuses queries after the daily limit until 00:00 UTC. Deliveries that fail in that time are not resent by themselves
 - We have not measured whether the free plan is enough, in particular its 10 ms of CPU time for large deliveries
 - [AI judgments](#ai-judgments) cost money with your AI provider, separately. See [Limits and cost](#limits-and-cost) for an estimate
-- The domain itself and Yonabe are separate
+- The domain itself and action are separate
 
 ## Security
 
@@ -1604,6 +1604,42 @@ Before updating to the version that adds two indexes for the screens, count rows
 ```sh
 bunx void db execute --remote "SELECT (SELECT count(*) FROM executions) + (SELECT count(*) FROM observation_events WHERE cause_execution_id IS NOT NULL) AS n"
 ```
+
+### Updating to the version that renames Yonabe to action
+
+The app that makes the pull requests changed its name from Yonabe to action. The names on the observation side changed with it:
+
+| Where | Former name | New name |
+| --- | --- | --- |
+| Section in the settings | `yonabe` | `action` |
+| Worker variables | `YONABE_URL`, `YONABE_SENDERS`, `YONABE_LABEL`, `YONABE_HOOK` | `ACTION_URL`, `ACTION_SENDERS`, `ACTION_LABEL`, `ACTION_HOOK` |
+| Secrets | `YONABE_ACCESS_CLIENT_ID`, `YONABE_ACCESS_CLIENT_SECRET`, `YONABE_API_TOKEN`, `YONABE_MODEL` | `ACTION_ACCESS_CLIENT_ID`, `ACTION_ACCESS_CLIENT_SECRET`, `ACTION_API_TOKEN`, `ACTION_MODEL` |
+| D1 table | `yonabe_requests` | `action_requests` |
+| Default name of the label | `yonabe` | `action` |
+| Script that creates the label | `scripts/yonabe-label.ts` | `scripts/action-label.ts` |
+
+The section, the variables and the secrets still work under their former names. The migration in the update renames the table to `action_requests` and keeps its rows. Only an installation that relied on the default name of the label has something to do when it updates.
+
+If you did not set `label` and asked with a label named `yonabe`, add `"label": "yonabe"` to the settings when you update. The default is `action` even when the section is still named `yonabe`. Without it, a label named `yonabe` starts nothing.
+
+```json
+"yonabe": { "url": "https://action.example.com", "senders": ["example"], "label": "yonabe" }
+```
+
+Move the names in these two steps. Either can come first, and everything works with only one of them done.
+
+1. Rename the section in the settings from `yonabe` to `action` and deploy again. The keys inside are the same. The names of the Worker variables then start with `ACTION_`. The build stops if you write both sections
+2. Store the secrets again under the new names, with the same values. If you used `YONABE_MODEL`, store `ACTION_MODEL` too
+
+   ```sh
+   bunx void secret put ACTION_ACCESS_CLIENT_ID
+   bunx void secret put ACTION_ACCESS_CLIENT_SECRET
+   bunx void secret put ACTION_API_TOKEN
+   ```
+
+The Worker reads the new name first, and reads the former name only when the new one is empty. `/settings` marks a secret that is still stored under its former name.
+
+The names of hook targets are your own. They are in three places: the keys of `targets`, the outer keys of `HOOK_SECRETS`, and `target` in the hook's definition. The examples in this README now use `action` and `action-answer`, but an installation that runs with `yonabe` or `yonabe-answer` keeps working as it is. To rename a target, add the new name with the same values to `targets` and `HOOK_SECRETS`, deploy again, change `target` in the hook's definition, and then remove the former name.
 
 ### Copy old rows into the shared tables
 
@@ -1658,7 +1694,7 @@ Also run it:
 3. In Zero Trust, delete the two Access applications. Then, under **Access controls** > **Policies**, delete the three policies from step 2 if they are still there. Delete the service tokens last, because Cloudflare refuses to delete a token that a policy still uses
 4. On your computer, delete the folder and the App's private key. `artifacts/` can contain texts from your issues
 
-If you used Yonabe, delete its API token and service token there too.
+If you used action, delete its API token and service token there too.
 
 ## Limits
 

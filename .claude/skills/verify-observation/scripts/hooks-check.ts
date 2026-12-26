@@ -189,14 +189,14 @@ check("watch", "Event の type、鍵、Resource", (f) => [f.keys, f.resource], [
 check("watch", "header に秘密の値を差し込んで読む", (f) => [f.authorization.length >= 5, new Set(f.authorization).size, f.authorization[0]], [true, 1, "Bearer fake-dest-token"])
 check("watch", "比べる部分の無い応答は失敗に数え、Event を作らず、API で読める", (f) => [f.broken, f.polls], [{ failures: 1, error: "string", events: 2 }, [["watch:state", 1]]])
 
-// いまの経路の要求との違いは、Phase 3 で経路を移すときに Yonabe から見える違いになる。届くポートと、Hook だけが付ける実行の id のほかは許さない
+// いまの経路の要求との違いは、Phase 3 で経路を移すときに action から見える違いになる。届くポートと、Hook だけが付ける実行の id のほかは許さない
 const ALLOWED = ["host", "x-observation-execution"]
 const comparable = (list: F[]) => list.map((c) => ({ ...c, headers: Object.entries(c.headers).filter(([name]) => !ALLOWED.includes(name)).sort(([a], [b]) => (a < b ? -1 : 1)) }))
-check("yonabe", "いまの経路は、頼む3件だけを送る", (f) => f.now.map((c: F) => c.headers["idempotency-key"]), (f: F) => f.asked)
-check("yonabe", "Hook も同じ3件だけを送る。別のラベル、許していない人、閉じた issue、PR では送らない", (f) => [f.before, f.hook.map((c: F) => c.headers["idempotency-key"]), f.skipped.length], (f: F) => [0, f.asked, 4])
-check("yonabe", "method、path、本文のバイト列、header が、いまの経路の要求と同じ", (f) => comparable(f.hook), (f: F) => comparable(f.now))
-check("yonabe", "Access の値と Bearer が届いている", (f) => f.hook.map((c: F) => [c.headers["cf-access-client-id"], c.headers["cf-access-client-secret"], c.headers.authorization, c.headers["accept-language"]]), times(3, ["fake-client.access", "fake-client-secret", "Bearer yon_fake_token", "ja"]))
-check("yonabe", "409 は、acceptStatus にあるので sent になる", (f) => f.executions, [["sent", 202], ["sent", 202], ["sent", 409]])
+check("action-label", "いまの経路は、頼む3件だけを送る", (f) => f.now.map((c: F) => c.headers["idempotency-key"]), (f: F) => f.asked)
+check("action-label", "Hook も同じ3件だけを送る。別のラベル、許していない人、閉じた issue、PR では送らない", (f) => [f.before, f.hook.map((c: F) => c.headers["idempotency-key"]), f.skipped.length], (f: F) => [0, f.asked, 4])
+check("action-label", "method、path、本文のバイト列、header が、いまの経路の要求と同じ", (f) => comparable(f.hook), (f: F) => comparable(f.now))
+check("action-label", "Access の値と Bearer が届いている", (f) => f.hook.map((c: F) => [c.headers["cf-access-client-id"], c.headers["cf-access-client-secret"], c.headers.authorization, c.headers["accept-language"]]), times(3, ["fake-client.access", "fake-client-secret", "Bearer yon_fake_token", "ja"]))
+check("action-label", "409 は、acceptStatus にあるので sent になる", (f) => f.executions, [["sent", 202], ["sent", 202], ["sent", 409]])
 
 check("event-crash", "Event を書いた後、tick の前に落とした", (f) => [f.before, f.restarted], [{ event: "number", executions: 0, calls: 0 }, { executions: 0, calls: 0 }])
 check("event-crash", "立て直した後の tick で1回だけ送る", (f) => f.after, { numbers: [true], statuses: ["sent"] })

@@ -1,4 +1,4 @@
-// Hook と watch の偽の宛先。hooks-local.sh、executions-local.sh、screens-local.sh が HOOK_TARGETS や YONABE_URL に向ける。受けた要求は、header と本文を受けたまま1行1件の JSON で LOG に追記する。
+// Hook と watch の偽の宛先。hooks-local.sh、executions-local.sh、screens-local.sh が HOOK_TARGETS や ACTION_URL に向ける。受けた要求は、header と本文を受けたまま1行1件の JSON で LOG に追記する。
 // 応え方は path の最後の区切りで決める。.json で終わる path には DIR の同じ名前のファイルを返す。
 // 使い方: bun fake-target.ts <port> <log.jsonl> <dir>
 import { appendFileSync } from "node:fs"
@@ -13,11 +13,11 @@ if (!port || !log || !dir) {
 const seen = new Map<string, number>()
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => Response.json(body, { status, headers })
 
-// Yonabe の POST /api/runs は、受け付けると 202 と run を返す。run の無い 202 を、いまの経路は失敗として記録する
+// action の POST /api/runs は、受け付けると 202 と run を返す。run の無い 202 を、いまの経路は失敗として記録する
 function answerRuns(raw: string, nth: number): Response {
   const { repo, issue } = JSON.parse(raw)
   if (repo.endsWith("-s409")) return json(409, { error: "closed", code: "issue_closed" })
-  return json(202, { run: { id: `r_fake${nth}`, repo, issue, state: "queued", branch: `yonabe/issue-${issue}-fake${nth}` } })
+  return json(202, { run: { id: `r_fake${nth}`, repo, issue, state: "queued", branch: `action/issue-${issue}-fake${nth}` } })
 }
 
 async function answer(mode: string, nth: number, authorization: string | null, raw: string, url: string): Promise<Response> {

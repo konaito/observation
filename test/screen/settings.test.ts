@@ -229,19 +229,19 @@ describe("足りないもの", () => {
       expect([wrong, status, missingIn(html)]).toEqual([wrong, 200, ["secret SOURCE_SLACK malformed"]])
     }
   })
-  test("Yonabe の値の使い道は、設定したラベル名で出す。ACTION_LABEL が空か無ければ yonabe", () => {
+  test("action の値の使い道は、設定したラベル名で出す。ACTION_LABEL が空か無ければ action", () => {
     const usesOf = (env: Record<string, unknown>) => secretPresence(env).filter(({ name }) => ["ACTION_API_TOKEN", "ACTION_MODEL"].includes(name)).flatMap(({ uses }) => uses)
-    const standard = ["yonabeラベルと、issueの画面でrunとPRを読む", "yonabeラベルのモデル。無ければYonabeの既定"]
+    const standard = ["actionラベルと、issueの画面でrunとPRを読む", "actionラベルのモデル。無ければactionの既定"]
     expect([usesOf(FULL), usesOf({ ...FULL, ACTION_LABEL: "" })]).toEqual([standard, standard])
-    expect(usesOf({ ...FULL, ACTION_LABEL: "acme-bot" })).toEqual(["acme-botラベルと、issueの画面でrunとPRを読む", "acme-botラベルのモデル。無ければYonabeの既定"])
+    expect(usesOf({ ...FULL, ACTION_LABEL: "acme-bot" })).toEqual(["acme-botラベルと、issueの画面でrunとPRを読む", "acme-botラベルのモデル。無ければactionの既定"])
   })
-  test("Yonabe の値は、URL があれば、ラベルを Hook に任せていても要る。/item が run と PR を読む。モデルは無くてもよい。AI の鍵は、設定の ai があるときだけ要る", async () => {
+  test("action の値は、URL があれば、ラベルを Hook に任せていても要る。/item が run と PR を読む。モデルは無くてもよい。AI の鍵は、設定の ai があるときだけ要る", async () => {
     const without = { ...FULL, ACTION_ACCESS_CLIENT_ID: undefined, ACTION_ACCESS_CLIENT_SECRET: undefined, ACTION_API_TOKEN: undefined, ACTION_MODEL: undefined, AI_API_KEY: undefined }
-    const yonabe = ["ACTION_ACCESS_CLIENT_ID", "ACTION_ACCESS_CLIENT_SECRET", "ACTION_API_TOKEN"].map((name) => `secret ${name} absent`)
-    expect(missingIn((await open(without)).html)).toEqual(["secret AI_API_KEY absent", ...yonabe])
-    expect(missingIn((await open({ ...without, AI_SETTINGS: "" })).html)).toEqual(yonabe)
+    const absent = ["ACTION_ACCESS_CLIENT_ID", "ACTION_ACCESS_CLIENT_SECRET", "ACTION_API_TOKEN"].map((name) => `secret ${name} absent`)
+    expect(missingIn((await open(without)).html)).toEqual(["secret AI_API_KEY absent", ...absent])
+    expect(missingIn((await open({ ...without, AI_SETTINGS: "" })).html)).toEqual(absent)
     const handedOver = { AI_SETTINGS: "", ACTION_HOOK: "h_0123456789ab" }
-    expect(missingIn((await open({ ...without, ...handedOver })).html)).toEqual(yonabe)
+    expect(missingIn((await open({ ...without, ...handedOver })).html)).toEqual(absent)
     const useOf = async (env: Record<string, unknown>, name: string) => rowOf((await open(env)).html, "data-secret", name)?.["data-use"]
     expect([await useOf({ ...FULL, ...handedOver }, "ACTION_API_TOKEN"), await useOf({ ...FULL, ...handedOver }, "ACTION_MODEL"), await useOf(FULL, "ACTION_MODEL")]).toEqual(["needed", "unused", "optional"])
     expect(missingIn((await open({ ...without, AI_SETTINGS: "", ACTION_URL: "" })).html)).toEqual([])

@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
-import { maskHtml, removeAdded, type Window } from "./replay-mask"
+import { RENAMED_HTML, maskHtml, removeAdded, renameCounts, renameIn, renameReport, type Window } from "./replay-mask"
 import { GETS, SECRET, TABLES, buildSteps, fixtureBase, type Step } from "./replay-seq"
 
 const [oldBase, newBase, oldDir, newDir, out, startArg] = process.argv.slice(2)
@@ -13,6 +13,7 @@ const sides = [
   { label: "old", base: oldBase, dir: oldDir },
   { label: "new", base: newBase, dir: newDir },
 ] as const
+const configOf = (dir: string) => `${out}/${sides.find((side) => side.dir === dir)!.label}-observation.config.json`
 
 const encoder = new TextEncoder()
 async function hmac(secret: string, raw: string): Promise<string> {
@@ -49,7 +50,7 @@ async function post(base: string, s: Step): Promise<Res> {
 }
 
 async function execute(dir: string, sql: string): Promise<{ rows: Record<string, unknown>[] | undefined; text: string }> {
-  const p = Bun.spawn(["bunx", "void", "db", "execute", "--json", sql], { cwd: dir, stdout: "pipe", stderr: "pipe" })
+  const p = Bun.spawn(["bunx", "void", "db", "execute", "--json", sql], { cwd: dir, env: { ...process.env, OBSERVATION_CONFIG: configOf(dir) }, stdout: "pipe", stderr: "pipe" })
   const text = await new Response(p.stdout).text()
   await p.exited
   let rows: Record<string, unknown>[] | undefined
@@ -72,7 +73,7 @@ async function requestsTable(dir: string): Promise<string> {
   return rows[0].name
 }
 
-async function pendingYonabe(dir: string): Promise<number> {
+async function pendingAction(dir: string): Promise<number> {
   const table = await requestsTable(dir)
   const { rows, text } = await execute(dir, `SELECT count(*) AS n FROM ${table} WHERE outcome = 'pending'`)
   const n = rows?.[0]?.n
@@ -80,9 +81,9 @@ async function pendingYonabe(dir: string): Promise<number> {
   return n
 }
 
-async function waitYonabe(dir: string): Promise<void> {
+async function waitAction(dir: string): Promise<void> {
   for (let i = 0; i < 60; i++) {
-    if ((await pendingYonabe(dir)) === 0) return
+    if ((await pendingAction(dir)) === 0) return
     await Bun.sleep(500)
   }
   throw new Error(`${await requestsTable(dir)} の pending が30秒で消えない（${dir}）`)
@@ -113,12 +114,13 @@ for (const [i, s] of steps.entries()) {
   if (o.status !== s.expect.status || (s.expect.body && !o.body.includes(s.expect.body))) {
     expectFailures.push(`${n} ${s.name}: 期待 ${s.expect.status} ${s.expect.body ?? ""}、元の版 ${o.status} ${o.body.slice(0, 200)}`)
   }
-  if (s.waitYonabe) await Promise.all(sides.map((side) => waitYonabe(side.dir)))
+  if (s.waitAction) await Promise.all(sides.map((side) => waitAction(side.dir)))
 }
 
 const masks: Record<string, string[]> = { old: [], new: [] }
 const getIndex: Record<string, string[]> = { old: [], new: [] }
 const addedHtml: Record<string, { removed: number; lines: string[] }> = { old: { removed: 0, lines: [] }, new: { removed: 0, lines: [] } }
+const renamedHtml = { old: renameCounts(RENAMED_HTML), new: renameCounts(RENAMED_HTML) }
 for (const side of sides) mkdirSync(`${out}/${side.label}/get`, { recursive: true })
 for (const [i, path] of GETS.entries()) {
   const n = String(i + 1).padStart(2, "0")
@@ -132,7 +134,7 @@ for (const [i, path] of GETS.entries()) {
         const added = removeAdded(body, path)
         addedHtml[side.label].removed += added.removed.length
         for (const line of [...added.removed.map((id) => `外した: ${id}`), ...added.refused.map((why) => `外さなかった: ${why}`)]) addedHtml[side.label].lines.push(`  ${n} ${path} ${line}`)
-        const m = await maskHtml(added.html, w)
+        const m = await maskHtml(renameIn(added.html, RENAMED_HTML, renamedHtml[side.label]), w)
         body = m.html
         masks[side.label].push(`${n} ${path} masked=${m.count.masked}${m.count.refused.map((r) => `\n  伏せなかった: ${r}`).join("")}`)
       }
@@ -152,6 +154,11 @@ for (const side of sides) {
 }
 // old/ と new/ の下に書くと、足した要素の数の違いだけで FAIL になる
 writeFileSync(`${out}/added-html.txt`, `${sides.map(({ label }) => [`${label} ${addedHtml[label].removed}`, ...addedHtml[label].lines].join("\n")).join("\n")}\n`)
+const renameProblems = sides.flatMap(({ label }) => {
+  const report = renameReport(RENAMED_HTML, renamedHtml[label])
+  writeFileSync(`${out}/${label}-renamed-html.txt`, report.lines.map((line) => `${line}\n`).join(""))
+  return report.problems.map((problem) => `${label}: ${problem}`)
+})
 writeFileSync(`${out}/expect.txt`, expectFailures.length === 0 ? `元の版の応答は ${steps.length} 件とも期待どおり\n` : expectFailures.join("\n") + "\n")
 const endMs = Date.now()
 writeFileSync(`${out}/days.txt`, `start ${jstDay(startMs)}\nend ${jstDay(endMs)}\n`)
@@ -159,5 +166,9 @@ console.log(`webhook ${steps.length} 件（delivery ${new Set(deliveries).size} 
 if (expectFailures.length > 0) {
   console.error(expectFailures.join("\n"))
   process.exit(4)
+}
+if (renameProblems.length > 0) {
+  console.error(`名前の対応が、前の名前と今の名前のどちらか一方に決まらない:\n${renameProblems.join("\n")}`)
+  process.exit(5)
 }
 if (jstDay(startMs) !== jstDay(endMs)) process.exit(3)

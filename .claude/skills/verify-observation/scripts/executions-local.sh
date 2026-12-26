@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# 実行の状態、人の答え、yonabe ラベルの移し方の手元の検証（docs/design/phase-3-executions.md の14章の受け入れ条件）。
-# 版を一時ディレクトリに出し、空の D1、偽の Yonabe、偽の Cloudflare Access、偽の宛先、開発サーバーを立て、webhook と API と tick で動かす。
+# 実行の状態、人の答え、action ラベルの移し方の手元の検証（docs/design/phase-3-executions.md の14章の受け入れ条件）。
+# 版を一時ディレクトリに出し、空の D1、偽の action、偽の Cloudflare Access、偽の宛先、開発サーバーを立て、webhook と API と tick で動かす。
 # 流すのは executions-drive.ts、判定は executions-check.ts。Hook の定義は README.ja.md の例をそのまま使う。
 set -euo pipefail
 SCENES="result chain question review recheck race access limits runfail"
 MOVE="move"
 usage() {
   echo "usage: executions-local.sh [--only <場面>[,<場面>…]] [--label <名前>] [版]"
-  echo "  --label は、設定の yonabe.label と、送るラベルと、Hook の条件の値をその名前にする。既定は yonabe"
+  echo "  --label は、設定の action.label と、送るラベルと、Hook の条件の値をその名前にする。既定は action"
   echo "  版はコミット（ref）か、git の作業ツリーのディレクトリ。既定はこの台本のある作業ツリーで、まだコミットしていない変更も写す"
   echo "  場面: $SCENES $MOVE"
 }
@@ -54,23 +54,23 @@ export OBSERVATION_CONFIG="$OUT/observation.config.json"
 python3 - "$OBSERVATION_CONFIG" "$LABEL" <<'PY'
 import json, sys
 path, label = sys.argv[1:3]
-yonabe = {"url": "https://yonabe.example.com", "senders": ["example", "another"]}
+section = {"url": "https://action.example.com", "senders": ["example", "another"]}
 if label:
-    yonabe["label"] = label
-json.dump({"name": "observation", "allowedAccounts": ["example"], "yonabe": yonabe}, open(path, "w"), ensure_ascii=False)
+    section["label"] = label
+json.dump({"name": "observation", "allowedAccounts": ["example"], "action": section}, open(path, "w"), ensure_ascii=False)
 PY
-export DRIVE_LABEL="${LABEL:-yonabe}"
+export DRIVE_LABEL="${LABEL:-action}"
 mkdir "$OUT/served"
 : > "$OUT/dest.jsonl"
-: > "$OUT/yonabe.jsonl"
+: > "$OUT/action.jsonl"
 FAKES="5520 5579"
-launch yonabe "$OUT/yonabe.log" "$WORK" $FAKES bun "$HERE/fake-yonabe.ts" {port} "$OUT/yonabe.jsonl" || fail "5520-5579 に空きが無い"
-await_server yonabe "" 10 || fail "偽の Yonabe を立てられない（$OUT/yonabe.log）"
+launch action "$OUT/action.log" "$WORK" $FAKES bun "$HERE/fake-action.ts" {port} "$OUT/action.jsonl" || fail "5520-5579 に空きが無い"
+await_server action "" 10 || fail "偽の action を立てられない（$OUT/action.log）"
 launch dest "$OUT/dest.log" "$WORK" $FAKES bun "$HERE/fake-target.ts" {port} "$OUT/dest.jsonl" "$OUT/served" || fail "5520-5579 に空きが無い"
 await_server dest "" 10 || fail "偽の宛先を立てられない（$OUT/dest.log）"
 launch access "$OUT/access.log" "$WORK" $FAKES bun "$HERE/fake-access.ts" {port} "$(printf 'a%.0s' $(seq 64))" || fail "5520-5579 に空きが無い"
 await_server access "" 10 || fail "偽の Cloudflare Access を立てられない（$OUT/access.log）"
-export YONABE_AT="http://127.0.0.1:$yonabe_PORT" DEST_AT="http://127.0.0.1:$dest_PORT" ACCESS_AT="http://127.0.0.1:$access_PORT"
+export ACTION_AT="http://127.0.0.1:$action_PORT" DEST_AT="http://127.0.0.1:$dest_PORT" ACCESS_AT="http://127.0.0.1:$access_PORT"
 
 (cd "$APP" && bun install --frozen-lockfile) > "$OUT/install.log" 2>&1 || fail "bun install が落ちた（$OUT/install.log）"
 bun "$HERE/readme-check.ts" "$APP" > "$OUT/readme.txt" 2>&1 || fail "README の JSON の例が検査を通らない（$OUT/readme.txt）: $(tail -1 "$OUT/readme.txt")"
@@ -100,7 +100,7 @@ if wanted "$MOVE"; then
   redeploy now
   drive "$MOVE:now"
   drive "$MOVE:both"
-  # いまの経路が Yonabe の応答を待つ間に Worker が落ち、そのまま Hook だけの設定で立ち上がる
+  # いまの経路が action の応答を待つ間に Worker が落ち、そのまま Hook だけの設定で立ち上がる
   crash_pid "$dev_PID" || fail "開発サーバーを SIGKILL で止められない"
   redeploy hook
   drive "$MOVE:hook"

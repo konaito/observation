@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 必須の値だけの設定（name と allowedAccounts）で開発サーバーを立て、省ける機能が無い状態の動きを確かめる。
-# yonabe ラベルに何もしない、改名の別名が無い、/api/links の repo の既定が無い、番号だけの参照を読まない、許可していないアカウントを積まない。
+# action ラベルに何もしない、改名の別名が無い、/api/links の repo の既定が無い、番号だけの参照を読まない、許可していないアカウントを積まない。
 # 使い方: .claude/skills/verify-observation/scripts/minimal-local.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -21,7 +21,7 @@ cleanup() {
 }
 trap cleanup EXIT
 lock_worktree
-[ -f .env ] && fail ".env がある。YONABE_URL などが入っていると結果が変わるので、退けてから走らせる"
+[ -f .env ] && fail ".env がある。ACTION_URL などが入っていると結果が変わるので、退けてから走らせる"
 echo '{ "name": "observation", "allowedAccounts": ["example"] }' > "$OUT/observation.config.json"
 export OBSERVATION_CONFIG="$OUT/observation.config.json"
 
@@ -42,18 +42,18 @@ post() {  # $1=名前 $2=event $3=payload
   { echo "## $1"; WEBHOOK_SECRET="$SECRET" bun scripts/send-webhook.ts "$BASE/webhook/github" "$2" "$OUT/payload-$1.json" "$RUN-$1"; } >> "$OUT/webhook.txt"
 }
 repo_of() { printf '"installation":{"id":1},"repository":{"full_name":"%s","owner":{"login":"%s"}},"sender":{"login":"example"}' "$1" "${1%%/*}"; }
-post labeled issues "{\"action\":\"labeled\",\"label\":{\"name\":\"yonabe\"},$(repo_of "$R"),\"issue\":{\"number\":1,\"title\":\"t\",\"state\":\"open\",\"updated_at\":\"2026-12-01T00:00:00Z\",\"labels\":[{\"name\":\"yonabe\"}]}}"
+post labeled issues "{\"action\":\"labeled\",\"label\":{\"name\":\"action\"},$(repo_of "$R"),\"issue\":{\"number\":1,\"title\":\"t\",\"state\":\"open\",\"updated_at\":\"2026-12-01T00:00:00Z\",\"labels\":[{\"name\":\"action\"}]}}"
 post pr pull_request "{\"action\":\"opened\",$(repo_of "$R"),\"pull_request\":{\"number\":2,\"title\":\"p\",\"state\":\"open\",\"updated_at\":\"2026-12-01T00:00:00Z\",\"body\":\"Closes #1\\n#3\\n前の #4\"}}"
 post foreign issues "{\"action\":\"opened\",$(repo_of "stranger/obs-$RUN"),\"issue\":{\"number\":1,\"title\":\"t\",\"state\":\"open\",\"updated_at\":\"2026-12-01T00:00:00Z\"}}"
 cat "$OUT/webhook.txt"
 [ "$(grep -c '"stored":true' "$OUT/webhook.txt")" = 2 ] || fail "webhook が2件積まれていない"
 grep -A1 '## foreign' "$OUT/webhook.txt" | grep -q 'account not allowed' || fail "許可していないアカウントが積まれた"
 
-bunx void db execute --json "SELECT count(*) AS n FROM action_requests WHERE delivery_id LIKE '$RUN-%'" > "$OUT/d1-yonabe.json" 2>&1
-grep -q '"n": *0' "$OUT/d1-yonabe.json" || fail "yonabe の設定が無いのに action_requests に行がある"
+bunx void db execute --json "SELECT count(*) AS n FROM action_requests WHERE delivery_id LIKE '$RUN-%'" > "$OUT/d1-action.json" 2>&1
+grep -q '"n": *0' "$OUT/d1-action.json" || fail "action の設定が無いのに action_requests に行がある"
 curl -s "$BASE/item?repo=$R&number=1" > "$OUT/item.html"
 grep -q 'data-testid="history"' "$OUT/item.html" || fail "履歴が出ない"
-! grep -q 'data-testid="yonabe"' "$OUT/item.html" || fail "yonabe の設定が無いのに Yonabe の表が出る"
+! grep -q 'data-testid="action-requests"' "$OUT/item.html" || fail "action の設定が無いのに action の表が出る"
 
 api() { echo "## $1"; curl -s -w '\n%{http_code}\n' "$BASE/api/links?$1"; }
 { api "issue=1"; api "issue=1&repo=$R"; api "pr=$R%232"; } > "$OUT/links.txt"

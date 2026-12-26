@@ -1,18 +1,18 @@
 // executions-local.sh が場面ごとに呼ぶ。webhook、API、tick、人とトークンの答えを送り、起きたことを facts.json に書く。良し悪しは executions-check.ts が決める。
-// 使い方: YONABE_AT=<偽の Yonabe> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> bun executions-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
+// 使い方: ACTION_AT=<偽の action> ACCESS_AT=<偽の Access> DEST_AT=<偽の宛先> bun executions-drive.ts <証拠の dir> <版の dir> <開発サーバーの URL か -> <場面>
 import { readFileSync } from "node:fs"
 import { accessHeaders, ACTIVE, addHook, api, app, base, callsOf, checkNow, clear, close, executions, facts, finish, hookRow, HOUR, must, one, out, patch, person, play, refusal, rest, retire, rows, run, scene, settle, statuses, tick, ticks, token, unread, until, webhook, WEBHOOK_SECRET, type Answer, type Facts, type Issue, type Row } from "./drive-lib"
 import { readmeHook } from "./readme-json"
 
-const { YONABE_AT = "", ACCESS_AT = "", DEST_AT = "" } = process.env
+const { ACTION_AT = "", ACCESS_AT = "", DEST_AT = "" } = process.env
 const AUD = "a".repeat(64)
 const HOOK_CLIENT = "hook-client.access"
 const READ_CLIENT = "read-client.access"
-// 移す場面のほかは、この無い Hook の id を YONABE_HOOK に入れ、受け口の経路を動かさない
+// 移す場面のほかは、この無い Hook の id を ACTION_HOOK に入れ、受け口の経路を動かさない
 const NOBODY = "h_000000000000"
 const SECRETS = {
-  yonabe: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
-  "yonabe-answer": { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_answer" },
+  action: { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_token" },
+  "action-answer": { clientId: "fake-client.access", clientSecret: "fake-client-secret", token: "yon_fake_answer" },
   notify: { token: "fake-notify-token" },
   guarded: { token: "fake-guarded-token" },
 }
@@ -20,17 +20,17 @@ const SECRETS = {
 const { SENDS_PER_TICK, STOP_AFTER_FAILURES } = await import(`${app}/src/core/hooks/send.ts`)
 const { CHECKS_PER_TICK } = await import(`${app}/src/core/hooks/track.ts`)
 
-const ASK_YONABE = "yonabeラベルでPRを頼む"
+const ASK_ACTION = "actionラベルでPRを頼む"
 const TELL_PERSON = "人の番を知らせる"
 const TELL_STOP = "Hookが止まったら知らせる"
 const TELL_PR = "PRができたら知らせる"
 const SEND_ANSWER = "質問への答えで続きを頼む"
 
-// executions-local.sh の --label が渡す、設定の yonabe.label の名前。README の手順4の注記のとおり、Hook の条件の値もこの名前にする
-const LABEL = process.env.DRIVE_LABEL || "yonabe"
+// executions-local.sh の --label が渡す、設定の action.label の名前。README の手順4の注記のとおり、Hook の条件の値もこの名前にする
+const LABEL = process.env.DRIVE_LABEL || "action"
 const readme = (name: string, hookId?: string): Record<string, any> => {
   const definition = readmeHook(name, hookId)
-  if (name !== ASK_YONABE) return definition
+  if (name !== ASK_ACTION) return definition
   return { ...definition, conditions: definition.conditions.map((c: Record<string, unknown>) => (c.path === "event.payload.label.name" ? { ...c, value: LABEL } : c)) }
 }
 
@@ -38,7 +38,7 @@ const label = (repo: string, over: Partial<Issue> = {}) => webhook({ repo: `exam
 
 type Seen = { at: number; method: string; path: string; key: string | null; execution: string | null; hasAccessId: boolean; hasAccessSecret: boolean; bearer: boolean; lang: string | null; body: any }
 const seen = (): Seen[] =>
-  readFileSync(`${out}/yonabe.jsonl`, "utf8")
+  readFileSync(`${out}/action.jsonl`, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line))
@@ -51,7 +51,7 @@ const atAttr = async (path: string, selector: string, name: string): Promise<str
   await new HTMLRewriter().on(selector, { element: (e) => void (value = e.getAttribute(name)) }).transform(res).text()
   return value
 }
-const runsOf = async (repo: string): Promise<Row[]> => ((await (await fetch(`${YONABE_AT}/api/runs?repo=example/${repo}`)).json()) as { runs: Row[] }).runs
+const runsOf = async (repo: string): Promise<Row[]> => ((await (await fetch(`${ACTION_AT}/api/runs?repo=example/${repo}`)).json()) as { runs: Row[] }).runs
 const told = () => callsOf("dest", "/messages").map((c) => JSON.parse(c.raw))
 
 /** 人かサービストークンとして、middleware の JWT の検査を通して呼ぶ。localhost と 127.0.0.1 のほかの Host では DEV_NO_AUTH が効かない */
@@ -86,17 +86,17 @@ const issueHook = (name: string, over: Row = {}) => ({
 })
 
 type Page = { delivery: string; outcome: string; hook: string | null; state: string; run: string; result: string }
-/** /item の Yonabe の表 */
+/** /item の action の表 */
 async function page(repo: string, number: number): Promise<Page[]> {
   const found: Page[] = []
   const last = () => found[found.length - 1]
-  const rowsOf = '[data-testid="yonabe"] tbody tr'
+  const rowsOf = '[data-testid="action-requests"] tbody tr'
   const res = await fetch(`${base}/item?repo=example/${repo}&number=${number}`)
   if (res.status !== 200) throw new Error(`/item が ${res.status}`)
   await new HTMLRewriter()
     .on(rowsOf, { element: (e) => void found.push({ delivery: e.getAttribute("data-delivery") ?? "", outcome: e.getAttribute("data-outcome") ?? "", hook: e.getAttribute("data-hook"), state: e.getAttribute("data-run-state") ?? "", run: "", result: "" }) })
     .on(`${rowsOf} td:nth-child(3)`, { text: (t) => void (last().result += t.text) })
-    .on(`${rowsOf} [data-testid="yonabe-run"]`, { text: (t) => void (last().run += t.text) })
+    .on(`${rowsOf} [data-testid="action-run"]`, { text: (t) => void (last().run += t.text) })
     .transform(res)
     .text()
   return found.map((p) => ({ ...p, result: p.result.replaceAll(/\s+/g, " ").trim(), run: p.run.trim().slice(0, p.run.trim().length - p.state.length) }))
@@ -116,7 +116,7 @@ async function count(f: Row): Promise<void> {
 
 const scenes: Record<string, (f: Facts) => Promise<void>> = {
   async result(f) {
-    const hook = await addHook(readme(ASK_YONABE))
+    const hook = await addHook(readme(ASK_ACTION))
     const { eventId, delivery, number } = await label("result-step")
     await settle(hook.id)
     const id = `${hook.id}:${eventId}`
@@ -143,8 +143,8 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
   },
 
   async chain(f) {
-    const first = await addHook(readme(ASK_YONABE))
-    const other = await addHook({ ...readme(ASK_YONABE), name: "別の仕事", trigger: { event: "github.issue.created" }, conditions: [] })
+    const first = await addHook(readme(ASK_ACTION))
+    const other = await addHook({ ...readme(ASK_ACTION), name: "別の仕事", trigger: { event: "github.issue.created" }, conditions: [] })
     const second = await addHook(readme(TELL_PR, first.id))
     const { eventId, number } = await label("chain-done")
     const unrelated = await webhook({ repo: "example/chain-other-done" })
@@ -168,7 +168,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
   },
 
   async question(f) {
-    const ask = await addHook(readme(ASK_YONABE))
+    const ask = await addHook(readme(ASK_ACTION))
     const reply = await addHook(readme(SEND_ANSWER))
     const tell = await addHook(readme(TELL_PERSON))
     const { eventId } = await label("question-ask")
@@ -216,7 +216,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
   },
 
   async review(f) {
-    const ask = await addHook({ ...readme(ASK_YONABE), policy: { maxPerHour: 20, review: true } })
+    const ask = await addHook({ ...readme(ASK_ACTION), policy: { maxPerHour: 20, review: true } })
     const after = await addHook({
       ...issueHook("review"),
       trigger: { event: "intervention.resolved" },
@@ -330,7 +330,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
 
   async limits(f) {
     const total = Math.max(SENDS_PER_TICK, CHECKS_PER_TICK) + 2
-    const hook = await addHook({ ...readme(ASK_YONABE), policy: { maxPerHour: total * 2 } })
+    const hook = await addHook({ ...readme(ASK_ACTION), policy: { maxPerHour: total * 2 } })
     const made = []
     for (let i = 0; i < total; i++) made.push(await label("limits-done"))
     const reads = () => seen().filter((c) => c.method === "GET" && c.execution?.startsWith(`${hook.id}:`)).length
@@ -371,7 +371,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
       action: { type: "http", target: "notify", method: "POST", path: expiredPath, headers: { authorization: "Bearer {{secret.token}}" }, body: { hookName: "{{event.after.hookName}}", status: "{{event.after.status}}", count: "{{event.after.count}}" } },
       policy: { maxPerHour: 50 },
     })
-    const asking = readme(ASK_YONABE)
+    const asking = readme(ASK_ACTION)
     const hook = await addHook({ ...asking, name: "runfail", policy: { ...asking.policy, stopOnRunFailures: true } })
     const seq: Row[] = []
     const failures: Row[] = []
@@ -459,7 +459,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     keep(f, "now", "move", first)
     const stranger = await label("move", { sender: "someone" })
     await answered(first.delivery)
-    const hook = await addHook(readme(ASK_YONABE), false)
+    const hook = await addHook(readme(ASK_ACTION), false)
     f.hook = hook.id
     f.tells = [(await addHook(readme(TELL_PERSON))).id, (await addHook(readme(TELL_STOP))).id]
     const { results } = await must("POST", `/api/hooks/${hook.id}/test`, {})
@@ -538,7 +538,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
     const other = await label("move", { sender: "another" })
     await settle(f.hook)
     const unmatched = { page: await look("move", other.number), posts: posts(other.delivery).length }
-    const definition = readme(ASK_YONABE)
+    const definition = readme(ASK_ACTION)
     await patch(f.hook, { definition: { ...definition, policy: { ...definition.policy, approval: true } } })
     const guarded = await label("move")
     keep(f, "approved", "move", guarded)
@@ -609,7 +609,7 @@ const scenes: Record<string, (f: Facts) => Promise<void>> = {
 }
 
 function environment(hook: string): string {
-  const origins = { yonabe: { origin: YONABE_AT }, "yonabe-answer": { origin: YONABE_AT }, notify: { origin: DEST_AT }, guarded: { origin: DEST_AT, approval: true } }
+  const origins = { action: { origin: ACTION_AT }, "action-answer": { origin: ACTION_AT }, notify: { origin: DEST_AT }, guarded: { origin: DEST_AT, approval: true } }
   return [
     "DEV_NO_AUTH=1",
     `GITHUB_WEBHOOK_SECRET=${WEBHOOK_SECRET}`,
@@ -617,11 +617,11 @@ function environment(hook: string): string {
     `CF_ACCESS_AUD=${AUD}`,
     `ACCESS_HOOK_CLIENT_IDS=${HOOK_CLIENT}`,
     `ACCESS_API_CLIENT_IDS=${READ_CLIENT}`,
-    `YONABE_URL=${YONABE_AT}`,
-    `YONABE_HOOK=${hook}`,
-    `YONABE_ACCESS_CLIENT_ID=${SECRETS.yonabe.clientId}`,
-    `YONABE_ACCESS_CLIENT_SECRET=${SECRETS.yonabe.clientSecret}`,
-    `YONABE_API_TOKEN=${SECRETS.yonabe.token}`,
+    `ACTION_URL=${ACTION_AT}`,
+    `ACTION_HOOK=${hook}`,
+    `ACTION_ACCESS_CLIENT_ID=${SECRETS.action.clientId}`,
+    `ACTION_ACCESS_CLIENT_SECRET=${SECRETS.action.clientSecret}`,
+    `ACTION_API_TOKEN=${SECRETS.action.token}`,
     `HOOK_TARGETS='${JSON.stringify(origins)}'`,
     `HOOK_SECRETS='${JSON.stringify(SECRETS)}'`,
   ].join("\n")

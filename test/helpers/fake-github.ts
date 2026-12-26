@@ -1,4 +1,4 @@
-// scripts/yonabe-label.ts の --list を、GitHub につながずに動かす preload。知らない URL は投げる
+// scripts/action-label.ts の --list を、GitHub につながずに動かす preload。知らない URL は投げる
 import { appendFileSync } from "node:fs"
 
 const log = process.env.FAKE_GITHUB_LOG

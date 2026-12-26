@@ -37,10 +37,12 @@ export const KEPT: [file: string, line: string][] = [
   ["README.ja.md", "git clone https://github.com/{name}/observation.git"],
 ]
 
-/** 行のどこにあってもよい URL。README から Yonabe と issue-observatory（どちらも公開の repo）へのリンクと、要件定義から issue-observatory へのリンク */
+/** 行のどこにあってもよい URL。README から action と issue-observatory（どちらも公開の repo）へのリンクと、要件定義から issue-observatory へのリンク。action の repo の名前は、改名の前が yonabe */
 const KEPT_URLS: [file: string, url: string][] = [
   ["README.md", "https://github.com/{name}/yonabe"],
   ["README.ja.md", "https://github.com/{name}/yonabe"],
+  ["README.md", "https://github.com/{name}/action"],
+  ["README.ja.md", "https://github.com/{name}/action"],
   ["README.md", "https://github.com/{name}/issue-observatory"],
   ["README.ja.md", "https://github.com/{name}/issue-observatory"],
   ["docs/requirements.md", "https://github.com/{name}/issue-observatory"],

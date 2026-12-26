@@ -10,7 +10,7 @@ Phase 3で作るもの。
 - 終わった結果を新しいEventにし、次のHookを動かす仕組み
 - 送る前の承認、終わった後の確認、途中の質問を、人が答えられる形で持つ表とAPI
 - 同じResourceで続けて動かないようにするクールダウン
-- `yonabe`ラベルの経路を、設定で選んでHookへ移す仕組み
+- `action`ラベルの経路を、設定で選んでHookへ移す仕組み
 
 作らないもの。画面（Phase 6）、MCPのAction、金額の予算、通知専用のAction、Observationから相手の仕事を止めるAPIは作らない。
 
@@ -22,9 +22,9 @@ Phase 3で作るもの。
 | 結果の受け取り | Pollingだけで全部できる。相手の知らせは、次の読み取りを早めるだけにする | 4 |
 | 結果のEvent | 状態を書く`batch`で1つだけ書く。鍵は宛先、読むpath、状態 | 5 |
 | 介入 | `interventions`の表。答えられるのは人だけ。必須の承認は設定の`targets`に書く | 6 |
-| `yonabe`の移し方 | 設定の`yonabe.hook`にHookのidを書いたときだけ移る | 7 |
+| `action`ラベルの移し方 | 設定の`action.hook`にHookのidを書いたときだけ移る | 7 |
 | クールダウン | `policy.cooldownMinutes`。同じHookと同じResourceで比べる | 8 |
-| Yonabeの変更 | 要るものは無い。あればよいものが3つ | 9 |
+| action（PRを出す側のアプリ）の変更 | 要るものは無い。あればよいものが3つ | 9 |
 | 通知 | 足りる。READMEの例にする | 10 |
 | API | `/api/interventions`の3つを足し、`/api/executions`に項目を足す | 11 |
 | 表 | `executions`に6列、`interventions`の表、部分索引2つ | 12 |
@@ -35,7 +35,7 @@ Phase 3で作るもの。
 
 #25とPhase 2から引き継ぐ条件。
 
-- 設定を何も変えずに更新した導入先では、`yonabe`ラベルの動き、`/item`の画面、`yonabe_requests`の行が今までと同じである
+- 設定を何も変えずに更新した導入先では、`action`ラベルの動き、`/item`の画面、`action_requests`の行が今までと同じである
 - 移すときに、止まる時間も二重の起動も作らない
 - 必須の承認は、AIにもトークンにも外せない
 - 表、列、索引は足すだけにする。前の版に戻しても動く
@@ -46,10 +46,10 @@ Phase 3で作るもの。
 
 | 事実 | 出どころ |
 | --- | --- |
-| Yonabeは、同じ`Idempotency-Key`の2回目に、本文を比べずに200で同じrunを返す | 7.2のコードの行。読んだだけで、実物では確かめていない |
-| Yonabeは、質問に1回だけ自分で答え、2回目は`failed`（`needs-input`）でrunを終える。スレッドは残り、`POST /api/runs/:id/messages`で続きを頼める | Yonabeの`docs/04-runs-api.md`と`lib/runs.ts`の`nextStep` |
-| Yonabeは、状態が変わったことを外へ知らせない。費用も返さない | Yonabeの`publicRun`（`lib/runs.ts`）に項目が無い |
-| Yonabeのrunは、1件30分（設定で360分まで）、同時に2件、順番待ちは20件まで | Yonabeの`docs/04-runs-api.md` |
+| actionは、同じ`Idempotency-Key`の2回目に、本文を比べずに200で同じrunを返す | 7.2のコードの行。読んだだけで、実物では確かめていない |
+| actionは、質問に1回だけ自分で答え、2回目は`failed`（`needs-input`）でrunを終える。スレッドは残り、`POST /api/runs/:id/messages`で続きを頼める | actionの`docs/04-runs-api.md`と`lib/runs.ts`の`nextStep` |
+| actionは、状態が変わったことを外へ知らせない。費用も返さない | actionの`publicRun`（`lib/runs.ts`）に項目が無い |
+| actionのrunは、1件30分（設定で360分まで）、同時に2件、順番待ちは20件まで | actionの`docs/04-runs-api.md` |
 | D1は、`UPDATE`の`RETURNING`の中に、ほかの表を読む副問い合わせを書ける | 手元のD1（miniflare）で1回流した（付録B） |
 | 人は、`cloudflared access token`で得たトークンを`cf-access-token`のheaderに付けて、端末からAccessの裏のAPIを呼べる | [Cloudflareの文書](https://developers.cloudflare.com/cloudflare-one/tutorials/cli/)（2026-12-17）。このWorkerでは試していない |
 
@@ -82,7 +82,7 @@ Phase 3で作るもの。
 | エラー情報 | `result`の`error`。相手の応答の全体は、結果のEventの`payload` |
 | 再試行の可否 | 共通の項目は作らない。相手ごとに意味が違うためである。条件には`event.payload`の値を使う |
 | 時間 | 受け付けた時刻が`finished_at`、終わったと分かった時刻が`run_finished_at`。相手の側の正確な時刻は`payload` |
-| 費用 | 相手が返せば`payload`に入る。Yonabeは返さない |
+| 費用 | 相手が返せば`payload`に入る。actionは返さない |
 
 ### 3.2 読み方の書き方
 
@@ -134,11 +134,11 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 
 | 案 | 良い点 | 悪い点 |
 | --- | --- | --- |
-| (a) 宛先ごとのAdapterをコードで書く | 相手に細かく合わせられる | 相手を足すたびにコードとデプロイが要る。Phase 2の11章で消した、Yonabe専用の経路に戻る |
+| (a) 宛先ごとのAdapterをコードで書く | 相手に細かく合わせられる | 相手を足すたびにコードとデプロイが要る。Phase 2の11章で消した、action専用の経路に戻る |
 | (b) 設定の`targets`に書く | 同じ宛先のHookで1回書けば済む | 同じ宛先でも、pathごとに応答の形が違う。直すたびにデプロイが要る |
 | (c) Hookの定義に書く | デプロイせずに直せる。`test`と版の仕組みがそのまま使える | 同じ宛先のHookに同じことを書く |
 
-(c)にする。同じことを書く手間は、Yonabeを使うHookが数個なので小さい。
+(c)にする。同じことを書く手間は、actionを使うHookが数個なので小さい。
 
 ### 3.3 送った直後
 
@@ -205,7 +205,7 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 
 - 1件を24時間読み続けても64回である。64回目は、24時間ちょうどに読んで見切る1回である。回数は、受け付けとtickが分の頭にそろうときの値で、tickが0秒から10秒遅れる例では63回だった（`test/core/hooks/track.test.ts`）
 - 仕事が終わってから気づくまでの時間は、かかった時間の約1割までで、60分を超えない。30分で終わる仕事なら3分以内である
-- 24時間で読むのをやめる。Yonabeの順番待ち20件が全部30分かかっても、5時間で順番が来る
+- 24時間で読むのをやめる。actionの順番待ち20件が全部30分かかっても、5時間で順番が来る
 - 間隔は設定にしない。急ぐときは、4.4の知らせを使う
 - `check_at`は分の頭にそろえ、間隔は分に切り上げる。Cronは毎分の頭から数秒ずれて動くので、そろえないと、1分後の予定に次のtickが届かず、1分おきが2分おきになる
 
@@ -257,11 +257,11 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 {
   "executionId": "h_0123456789ab:123",
   "hookId": "h_0123456789ab",
-  "hookName": "yonabeラベルでPRを頼む",
+  "hookName": "actionラベルでPRを頼む",
   "status": "sent",
   "runState": "succeeded",
   "runId": "run_example",
-  "url": "https://yonabe.example.com/threads/example",
+  "url": "https://action.example.com/threads/example",
   "artifactUrls": ["https://github.com/example/app/pull/7"],
   "error": null,
   "responseStatus": 202
@@ -279,7 +279,7 @@ Hookの定義の`action`に`track`を足す。書かない宛先（通知、普�
 
 ```mermaid
 flowchart LR
-  A[issueにラベル<br>depth 0] --> B[実行1<br>Yonabeに頼む]
+  A[issueにラベル<br>depth 0] --> B[実行1<br>actionに頼む]
   B --> C[execution.succeeded<br>depth 1]
   C --> D[実行2<br>人へ知らせる]
   B --> E[execution.needs_input<br>depth 1]
@@ -300,7 +300,7 @@ flowchart LR
 | 送れなかった実行を取った後、書く前に、人が`retry`する | `retry`が`check_at`を入れ直すので、状態は0行になる。Eventは、`check_at`がnullの行にだけ書く |
 | 2つの実行が同じ仕事を指す | Eventの鍵が`<宛先>:<組み立てたGETのpath>:<状態>`なので、2つ目は入らない |
 
-- 最後の行は、動いているrunがある間にラベルを付け直し、Yonabeが409で同じrunを返したときに起きる。どちらの実行も`succeeded`になるが、Eventと介入は、先に書いた実行の1つだけになる
+- 最後の行は、動いているrunがある間にラベルを付け直し、actionが409で同じrunを返したときに起きる。どちらの実行も`succeeded`になるが、Eventと介入は、先に書いた実行の1つだけになる
 - 鍵にidでなくpathを使うのは、同じ宛先の別の口（`/jobs/7`と`/builds/7`）でidが重なったときに、片方のEventが捨てられるのを避けるためである
 - 仕事のidが無いときの鍵は`<実行のid>:<finished_at>`にする。`retry`した後の2回目の失敗は、別のEventになる
 - 相手の知らせのEventと結果のEventは別の`type`である。結果で動かすHookの`trigger`には、`execution.`で始まるものだけを書く。READMEに書く
@@ -401,7 +401,7 @@ D1は`batch`を1つのtransactionとして順に行うので、先の1人だけ�
 - Hookが止まって実行が取り消されても、`interventions`の行はすぐには書き換えない。止める文と期限の文は3つ（`cancelActive`、`CANCEL`、`EXPIRED`）に分かれていて、後で増えたときに書き忘れるためである。読むときに、承認の行は実行の`status`から`cancelled`と出す。行そのものは、期限が来たときに`cancelled`へ書き直す
 - 承認待ちの一覧は、この決め方で`pending`の行だけを返す。止めたHookの承認待ちは、次の読み取りからすぐに消える
 
-## 7. yonabeラベルの移し方
+## 7. actionラベルの移し方
 
 ### 7.1 いまの経路との違い
 
@@ -417,11 +417,11 @@ D1は`batch`を1つのtransactionとして順に行うので、先の1人だけ�
 
 #25の「二重起動も、止まる時間も作らない」のため、`acceptStatus`には403、404、409、422を入れる。1つのrepoの設定漏れで、全部のrepoのラベルが止まるのを避けるためである。401とAccessへの302は入れない。どのrepoでも失敗するので、3件で止めて知らせるほうがよい。Accessの設定の誤りが403で返ったときは、Hookは止まらず、1件ずつ`execution.failed`になる。
 
-Hookの定義は、Phase 2の11.1の例に`acceptStatus`の値と`track`（3.2の例）を足したものにする。`YONABE_MODEL`を使う導入先は、`body`に`model`を足す。
+Hookの定義は、Phase 2の11.1の例に`acceptStatus`の値と`track`（3.2の例）を足したものにする。`ACTION_MODEL`を使う導入先は、`body`に`model`を足す。
 
 ### 7.2 二重に起動しない根拠
 
-Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけで、実物では確かめていない。
+actionの`origin/main`（67d5cdd）で確かめた。コードを読んだだけで、実物では確かめていない。
 
 | 場所 | 中身 |
 | --- | --- |
@@ -437,22 +437,22 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 
 ### 7.3 設定で選ぶ形
 
-`yonabe`の設定に、省ける`hook`を足す。
+`action`の設定に、省ける`hook`を足す。
 
 ```json
-"yonabe": { "url": "https://yonabe.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
+"action": { "url": "https://action.example.com", "senders": ["example"], "hook": "h_0123456789ab" }
 ```
 
-| `yonabe.hook` | 受け口（`routes/webhook/github.ts`）の動き |
+| `action.hook` | 受け口（`routes/webhook/github.ts`）の動き |
 | --- | --- |
 | 無い（既定） | いまのまま |
-| ある | `yonabe_requests`の行は今までどおり書く。頼まない理由（他人が付けた、閉じたissue）も残す。`YONABE_*`のsecretの有無は見ない。Yonabeは呼ばず、`pending`のまま終える |
+| ある | `action_requests`の行は今までどおり書く。頼まない理由（他人が付けた、閉じたissue）も残す。`ACTION_*`のsecretの有無は見ない。actionは呼ばず、`pending`のまま終える |
 
 比べた案。
 
 | 案 | 良い点 | 悪い点 |
 | --- | --- | --- |
-| (a) 設定から`yonabe`を外す（Phase 2の11.3） | 足すコードが無い | `/item`の表に、新しい行が出なくなる |
+| (a) 設定から`action`を外す（Phase 2の11.3） | 足すコードが無い | `/item`の表に、新しい行が出なくなる |
 | (b) `"via": "hook"`と書く | Hookのidを書かなくてよい | 実行を主キーで引けない。止まっているのか、条件に合わないのかを画面で言い分けられない |
 | (c) `"hook": "<id>"`と書く | 実行のidが`<hook>:<EventのID>`なので主キーで引ける | Hookを作り直したら、設定も直す |
 
@@ -492,19 +492,19 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 
 `undecided`を分けるのは、ラベルを付けてから次のtickが判定するまでの約1分に「条件に合わなかった」と出し、その後に「受け付けた」へ変わるのを避けるためである。
 
-- 写す処理は、`yonabeRowsFor`が`YONABE_*`のsecretの有無を見る所より前に置く。secretが無くても、`outcome`と`run_id`は出る
-- 写した行には`run_id`と`http_status`が入る。この後は、いまの`yonabeRowsFor`の読み直しが、`run_state`、PR、スレッドのURLを埋める。読み直しの`set`に`branch`を足す
-- PRのwebhookが、`/item`を開くより先に届くと、`linkYonabePr`は`branch`の無い行を見つけられない。画面のPRは、読み直しの`prUrl`で埋まる。PRのリンクが出るのは、runが終わった後になる
+- 写す処理は、`actionRowsFor`が`ACTION_*`のsecretの有無を見る所より前に置く。secretが無くても、`outcome`と`run_id`は出る
+- 写した行には`run_id`と`http_status`が入る。この後は、いまの`actionRowsFor`の読み直しが、`run_state`、PR、スレッドのURLを埋める。読み直しの`set`に`branch`を足す
+- PRのwebhookが、`/item`を開くより先に届くと、`linkActionPr`は`branch`の無い行を見つけられない。画面のPRは、読み直しの`prUrl`で埋まる。PRのリンクが出るのは、runが終わった後になる
 - `senders`は設定とHookの条件の2か所に書く。ずれると、上の表の最後の行として見える
 
 ### 7.4 移す手順
 
-1. `targets.yonabe`と`HOOK_SECRETS`を入れて出す。いまの経路はそのまま動く。`YONABE_*`のsecretは、移した後も消さない。`/item`を開いたときのrunとPRの読み直しと、戻すときに使う
-2. Hookを止めたまま作る。`test`で、過去のラベルのEventに当て、`yonabe_requests`の行と比べる
+1. `targets.action`と`HOOK_SECRETS`を入れて出す。いまの経路はそのまま動く。`ACTION_*`のsecretは、移した後も消さない。`/item`を開いたときのrunとPRの読み直しと、戻すときに使う
+2. Hookを止めたまま作る。`test`で、過去のラベルのEventに当て、`action_requests`の行と比べる
 3. 知らせるHook（10章）を、`hook.stopped`と`execution.failed`に向けて作り、有効にする。いまは`/item`に出る失敗に、画面を開かずに気づけるようにするためである
-4. `yonabe`のHookを有効にする。ここから、1つのラベルに2つの要求が届く。同じ`Idempotency-Key`なので、runは1つになる。本物のラベルで1回試す
-5. 設定に`yonabe.hook`を足して出す。受け口は呼ぶのをやめ、Hookだけになる
-6. 戻すときは、`yonabe.hook`を外して出す。その後、毎分の処理が動き、Hookの`pending`と`waiting`の実行が空になったのを確かめてから、Hookを止める。この順番なら、どの時点でも、どちらか1つは動いている。確かめずに止めると、`yonabe.hook`を外す前に届いてまだ送っていないラベルは、どちらからも頼まれない
+4. `action`のHookを有効にする。ここから、1つのラベルに2つの要求が届く。同じ`Idempotency-Key`なので、runは1つになる。本物のラベルで1回試す
+5. 設定に`action.hook`を足して出す。受け口は呼ぶのをやめ、Hookだけになる
+6. 戻すときは、`action.hook`を外して出す。その後、毎分の処理が動き、Hookの`pending`と`waiting`の実行が空になったのを確かめてから、Hookを止める。この順番なら、どの時点でも、どちらか1つは動いている。確かめずに止めると、`action.hook`を外す前に届いてまだ送っていないラベルは、どちらからも頼まれない
 
 4の試しで見るもの。
 
@@ -512,12 +512,12 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 | --- | --- |
 | `GET /api/executions?hook=<id>` | `status`が`sent`、`responseStatus`が200、`runId`がある |
 | `/item`の表 | `accepted`。runのidが、上の`runId`と同じ |
-| Yonabeの`GET /api/runs?repo=<repo>` | そのissueのrunが1つ |
+| actionの`GET /api/runs?repo=<repo>` | そのissueのrunが1つ |
 | GitHub | PRが1つ |
 
-### 7.5 実物のYonabeで、同じ鍵を確かめる手順
+### 7.5 実物のactionで、同じ鍵を確かめる手順
 
-7.4の1より前に、親が1回行う。捨ててよいrepoと、`README.mdに1行足す`のような小さいissueを2つ用意する。鍵は`p3-<UNIX秒>-1`と`-2`にする。住所とheaderは、`src/server/yonabe.ts`の`callYonabe`が使うものと同じにする。
+7.4の1より前に、親が1回行う。捨ててよいrepoと、`README.mdに1行足す`のような小さいissueを2つ用意する。鍵は`p3-<UNIX秒>-1`と`-2`にする。住所とheaderは、`src/server/action.ts`の`callAction`が使うものと同じにする。
 
 | | 送るもの | 期待する応答 |
 | --- | --- | --- |
@@ -529,7 +529,7 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 
 - 見る所は、応答のstatusと`run.id`、`GET /api/runs?repo=example/sandbox`の件数（issueごとに1つ）、GitHubのPRの数である
 - 4で両方が202になったら、重ねて動かす期間を作れない。7.4の4と5を入れ替え、止まる時間が1分ほどできる形に直す
-- 後片付けは、R1とR2の`cancel`、できたPRとissueを閉じる、`yonabe/issue-`で始まるブランチを消す、の3つである
+- 後片付けは、R1とR2の`cancel`、できたPRとissueを閉じる、`action/issue-`で始まるブランチを消す、の3つである
 - 1と4でClaudeを2件起こす。すぐ止めれば、使う量は小さい
 
 ## 8. クールダウン
@@ -544,18 +544,18 @@ Yonabeの`origin/main`（67d5cdd）で確かめた。コードを読んだだけ
 
 先の1回を動かし、後を捨てる形である。最後の1回を動かしたいときは、Phase 2の`delayMinutes`と`resource.`の条件を使う。
 
-金額の予算は作らない。Yonabeは費用を返さず、月の時間の上限を自分で持っている。費用を返す相手が出たときに決める。
+金額の予算は作らない。actionは費用を返さず、月の時間の上限を自分で持っている。費用を返す相手が出たときに決める。
 
-## 9. Yonabeの側の変更
+## 9. actionの側の変更
 
-要るものは無い。3章から7章は、いまのYonabeのAPIだけで動く。
+要るものは無い。3章から7章は、いまのactionのAPIだけで動く。
 
 あればよいもの。効きめの大きい順に並べる。
 
 | 変更 | 理由 | 大きさ |
 | --- | --- | --- |
 | `needs-input`で終わったrunの`error`に、質問の文を入れる | いまの`error.message`は「人の答えを待つ状態が続いたので止めました」である。質問の中身を知るには、スレッドを開く必要がある | 小。`nextStep`が質問を見た所で残し、`publicRun`に項目を1つ足す。issueのコメントには書かない |
-| 429に`Retry-After`を付ける | 無いと、Observationは一律1時間止まる。利用上限の時刻は、Yonabeが`claudeHold`に持っている | 小。`routes/api/runs.ts`の1か所 |
+| 429に`Retry-After`を付ける | 無いと、Observationは一律1時間止まる。利用上限の時刻は、actionが`claudeHold`に持っている | 小。`routes/api/runs.ts`の1か所 |
 | runが終わったら、指定された先へ知らせる | 4.4の形で、気づくまでの時間が約1分になる。Pollingでも30分の仕事で3分以内なので、急がない | 中。住所とトークンの設定が要る |
 
 ## 10. 通知
@@ -589,7 +589,7 @@ READMEに書く注意。
 質問に答えて続きを頼む例も、READMEに載せる。`trigger`は`intervention.resolved`、条件は`event.after.kind`が`question`で`event.after.decision`が`answer`、送るのは`POST /api/runs/{{event.after.runId}}/messages`と`{"text": "{{event.after.text}}"}`である。`track`は3.2の例と同じにする。
 
 - 続きは新しい実行になり、また`needs_input`になれば、また質問が1つできる
-- Yonabeの側で「文を受ける」を選んだAPIトークンが要る。別の宛先の名前（`yonabe-answer`など）に分け、ラベルのHookのトークンには許さない。Hookを書けるトークンは、この宛先へ好きな文を送れるようになるためである
+- actionの側で「文を受ける」を選んだAPIトークンが要る。別の宛先の名前（`action-answer`など）に分け、ラベルのHookのトークンには許さない。Hookを書けるトークンは、この宛先へ好きな文を送れるようになるためである
 
 ## 11. API
 
@@ -621,12 +621,12 @@ READMEに書く注意。
       "id": "h_0123456789ab:123:approval",
       "kind": "approval",
       "status": "pending",
-      "title": "yonabeラベルでPRを頼む: ログインできない",
+      "title": "actionラベルでPRを頼む: ログインできない",
       "question": null,
       "executionId": "h_0123456789ab:123",
-      "hook": { "id": "h_0123456789ab", "name": "yonabeラベルでPRを頼む", "version": 2, "currentVersion": 3 },
+      "hook": { "id": "h_0123456789ab", "name": "actionラベルでPRを頼む", "version": 2, "currentVersion": 3 },
       "resource": { "id": "github:example/app#12", "title": "ログインできない", "url": "https://github.com/example/app/issues/12" },
-      "request": { "target": "yonabe", "method": "POST", "path": "/api/runs", "headers": {}, "body": {}, "acceptStatus": [] },
+      "request": { "target": "action", "method": "POST", "path": "/api/runs", "headers": {}, "body": {}, "acceptStatus": [] },
       "runId": null,
       "sessionUrl": null,
       "artifactUrls": [],
@@ -744,7 +744,7 @@ Aの後に、B、C、Dを同時に始める。Eは台本を先に書き始める
 | A | 骨組み | `db/schema.ts`、`db/migrations/`、`src/core/hooks/types.ts`、`src/core/hooks/definition.ts`、`src/core/hooks/track.ts`と`src/core/interventions.ts`（介入を作る文と、期限で閉じる文の`closeDue`は中身まで。ほかは形だけ）、`src/core/hooks/dispatch.ts`と`store.ts`（作る行と`retry`の`check_at`、`run_*`だけ）、`src/server/hook-env.ts`、`src/sources/push/adapter.ts`（予約）、`src/sources/boundaries.ts`（13章の2行）、`lib/settings.ts`、`observation.config.example.json`、`README.md`と`README.ja.md`（設定のキーの行だけ）、`test/settings.test.ts`、`test/core/schema.test.ts`、`test/core/hooks/definition.test.ts`、`test/sources/boundaries.test.ts` | なし（#47と#56はmainにある） |
 | B | 結果の読み取り | `src/core/hooks/track.ts`、`src/core/hooks/send.ts`、`src/core/store.ts`、`src/server/tick.ts`と、そのテスト | A |
 | C | 介入とクールダウン | `src/core/interventions.ts`、`src/core/hooks/dispatch.ts`、`src/core/hooks/store.ts`、`src/core/hooks/try.ts`、`src/server/hook-api.ts`、`src/server/intervention-api.ts`、`routes/api/interventions/`、`src/server/access.ts`と、そのテスト | A |
-| D | yonabeの移し方 | `src/server/yonabe-db.ts`、`src/server/yonabe.ts`、`routes/item.tsx`、`.claude/skills/verify-observation/`の`features/yonabe.md`と、そのテスト | A |
+| D | actionの移し方 | `src/server/action-db.ts`、`src/server/action.ts`、`routes/item.tsx`、`.claude/skills/verify-observation/`の`features/action.md`と、そのテスト | A |
 | E | 台本と文書 | `.claude/skills/verify-observation/`（`executions-local.sh`、偽の相手、`SKILL.md`、`features/executions.md`）、`README.md`、`README.ja.md`、`AGENTS.md` | 書くのはなし。通すにはB、C、D |
 
 型と関数の形。Aが置く。
@@ -783,17 +783,17 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 
 | | 完了条件 |
 | --- | --- |
-| A | マイグレーションが12章のとおりで、`void db generate`を流し直しても差分が出ない。`track`の検査（必須、`states`の重なり、`{{run.id}}`の無い`path`、`review`だけの定義）をテストで見る。`yonabe.hook`と`targets.<名前>.approval`を書かない設定から、いまと同じvarsができる（足した`YONABE_HOOK`は空）。`execution.`と`intervention.`で始まるEventを外から送ると断られる。介入を作る文と`closeDue`を、重ねて流す、期限の1ミリ秒前、取り消された実行で見る。`replay-compare.sh`と`core-compare.sh`がPASS |
+| A | マイグレーションが12章のとおりで、`void db generate`を流し直しても差分が出ない。`track`の検査（必須、`states`の重なり、`{{run.id}}`の無い`path`、`review`だけの定義）をテストで見る。`action.hook`と`targets.<名前>.approval`を書かない設定から、いまと同じvarsができる（足した`ACTION_HOOK`は空）。`execution.`と`intervention.`で始まるEventを外から送ると断られる。介入を作る文と`closeDue`を、重ねて流す、期限の1ミリ秒前、取り消された実行で見る。`replay-compare.sh`と`core-compare.sh`がPASS |
 | B | 3.3と4.1の表の全部の行、4.2の間隔をテストで見る。5.3の表の全部の行を、`batch`の間で止めて流し直す形で見る。承認必須の宛先へ、`approval`がnullの`pending`を直接入れても送らない。`track`の無いHookでは、書く文と送る要求が、変える前と同じである。有効なHookが1つも無くなった後も、`tick()`を通して結果を読み、介入の期限が切れる。付録Aの文が、10万行で`executions`を`SCAN`しない。上限いっぱいのtickで`batch`が50回以内、外への要求が50回以内である |
 | C | 6.2の表の全部の行を、トークンと人の両方でテストで見る。DELETEして作り直す、2つ目のHookを作る、を含む。宛先の設定が承認必須なら、どの道でも承認待ちになる。6.3の「変わったもの」の表、2人が同時に答える2つの順番、期限の1ミリ秒前、`delayMinutes`のあるHook、8章の数え方を見る。11章の応答の形と、トークンの`respond`が403になることを見る |
-| D | `yonabe.hook`が無ければ、応答、`yonabe_requests`、`/item`、Yonabeへの要求がいまと同じである（`replay-compare.sh`と`yonabe-local.sh`がPASS）。あれば、受け口がYonabeを1回も呼ばず、7.3の表の全部の行が`/item`に出る。PRのwebhookが`/item`を開くより先に届いても、PRが出る |
-| E | 下の4つの受け入れ条件を判定する。判定を1か所変えた版でFAILになる。READMEの英日に、`track`、承認と必須の承認の違い、端末から答える方法、質問の往復、通知の例、クールダウン、`yonabe`を移す手順（7.4）、前の版に戻すときの注意を書く |
+| D | `action.hook`が無ければ、応答、`action_requests`、`/item`、actionへの要求がいまと同じである（`replay-compare.sh`と`action-local.sh`がPASS）。あれば、受け口がactionを1回も呼ばず、7.3の表の全部の行が`/item`に出る。PRのwebhookが`/item`を開くより先に届いても、PRが出る |
+| E | 下の4つの受け入れ条件を判定する。判定を1か所変えた版でFAILになる。READMEの英日に、`track`、承認と必須の承認の違い、端末から答える方法、質問の往復、通知の例、クールダウン、`action`を移す手順（7.4）、前の版に戻すときの注意を書く |
 
-#25の受け入れ条件と、`executions-local.sh`の判定。偽のYonabe（`fake-yonabe.ts`）に、読まれるたびに状態を進める動きを足して使う。
+#25の受け入れ条件と、`executions-local.sh`の判定。偽のaction（`fake-action.ts`）に、読まれるたびに状態を進める動きを足して使う。
 
 | 受け入れ条件 | 判定 |
 | --- | --- |
-| `yonabe`ラベルによる起動が、汎用のHookとして動く | `yonabe.hook`ありで、署名つきの`issues.labeled`を送る。偽のYonabeが受けたPOSTが1つで、path、本文、`Idempotency-Key`が`yonabe-local.sh`のときと同じ。重ねて動かす設定では、POSTが2つで`run.id`が1つ |
+| `action`ラベルによる起動が、汎用のHookとして動く | `action.hook`ありで、署名つきの`issues.labeled`を送る。偽のactionが受けたPOSTが1つで、path、本文、`Idempotency-Key`が`action-local.sh`のときと同じ。重ねて動かす設定では、POSTが2つで`run.id`が1つ |
 | 実行結果を新しいEventとして受けられる | 偽のrunを`done`にした後のtickで、`execution.succeeded`が1行できる。`after.artifactUrls`にPRのURLがある。tickをもう1回動かしても1行のまま |
 | 複数のHookを連鎖させられる | `execution.succeeded`で動く2つ目のHookが、偽の宛先へ1回だけ送る。実行の`depth`が1。`needs_input`から、人の答え、`/messages`、`succeeded`まで進む |
 | 人間の介入要求と実行状態をAPIから取れる | `GET /api/interventions`に承認待ちが出る。トークンの`respond`は403。人の`approve`と`reject`を同時に送ると、200が1つと409が1つで、送った要求は`approve`のとき1つ、`reject`のとき0。`GET /api/executions/:id`の`runState`が`queued`から`succeeded`へ進む |
@@ -805,7 +805,7 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 3. E
 4. 7.5の実物の確認（親）と、自分の導入先の移行（7.4）
 
-- Aを入れてからCを入れるまでの間は、`policy.approval`を書いても止まらない。黙って通るのを避けるため、Aは`approval`、`review`、`cooldownMinutes`、`targets.<名前>.approval`を「まだ使えない」として断り、Cがその断りを外す。`track`はBが、`yonabe.hook`はDが外す。このため、B、C、Dは`definition.ts`か`lib/settings.ts`の断りの行だけを1か所消す
+- Aを入れてからCを入れるまでの間は、`policy.approval`を書いても止まらない。黙って通るのを避けるため、Aは`approval`、`review`、`cooldownMinutes`、`targets.<名前>.approval`を「まだ使えない」として断り、Cがその断りを外す。`track`はBが、`action.hook`はDが外す。このため、B、C、Dは`definition.ts`か`lib/settings.ts`の断りの行だけを1か所消す
 - #48が先に入っていなければ、Bの枠のテストは`SENDS_PER_TICK`の値から合計を計算して書く
 - `db/migrations/`はAだけが作る。列を足す必要が出たら、Aの担当が別のPRで足す
 - どのissueもD1を読み書きするので、PR本文のcloudflare-do-safetyの欄に、Phase 2の8.3の表と照らした結果を書く
@@ -814,7 +814,7 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 
 | 要件 | Phase 3での扱い | 章 |
 | --- | --- | --- |
-| REQ-13 | Yonabeは汎用の`http`と`track`で表す。Notificationは`http`の例にする。MCPとCreateWorkItemは作らない | 3、10 |
+| REQ-13 | actionは汎用の`http`と`track`で表す。Notificationは`http`の例にする。MCPとCreateWorkItemは作らない | 3、10 |
 | REQ-15、REQ-16 | 作る。人の答えの後は、相手の同じスレッドに続きを頼む | 5、6、10 |
 | REQ-17 | 作る。`context`は`resource`と`request`で返す | 6、11 |
 | REQ-18、REQ-19 | 作る。費用と再試行の可否は、相手の応答をそのまま残す | 3、4 |
@@ -833,7 +833,7 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 | 介入の期限 | 7日。設定にしない | 短くすると、週末に頼んだ承認が切れる |
 | 人の答えで深さを0に戻す | 戻す | 戻さないと、質問の往復が5回で止まる |
 | 定義を変えたときの承認待ち | 残す | 取り消すと、名前を直しただけで頼んだことが消える |
-| 失敗した仕事の頼み直し | 作らない。ラベルを付け直す | `run`では、同じ`Idempotency-Key`になり、Yonabeが前のrunを返す |
+| 失敗した仕事の頼み直し | 作らない。ラベルを付け直す | `run`では、同じ`Idempotency-Key`になり、actionが前のrunを返す |
 | 2つのHookが同じ仕事を指したとき | 結果のEventは1つ | Hookごとに作ると、ラベルの付け直しで次のHookが2回動く |
 | クールダウンの形 | 先の1回を動かし、後を捨てる | 後を動かす形は`delayMinutes`でできる |
 
@@ -843,7 +843,7 @@ export type Targets = Record<string, { origin: string; approval?: boolean }>
 | --- | --- |
 | 人が答える画面を、Phase 6の前に1枚だけ作るか | 作らない。それまでは、`cloudflared access token`を使って端末から答える。スマホからは答えられないので、承認をふだん使いにするのはPhase 6の後になる |
 | 13章の「`resource.`はResourceのsourceで判定する」を、#48で入れるか | #48で入れる。#48が終わっていれば、Phase 3のBが直す |
-| 9章の「あればよいもの」の上の2つを、Yonabeのissueにするか | する。Phase 3の完了の条件にはしない |
+| 9章の「あればよいもの」の上の2つを、actionのissueにするか | する。Phase 3の完了の条件にはしない |
 
 ### 16.3 本人に聞く点
 

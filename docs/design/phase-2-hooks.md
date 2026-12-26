@@ -14,12 +14,12 @@ Phase 2で作るもの。
 - 重複、ループ、呼びすぎ、権限の無い書き込みを止める仕組み
 - Hookが自動で止まったことを、Eventとして書く仕組み。知らせるのは、そのEventに当たる別のHookである（7.4）
 
-Phase 2で作らないもの。AIの判定、管理画面、Yonabeの状態の取得と結果の通知、人への介入の要求、外部サービスごとのAdapter、読み取りのAPI（`GET /api/events`など）、MCPサーバーは作らない。
+Phase 2で作らないもの。AIの判定、管理画面、action（PRを出す側のアプリ）の状態の取得と結果の通知、人への介入の要求、外部サービスごとのAdapter、読み取りのAPI（`GET /api/events`など）、MCPサーバーは作らない。
 
 完了条件は次のとおりである。
 
 - 再デプロイせずにHookを足し、変え、止められる
-- Yonabeのほかの任意のHTTP APIを呼べる
+- actionのほかの任意のHTTP APIを呼べる
 - 途中でWorkerが落ちても発火を失わず、同じEventで2つの実行を作らない
 - Webhookのほかに、Cron、Polling、`POST /api/events`からEventが入る
 - Hookが1つも無い導入先では、`replay-compare.sh`がPASSのままである
@@ -35,7 +35,7 @@ Phase 2で作らないもの。AIの判定、管理画面、Yonabeの状態の�
 | ループと費用 | 連鎖の深さは5まで。1つのHookは1時間20件、全体は300件まで | 8 |
 | CronとPolling | Cron Triggerは毎分の1つだけ。位置は`jobs`の表に持つ | 9 |
 | `POST /api/events` | Accessの裏に置き、サービストークンごとに`source`を決める | 10 |
-| yonabeラベル | 汎用のHookで表せる。いまのコードは残し、Phase 3で移す | 11 |
+| actionラベル | 汎用のHookで表せる。いまのコードは残し、Phase 3で移す | 11 |
 | 実行の表 | `executions`。送信の状態と、相手の仕事の状態を分ける | 12 |
 | 分け方 | 8つのissue。骨組みの後に4つを同時に始める | 16 |
 
@@ -271,7 +271,7 @@ Resourceの表を定期に全部調べる案は採らない。Event1件に1行�
 
 案(d)を採る。3つの条件を満たし、動いている受け口を1行も変えずに済む。送るまで最大で約1分かかることが、引き換えになる。
 
-案(a)と案(d)を組み合わせ、応答の後すぐに1回判定する形も作れる。Phase 2では採らない。いまのyonabeの呼び出しが同じ要求の`waitUntil`の30秒のうち25秒までを使うため、両方が同時に動くと途中で切れうる。早く送る必要が出たら、routeに1行足せば同じ関数を呼べる。
+案(a)と案(d)を組み合わせ、応答の後すぐに1回判定する形も作れる。Phase 2では採らない。いまのactionの呼び出しが同じ要求の`waitUntil`の30秒のうち25秒までを使うため、両方が同時に動くと途中で切れうる。早く送る必要が出たら、routeに1行足せば同じ関数を呼べる。
 
 ### 5.2 idを読み進めてよい理由
 
@@ -358,7 +358,7 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - 既定は空である。`targets`が空なら、Hookを登録できず、tickはD1を読まずに終わる。既定で外へ送るものは無い
 - 組み立てたURLの`origin`が`targets`の値と同じことを、送る直前にもう一度確かめる
 - `redirect`は`manual`にし、3xxは失敗にする。転送先へ秘密の値を送らないためである
-- `global_fetch_strictly_public`は足さない。全部の`fetch`にかかるので、いまのYonabeへの呼び出しの経路が変わりうるためである。同じゾーンの宛先を`targets`に書くとAccessを通らずに届くことは、READMEに書く
+- `global_fetch_strictly_public`は足さない。全部の`fetch`にかかるので、いまのactionへの呼び出しの経路が変わりうるためである。同じゾーンの宛先を`targets`に書くとAccessを通らずに届くことは、READMEに書く
 
 ### 6.2 秘密の値
 
@@ -770,25 +770,25 @@ watchは、設定ファイルに書いたURLを定期に読み、変わったら
 
 `causedBy`は送り手の申告である。付けなければ深さは数えられず、1時間の上限で止まる。
 
-## 11. yonabeラベル
+## 11. actionラベル
 
 ### 11.1 汎用のHookで表せるか
 
-起動の条件と要求は表せる。試作で、path、本文、`Idempotency-Key`、`accept-language`が、いまの`callYonabe`の組み立てる値と同じになることを確かめた（15.2）。
+起動の条件と要求は表せる。試作で、path、本文、`Idempotency-Key`、`accept-language`が、いまの`callAction`の組み立てる値と同じになることを確かめた（15.2）。
 
 ```json
 {
-  "name": "yonabeラベルでPRを頼む",
+  "name": "actionラベルでPRを頼む",
   "trigger": { "event": "github.issue.labeled" },
   "conditions": [
-    { "path": "event.payload.label.name", "op": "eq", "value": "yonabe", "ignoreCase": true },
+    { "path": "event.payload.label.name", "op": "eq", "value": "action", "ignoreCase": true },
     { "path": "event.payload.sender.login", "op": "in", "value": ["example"], "ignoreCase": true },
     { "path": "event.payload.issue.state", "op": "eq", "value": "open" },
     { "path": "event.payload.issue.pull_request", "op": "exists", "not": true }
   ],
   "action": {
     "type": "http",
-    "target": "yonabe",
+    "target": "action",
     "method": "POST",
     "path": "/api/runs",
     "headers": {
@@ -807,8 +807,8 @@ watchは、設定ファイルに書いたURLを定期に読み、変わったら
 
 表せないもの。
 
-- `yonabe_requests`の行。`/item`の画面は、この表から結果、runの状態、PRのリンクを出す
-- `yonabe/`のブランチのPRが届いたとき、runに結ぶ処理
+- `action_requests`の行。`/item`の画面は、この表から結果、runの状態、PRのリンクを出す
+- `action/`のブランチのPRが届いたとき、runに結ぶ処理
 - 画面を開いたときに、runの状態を読み直す処理
 - 条件に合わなかった理由（ほかの人が付けた、閉じたissue）を画面に残す処理
 
@@ -816,20 +816,20 @@ watchは、設定ファイルに書いたURLを定期に読み、変わったら
 
 ### 11.2 置き換えるか
 
-Phase 2では`src/server/yonabe*.ts`を残し、Phase 3で移す。
+Phase 2では`src/server/action*.ts`を残し、Phase 3で移す。
 
-Phase 2で置き換えると、`yonabe_requests`に行が入らなくなり、画面が変わる。「いまの動きを変えない」に反する。残りの4つは、runをResourceとEventとして扱うPhase 3の仕事そのもので、Phase 2で作るとPhase 3で作り直しになる。受け入れ条件の「yonabeラベルによる起動が汎用Hookとして動作する」は、Phase 2では手元の台本で同じ要求になることまでを示す。
+Phase 2で置き換えると、`action_requests`に行が入らなくなり、画面が変わる。「いまの動きを変えない」に反する。残りの4つは、runをResourceとEventとして扱うPhase 3の仕事そのもので、Phase 2で作るとPhase 3で作り直しになる。受け入れ条件の「yonabeラベルによる起動が汎用Hookとして動作する」は、Phase 2では手元の台本で同じ要求になることまでを示す。
 
 ### 11.3 二重に起動しない移し方
 
-止まる時間を作らず、二重にも起動しないために、いまの経路とHookを重ねて動かす期間を置く。両方が同じ`Idempotency-Key`（X-GitHub-Delivery）を送るので、Yonabeから見ると同じ要求の再送になる。いまのコードは、同じ鍵の2回目に200で同じrunが返ることを前提に書かれている。
+止まる時間を作らず、二重にも起動しないために、いまの経路とHookを重ねて動かす期間を置く。両方が同じ`Idempotency-Key`（X-GitHub-Delivery）を送るので、actionから見ると同じ要求の再送になる。いまのコードは、同じ鍵の2回目に200で同じrunが返ることを前提に書かれている。
 
-1. `targets.yonabe`と`HOOK_SECRETS`を入れ、Hookを止めたまま作る。`test`で、過去のyonabeラベルのEventに当て、`yonabe_requests`の行と比べる
-2. 設定の`yonabe`を残したまま、Hookを有効にする。1つのラベルに2つの要求が届き、runが1つであることを確かめる
-3. 設定から`yonabe`を外して出し直す。`YONABE_URL`が空になり、いまの経路は止まる
-4. 戻すときは、`yonabe`を設定に戻して出し直してから、Hookを止める
+1. `targets.action`と`HOOK_SECRETS`を入れ、Hookを止めたまま作る。`test`で、過去のactionラベルのEventに当て、`action_requests`の行と比べる
+2. 設定の`action`を残したまま、Hookを有効にする。1つのラベルに2つの要求が届き、runが1つであることを確かめる
+3. 設定から`action`を外して出し直す。`ACTION_URL`が空になり、いまの経路は止まる
+4. 戻すときは、`action`を設定に戻して出し直してから、Hookを止める
 
-2の「2つの要求でrunが1つ」は、実際のYonabeで確かめていない。Phase 3の始めに1件で確かめる。本文が違うと別の扱いになりうるので、モデルの指定（`YONABE_MODEL`）を使う導入先は、Hookの`body`にも同じ`model`を書く。
+2の「2つの要求でrunが1つ」は、実際のactionで確かめていない。Phase 3の始めに1件で確かめる。本文が違うと別の扱いになりうるので、モデルの指定（`ACTION_MODEL`）を使う導入先は、Hookの`body`にも同じ`model`を書く。
 
 ## 12. 表
 
@@ -913,13 +913,13 @@ stateDiagram-v2
 
 ### 12.3 Phase 3で作り直さない
 
-`sent`は「相手が要求を受け付けた」であり、「仕事が終わった」ではない。Yonabeのように、受け付けた後で長く動く相手があるためである。Phase 3の仕事の状態は、`status`に混ぜず、別の列に足す。
+`sent`は「相手が要求を受け付けた」であり、「仕事が終わった」ではない。actionのように、受け付けた後で長く動く相手があるためである。Phase 3の仕事の状態は、`status`に混ぜず、別の列に足す。
 
 | Phase 3で要るもの | 足すもの |
 | --- | --- |
 | 開始、進行、完了、失敗（REQ-18） | `executions`に`run_state`。nullを許す |
 | 相手のidとURL、成果物、費用、時間（REQ-19） | `executions`に`run_id`、`run_url`、`result`（JSON）。nullを許す |
-| 結果をEventに戻す（REQ-20） | `POST /api/events`の`causedBy`で、いまの表のまま受けられる。Yonabeの状態を読む側は、9.3のPollerとして足す |
+| 結果をEventに戻す（REQ-20） | `POST /api/events`の`causedBy`で、いまの表のまま受けられる。actionの状態を読む側は、9.3のPollerとして足す |
 | 介入の要求（REQ-17） | `interventions`の表を足す。`execution_id`で結ぶ |
 | 関与の方式（REQ-15、REQ-16） | 定義の`policy`にキーを足す |
 | HTTPのほかのAction | 定義の`action.type`に値を足す |
@@ -1065,7 +1065,7 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 | 502を返し続ける | 3回で`failed`になった。間隔は2.0秒と4.0秒だった |
 | 5件のEventに401を返す | 3件が1回ずつで`failed`になり、Hookが止まり、残りの2件は`cancelled`になった |
 | 古いEventを5,000件写す | 1件も動かなかった |
-| yonabeラベル、別のラベル、許していない人のyonabeラベル | 1つ目だけが動いた。pathは`/api/runs`、鍵はdeliveryのid、本文は`callYonabe`が作る形と同じJSONだった。`cf-access-*`のheaderは試していない |
+| actionラベル、別のラベル、許していない人のactionラベル | 1つ目だけが動いた。pathは`/api/runs`、鍵はdeliveryのid、本文は`callAction`が作る形と同じJSONだった。`cf-access-*`のheaderは試していない |
 | 題に引用符のあるissue | 本文のJSONの形は変わらず、番号は数のまま届いた |
 
 `crons/`の処理には`env.DB`、`controller.scheduledTime`（数）、`ctx.waitUntil`があった。処理が投げると、開発サーバーは500を返した。`bun run build`の出力には、`* * * * *`の予定が1つ入った。
@@ -1095,7 +1095,7 @@ a9d111eの写しをrepoの外に作り、使い捨ての試作を入れて、Voi
 - 本物のCron Triggerの抜け、重なり、最初に届くまでの時間。Cloudflareの文書は、同じ時刻に2回起動するかを書いていない。2回起動しても、15.2の重ねた試験と同じ形になる
 - triggerを残したまま前の版に戻したときの、実際のログ
 - 無料プランのCPU時間10ミリ秒と、Cron Triggerが5つ埋まったアカウントでのデプロイ
-- 実際のYonabeへ同じ鍵の要求を2つ送ったときの応答
+- 実際のactionへ同じ鍵の要求を2つ送ったときの応答
 - 存在しないホスト名や、同じゾーンのホスト名への`fetch`の、本番での結果
 - `delayMinutes`、時刻のHook、watch、Accessの一覧、4.6のAPIは、試作に入れていない
 - 終わった実行が数十万件に増えたときに、1件を取る文にかかる時間。計画は見たが、時間は測っていない
@@ -1218,7 +1218,7 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 | D | 7.1の表の全部の行、`Retry-After`の2つの形と上下の限り、3件続けた停止、1時間の上限、全体の上限、2本を重ねた取り合いをテストで見る。`executions`のどの列にも、秘密の値が残らない。7.4のEventが、止める3つの`batch`のそれぞれで1行だけ入り、人が止めたときと、もう止まっていたときには入らない。人が止めた後に送信中の実行が失敗で終わっても、止まった理由と時刻が書き換わらない。取り直された実行に遅れて戻った結果では、失敗を数えない。`request`がnullの`pending`は、送らずに`failed`（`template`）になり、失敗に数える。429で止めたとき、同じHookの`pending`の`due_at`が`paused_until`へ移る。`waiting`が10万行あっても、付録Aの文が`executions`を`SCAN`しないことを`EXPLAIN QUERY PLAN`で見る（14.1） |
 | E | 4.6のAPIが動く。版の違う`PATCH`が409になる。`test`の応答に秘密の値が入らない。`targets`が空なら、tickがD1を1回も呼ばない。1回のtickの`batch`が50回以内である。`replay-compare.sh`と`core-compare.sh`がPASS。Gの台本がPASS。READMEの英日に、APIの使い方、止め方、止まったことの知らせ方（7.4の例）、ループの注意、差し込む値の注意、費用、写す台本を流すときの注意を書く |
 | F | 10.3の断る順番と、10.4の名前の決まりをテストで見る。`causedBy`の無いEventの文が、変える前と同じ文字列である。深さ4の実行からのEventが深さ5になる |
-| G | 15.2の表の全部の行と、`delayMinutes`、時刻のHook、`POST /api/events`からの連鎖が深さで止まること、watchの変化と無変化、Hookが自動で止まったときに知らせのHookが1回だけ送ることを、手元の開発サーバーで判定する。yonabeのHookの要求が、いまの経路が偽のYonabeへ送る要求と同じことを見る。判定を1か所変えた版でFAILになる |
+| G | 15.2の表の全部の行と、`delayMinutes`、時刻のHook、`POST /api/events`からの連鎖が深さで止まること、watchの変化と無変化、Hookが自動で止まったときに知らせのHookが1回だけ送ることを、手元の開発サーバーで判定する。actionのHookの要求が、いまの経路が偽のactionへ送る要求と同じことを見る。判定を1か所変えた版でFAILになる |
 | H | 変わらないときにEventを作らない、初めてのときに作らない、AからBになりAに戻ったら2つ作る、書く`batch`が失敗したら位置も進まないことをテストで見る |
 
 マージの順は次のとおりである。
@@ -1232,7 +1232,7 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 - どの段階でmainを出しても、Hookは動かないか、全部が動くかのどちらかになる。Eの1本目を入れるとHookを作れるが、2本目を入れるまではCronの予定が無いので動かない
 - 動いている要求の全部に関わるのはBのmiddlewareである。BとGは別の人が行う
 - READMEだけは、BとEの2つが触る。Eは、Bのマージの後に章を足す
-- `routes/webhook/github.ts`と`src/server/yonabe*.ts`は、どのissueも触らない
+- `routes/webhook/github.ts`と`src/server/action*.ts`は、どのissueも触らない
 - `db/migrations/`は、Aだけが作る。列を足す必要が出たら、Aの担当が別のPRで足す。既に入ったファイルは変えない
 - 型を変える必要が出たら、変える人がその変更だけのPRを先に出す
 - どのissueもD1を読み書きするので、PR本文のcloudflare-do-safetyの欄に、全件の読み取りと上限の無いループが無いことを書く。C、D、E、Hは、8.3の表と照らした結果も書く
@@ -1274,7 +1274,7 @@ pathの食い違い。Hono 4.13.24で、middlewareが見る`url.pathname`と、�
 | 宛先を足すときだけ、設定の変更とデプロイが要る形でよいか | よい。Hookを足す、変える、止めるには要らない | Hookを書く権限が漏れても、知らない相手へ送れない。APIで足せるようにするなら、6.1の案(c)になる |
 | 止まっていた間や前の版に戻していた間のEventで、24時間以内なら後から動かすか | 動かす | 発火を失わないことを優先する。動かさないなら、時間を1時間に縮める |
 | Pollingの実物として、URLを見るwatchを1つ作るか | 作る | 受け入れ条件の「PollingでEventが入る」を実物で確かめるためである。作らないなら、Hを枠とテスト用のAdapterだけにする |
-| yonabeの経路を、Phase 2の間は残すか | 残し、Phase 3で移す | 画面と記録が変わるためである。Phase 2の間に1つのラベルで両方を動かすと、Yonabeへの要求は2つになる |
+| actionの経路を、Phase 2の間は残すか | 残し、Phase 3で移す | 画面と記録が変わるためである。Phase 2の間に1つのラベルで両方を動かすと、actionへの要求は2つになる |
 | Hookが自動で止まったことを知らせるか | 知らせる。止まったことをEventにし、別のHookで送る（7.4）。仮の答え（知らせない）から変えた | 気づかないまま仕事が始まらなくなるのを避けるためである |
 
 Hookの本文に書いた値は、privateのrepoの題や本文でも宛先へ送られる。既定では、宛先は空で、作ったHookは止まっている。

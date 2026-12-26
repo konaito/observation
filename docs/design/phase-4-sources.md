@@ -17,7 +17,7 @@ Phase 4で作るもの。
 
 Phase 4で作らないもの。
 
-- Google Drive、Yonabe、汎用のCustom APIのAdapter。YonabeはPhase 3で作る。CustomはPhase 2の`POST /api/events`で足りる
+- Google Drive、action（PRを出す側のアプリ）、汎用のCustom APIのAdapter。actionはPhase 3で作る。CustomはPhase 2の`POST /api/events`で足りる
 - Gmail、Calendarのpush通知の受け口。Pollingだけにする（3.4）
 - Slackの取りこぼしを埋めるPolling。DMの観測
 - 推測による関連づけ（10章）とAIの判定。AIはPhase 5で作る

@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite"
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { actionEnvName, actionVars, legacyNameUsed, LEGACY_ENV_NAMES } from "../src/server/action-env"
-import { configOf, labelOf, yonabeBranchOf } from "../src/server/yonabe"
+import { actionBranchOf, configOf, labelOf } from "../src/server/action"
 import { migratedDatabase, sqliteD1 } from "./helpers/sqlite"
 
 let sqlite: Database = migratedDatabase()
@@ -15,7 +15,7 @@ const current = new Proxy({} as ReturnType<typeof drizzle>, {
   },
 })
 mock.module("void/db", () => ({ ...real, db: current }))
-const { linkYonabePr, startYonabe, yonabeRowsFor } = await import("../src/server/yonabe-db")
+const { actionRowsFor, linkActionPr, startAction } = await import("../src/server/action-db")
 
 const REPO = "example/sandbox"
 const NOW = Date.parse("2026-12-27T03:00:00Z")
@@ -62,8 +62,8 @@ const labeled = (label: string) => ({
 const pullRequest = (ref: string) => ({ pull_request: { number: 501, html_url: `https://github.com/${REPO}/pull/501`, head: { ref } } })
 const rows = () => sqlite.query("SELECT delivery_id, outcome, branch, pr_number FROM action_requests ORDER BY delivery_id").all() as { delivery_id: string; outcome: string; branch: string | null; pr_number: number | null }[]
 
-async function request(delivery: string, env: object, label = "yonabe") {
-  const work = await startYonabe(env, "issues", labeled(label), delivery, REPO, NOW)
+async function request(delivery: string, env: object, label = "action") {
+  const work = await startAction(env, "issues", labeled(label), delivery, REPO, NOW)
   await work?.()
 }
 
@@ -81,7 +81,7 @@ describe("変数と secret の名前", () => {
     expect(LEGACY_ENV_NAMES).toEqual(["YONABE_URL", "YONABE_SENDERS", "YONABE_LABEL", "YONABE_HOOK", "YONABE_ACCESS_CLIENT_ID", "YONABE_ACCESS_CLIENT_SECRET", "YONABE_API_TOKEN", "YONABE_MODEL"])
   })
   test("ラベル名と頼む先は、新しい名前が勝つ", () => {
-    expect([labelOf({ ACTION_LABEL: "acme-bot", YONABE_LABEL: "old-bot" }), labelOf({ YONABE_LABEL: "old-bot" }), labelOf({ ACTION_LABEL: "" }), labelOf({})]).toEqual(["acme-bot", "old-bot", "yonabe", "yonabe"])
+    expect([labelOf({ ACTION_LABEL: "acme-bot", YONABE_LABEL: "old-bot" }), labelOf({ YONABE_LABEL: "old-bot" }), labelOf({ ACTION_LABEL: "" }), labelOf({})]).toEqual(["acme-bot", "old-bot", "action", "action"])
     expect(configOf({ ...OLD, ...NEW, ACTION_MODEL: " m " })).toEqual({ baseUrl: NEW.ACTION_URL, clientId: "new-id.access", clientSecret: "new-secret", token: "yon_new", model: "m" })
     expect(configOf({ ...NEW, ACTION_API_TOKEN: "", YONABE_API_TOKEN: "yon_old" })?.token).toBe("yon_old")
     expect(configOf({ ...NEW, ACTION_API_TOKEN: "" })).toBeNull()
@@ -105,7 +105,7 @@ describe("受け口は、どちらの名前の導入先でも同じように頼�
     expect(calls).toEqual([])
     expect(rows().map((r) => [r.delivery_id, r.outcome])).toEqual([["d-custom", "pending"]])
     const { binding } = sqliteD1(sqlite)
-    expect((await yonabeRowsFor({ ...env, DB: binding }, REPO, 7)).map((r) => [r.deliveryId, r.hook?.state])).toEqual([["d-custom", "no-event"]])
+    expect((await actionRowsFor({ ...env, DB: binding }, REPO, 7)).map((r) => [r.deliveryId, r.hook?.state])).toEqual([["d-custom", "no-event"]])
   })
   test("ACTION_SENDERS にいない人のラベルは頼まない", async () => {
     await request("d-1", { ...NEW, ACTION_SENDERS: "someone", YONABE_SENDERS: "example" })
@@ -115,18 +115,18 @@ describe("受け口は、どちらの名前の導入先でも同じように頼�
 
 describe("run のブランチの接頭辞", () => {
   test("action/ と yonabe/ で始まる head だけを run のブランチとして読む", () => {
-    const of = (ref: unknown) => yonabeBranchOf("pull_request", { pull_request: { number: 9, html_url: "u", head: { ref } } })
+    const of = (ref: unknown) => actionBranchOf("pull_request", { pull_request: { number: 9, html_url: "u", head: { ref } } })
     expect(of("action/issue-7-abc123")).toEqual({ branch: "action/issue-7-abc123", number: 9, url: "u" })
     expect(of("yonabe/issue-7-abc123")).toEqual({ branch: "yonabe/issue-7-abc123", number: 9, url: "u" })
     for (const ref of ["actions/issue-7", "feature/action/issue-7", "action", "Action/issue-7", "yonabe-x/issue-7", "", 7, null]) expect([ref, of(ref)]).toEqual([ref, null])
-    expect(yonabeBranchOf("issues", { pull_request: { number: 9, head: { ref: "action/x" } } })).toBeNull()
+    expect(actionBranchOf("issues", { pull_request: { number: 9, head: { ref: "action/x" } } })).toBeNull()
   })
   test.each(["action/issue-7-abc123", "yonabe/issue-7-abc123"])("%s の PR が届くと、その run の行に PR を結ぶ", async (ref) => {
     branch = ref
     await request("d-1", NEW)
-    await linkYonabePr("pull_request", pullRequest("feature/other"), REPO, NOW)
+    await linkActionPr("pull_request", pullRequest("feature/other"), REPO, NOW)
     expect(rows()[0]).toMatchObject({ branch: ref, pr_number: null })
-    await linkYonabePr("pull_request", pullRequest(ref), REPO, NOW)
+    await linkActionPr("pull_request", pullRequest(ref), REPO, NOW)
     expect(rows()).toEqual([{ delivery_id: "d-1", outcome: "accepted", branch: ref, pr_number: 501 }])
   })
 })

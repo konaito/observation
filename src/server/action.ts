@@ -1,8 +1,8 @@
-// issue に、設定の yonabe.label の名前（既定は yonabe）のラベルが付いたら、Yonabe の POST /api/runs を呼んで PR を出させる。YONABE_URL が無ければ何もしない（routes/webhook/github.ts）。
-// ここには DB に触らない関数だけを置く（test/yonabe.test.ts で確かめる）。D1 への記録は routes/webhook/github.ts が行う。
+// issue に、設定の action.label の名前（既定は action）のラベルが付いたら、action の POST /api/runs を呼んで PR を出させる。ACTION_URL が無ければ何もしない（routes/webhook/github.ts）。
+// ここには DB に触らない関数だけを置く（test/action.test.ts で確かめる）。D1 への記録は routes/webhook/github.ts が行う。
 //
 // 呼び方の決まり
-// - 条件: issues の labeled で、いま付いたラベルが YONABE_LABEL の名前、issue が open、sender が YONABE_SENDERS にいる。
+// - 条件: issues の labeled で、いま付いたラベルが ACTION_LABEL の名前、issue が open、sender が ACTION_SENDERS にいる。
 //   アカウントが ALLOWED_ACCOUNTS にあることは、受け口が先に確かめている
 // - Idempotency-Key は X-GitHub-Delivery。同じ delivery の再送は同じ run になり、ラベルの付け直しは新しい delivery なので新しい run を頼む
 // - やり直すのは一時的な失敗（5xx、つながらない、時間切れ）だけで、3回まで。4xx と 429 と Access の門（3xx）はやり直さない
@@ -12,10 +12,10 @@ import { masker } from "../core/hooks/template"
 import { actionVars } from "./action-env"
 import { splitList } from "./repos"
 
-export const DEFAULT_LABEL = "yonabe"
-export const YONABE_SOURCE = "observation"
+export const DEFAULT_LABEL = "action"
+export const ACTION_SOURCE = "observation"
 export const MAX_ATTEMPTS = 3
-// 1回の上限。Yonabe の POST は GitHub を2回読んで保存するだけで、コンテナの起動は待たない
+// 1回の上限。action の POST は GitHub を2回読んで保存するだけで、コンテナの起動は待たない
 export const ATTEMPT_TIMEOUT_MS = 7_000
 // 2回目と3回目の前に待つ時間。7秒×3 + 1秒 + 3秒 = 25秒
 export const RETRY_DELAYS_MS = [1_000, 3_000]
@@ -26,9 +26,9 @@ const REASON_MAX = 500
 
 type Obj = Record<string, any>
 
-export type YonabeTarget = { repo: string; issue: number; sender: string }
-// run: Yonabe に頼む。skip: 頼まないが、なぜ頼まなかったかを画面に残す
-export type Decision = { kind: "run"; target: YonabeTarget } | { kind: "skip"; target: YonabeTarget; reason: string } | null
+export type ActionTarget = { repo: string; issue: number; sender: string }
+// run: action に頼む。skip: 頼まないが、なぜ頼まなかったかを画面に残す
+export type Decision = { kind: "run"; target: ActionTarget } | { kind: "skip"; target: ActionTarget; reason: string } | null
 
 export function parseSenders(list: string | undefined): Set<string> {
   return new Set(splitList(list).map((s) => s.toLowerCase()))
@@ -44,13 +44,13 @@ export function decide(event: string, payload: Obj, senders: Set<string>, label:
   // issue.labels に含まれるかではなく、いま付いたラベルで見る。別のラベルを付けたときに、既にあるラベルで動かないため
   if (typeof payload.label?.name !== "string" || payload.label.name.toLowerCase() !== label.toLowerCase()) return null
   const issue: Obj | undefined = payload.issue
-  // Yonabe は GitHub を直接読むので、保存名ではなく届いたままの名前を送る
+  // action は GitHub を直接読むので、保存名ではなく届いたままの名前を送る
   const repo: unknown = payload.repository?.full_name
   if (!issue || typeof issue.number !== "number" || typeof repo !== "string") return null
   const sender = typeof payload.sender?.login === "string" ? payload.sender.login : ""
   const target = { repo, issue: issue.number, sender }
   if (issue.pull_request) return { kind: "skip", target, reason: "PR には頼まない" }
-  if (!senders.has(sender.toLowerCase())) return { kind: "skip", target, reason: `ラベルを付けた ${sender || "(不明)"} は YONABE_SENDERS にいない` }
+  if (!senders.has(sender.toLowerCase())) return { kind: "skip", target, reason: `ラベルを付けた ${sender || "(不明)"} は ACTION_SENDERS にいない` }
   if (issue.state !== "open") return { kind: "skip", target, reason: `issue が ${issue.state ?? "(不明)"}` }
   return { kind: "run", target }
 }
@@ -72,7 +72,7 @@ export type CallResult = {
   reason: string | null
 }
 
-// Yonabe の run（publicRun）から、画面に出す値だけを抜く
+// action の run（publicRun）から、画面に出す値だけを抜く
 export function runInfoOf(run: unknown): RunInfo | null {
   if (!run || typeof run !== "object") return null
   const r = run as Obj
@@ -99,8 +99,8 @@ export function clip(text: string): string {
 }
 
 // 相手は要求の header を本文で返すことがある。理由は D1 と画面に残るので、送った秘密の値を伏せる
-export function maskerOf(cfg: YonabeConfig): (text: string) => string {
-  return masker({ yonabe: { clientId: cfg.clientId, clientSecret: cfg.clientSecret, token: cfg.token } })
+export function maskerOf(cfg: ActionConfig): (text: string) => string {
+  return masker({ action: { clientId: cfg.clientId, clientSecret: cfg.clientSecret, token: cfg.token } })
 }
 
 const asIs = (text: string) => text
@@ -121,15 +121,15 @@ export function classify(status: number, bodyText: string, location: string | nu
     return { outcome: "failed", retry: false, run: null, reason: `HTTP ${status} の本文に run が無い: ${error ?? ""}` }
   }
   // Access の門を通れないとログインへの 302 になる。サービストークンの誤りなので、やり直さない
-  if (status >= 300 && status < 400) return { outcome: "failed", retry: false, run: null, reason: `Access を通れない（HTTP ${status}${location ? ` → ${mask(location)}` : ""}）。サービストークンと、Yonabe の /api/runs を守る Access アプリの方針を見る` }
+  if (status >= 300 && status < 400) return { outcome: "failed", retry: false, run: null, reason: `Access を通れない（HTTP ${status}${location ? ` → ${mask(location)}` : ""}）。サービストークンと、action の /api/runs を守る Access アプリの方針を見る` }
   if (status === 409 && run) return { outcome: "active", retry: false, run, reason: error }
   if (status === 429) return { outcome: "limited", retry: false, run: null, reason: error ?? "HTTP 429" }
   if (status >= 400 && status < 500) return { outcome: "rejected", retry: false, run, reason: error ?? `HTTP ${status}` }
   return { outcome: "failed", retry: true, run: null, reason: `HTTP ${status}: ${error ?? ""}`.trim() }
 }
 
-// model は省くと Yonabe（t3）の既定のモデルで動く
-export type YonabeConfig = { baseUrl: string; clientId: string; clientSecret: string; token: string; model?: string }
+// model は省くと action（t3）の既定のモデルで動く
+export type ActionConfig = { baseUrl: string; clientId: string; clientSecret: string; token: string; model?: string }
 
 // fetch と同じ呼び方の関数。試験では偽物を渡す
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>
@@ -141,7 +141,7 @@ export type Deps = {
   onAttempt?: (attempt: number, outcome: CallResult["outcome"], reason: string | null) => Promise<void>
 }
 
-export function headersFor(cfg: YonabeConfig, idempotencyKey?: string): Record<string, string> {
+export function headersFor(cfg: ActionConfig, idempotencyKey?: string): Record<string, string> {
   return {
     "cf-access-client-id": cfg.clientId,
     "cf-access-client-secret": cfg.clientSecret,
@@ -154,9 +154,9 @@ export function headersFor(cfg: YonabeConfig, idempotencyKey?: string): Record<s
 }
 
 // POST /api/runs を、一時的な失敗だけ間隔を伸ばして MAX_ATTEMPTS 回まで呼ぶ
-export async function callYonabe(cfg: YonabeConfig, target: YonabeTarget, deliveryId: string, deps: Deps): Promise<CallResult> {
+export async function callAction(cfg: ActionConfig, target: ActionTarget, deliveryId: string, deps: Deps): Promise<CallResult> {
   const url = `${cfg.baseUrl.replace(/\/+$/, "")}/api/runs`
-  const body = JSON.stringify({ repo: target.repo, issue: target.issue, source: YONABE_SOURCE, ...(cfg.model ? { model: cfg.model } : {}) })
+  const body = JSON.stringify({ repo: target.repo, issue: target.issue, source: ACTION_SOURCE, ...(cfg.model ? { model: cfg.model } : {}) })
   const mask = maskerOf(cfg)
   let last: CallResult = { outcome: "failed", httpStatus: null, attempts: 0, run: null, reason: null }
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -179,7 +179,7 @@ export async function callYonabe(cfg: YonabeConfig, target: YonabeTarget, delive
 }
 
 // GET /api/runs/:id を1回だけ読む。画面を開いたときに、終わっていない run の状態と PR を書き戻すのに使う
-export async function readRun(cfg: YonabeConfig, runId: string, f: FetchLike): Promise<RunInfo | null> {
+export async function readRun(cfg: ActionConfig, runId: string, f: FetchLike): Promise<RunInfo | null> {
   if (!/^r_[A-Za-z0-9]+$/.test(runId)) return null
   try {
     const res = await f(`${cfg.baseUrl.replace(/\/+$/, "")}/api/runs/${runId}`, { headers: headersFor(cfg), redirect: "manual", signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) })
@@ -193,7 +193,7 @@ export async function readRun(cfg: YonabeConfig, runId: string, f: FetchLike): P
 
 export const ACTIVE_RUN_STATES = ["queued", "starting", "running"]
 
-export function configOf(env: object): YonabeConfig | null {
+export function configOf(env: object): ActionConfig | null {
   const { url, clientId, clientSecret, token, model: given } = actionVars(env)
   if (!url || !clientId || !clientSecret || !token) return null
   const model = given.trim()
@@ -204,7 +204,7 @@ export function configOf(env: object): YonabeConfig | null {
 const RUN_BRANCH_PREFIXES = ["action/", "yonabe/"]
 
 // run のブランチ（action/issue-<N>-<6文字>）。PR の head.ref がこれなら run に結ぶ
-export function yonabeBranchOf(event: string, payload: Obj): { branch: string; number: number; url: string | null } | null {
+export function actionBranchOf(event: string, payload: Obj): { branch: string; number: number; url: string | null } | null {
   if (event !== "pull_request") return null
   const pr = payload.pull_request
   const ref = pr?.head?.ref
