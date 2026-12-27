@@ -20,7 +20,7 @@ English: [README.md](README.md)
 - [統計](#画面)を出します。日ごとの作成とcloseの件数、closeまでの時間、リポジトリごとと、人やbotごとの件数です
 - 同じデータを[`/api/items`](#apiitems)からJSONで返します。リポジトリ、状態、ラベル、担当者で絞れます
 - どのPRがissueを指しているか、PRがどのissueを指しているかを[`/api/links`](#apilinks)で返します
-- issueに`action`ラベルを付けると、[action](https://github.com/konaito/yonabe)にPRを頼めます。使わなくてもかまいません。[設定](#actionにprを頼む)
+- issueに`action`ラベルを付けると、[action](https://github.com/konaito/action)にPRを頼めます。使わなくてもかまいません。[設定](#actionにprを頼む)
 - イベントが届いたとき、決めたURLの中身が変わったとき、決めた時刻に、自分の選んだ相手へHTTPの要求を送れます。頼んだ仕事が終わるまで状態を読み、人の承認や答えを待つこともできます。使わなくてもかまいません。[Hook](#hook)
 - Gmail、Googleカレンダー、議事録、Slack、freeeを観測できます。使わなくてもかまいません。[Source](#source)
 
@@ -346,9 +346,9 @@ curl "https://observation.example.com/api/items?repo=example/app&label=bug" \
 
 ## actionにPRを頼む
 
-[action](https://github.com/konaito/yonabe)は、自分のCloudflareアカウントでClaude Codeを動かし、issueからPRを作る道具です。つないでおくと、スマホのGitHubなどからissueに`action`ラベルを付けるだけで、actionが動き始めます。使わないなら、この節は飛ばしてください。
+[action](https://github.com/konaito/action)は、自分のCloudflareアカウントでClaude Codeを動かし、issueからPRを作る道具です。つないでおくと、スマホのGitHubなどからissueに`action`ラベルを付けるだけで、actionが動き始めます。使わないなら、この節は飛ばしてください。
 
-1. actionの[APIでissueを直す](https://github.com/konaito/yonabe/blob/main/README.ja.md#apiでissueを直す)の用意をします。APIトークンと、サービストークンのClient IDとClient Secretが手に入ります
+1. actionの[APIでissueを直す](https://github.com/konaito/action/blob/main/README.ja.md#apiでissueを直す)の用意をします。APIトークンと、サービストークンのClient IDとClient Secretが手に入ります
 2. `observation.config.json`に、自分のactionと、頼める人を足します
 
    ```json

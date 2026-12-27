@@ -20,7 +20,7 @@ observation is an unofficial tool. It is not affiliated with, endorsed by, or su
 - Shows [statistics](#pages): opened and closed per day, time to close, and counts by repository and by person or bot
 - Returns the same data as JSON from [`/api/items`](#apiitems), filtered by repository, state, label or assignee
 - Answers which pull requests mention an issue, and which issues a pull request mentions, from [`/api/links`](#apilinks)
-- Optionally, asks [action](https://github.com/konaito/yonabe) for a pull request when you put the label `action` on an issue. [Setup](#asking-action-for-a-pull-request)
+- Optionally, asks [action](https://github.com/konaito/action) for a pull request when you put the label `action` on an issue. [Setup](#asking-action-for-a-pull-request)
 - Optionally, sends an HTTP request to a place you choose when an event arrives, when the content of a URL changes, or at a set time. It can follow the work it asked for until it ends, and wait for a person to approve or answer. [Hooks](#hooks)
 - Optionally, observes Gmail, Google Calendar, meeting notes, Slack and freee. [Sources](#sources)
 
@@ -346,9 +346,9 @@ Only pull requests whose webhook has arrived are included. The backfill script d
 
 ## Asking action for a pull request
 
-[action](https://github.com/konaito/yonabe) runs Claude Code in your own Cloudflare account and can turn an issue into a pull request. With this connection, you put the label `action` on an issue, from your phone for example, and action starts. Skip this section if you do not use it.
+[action](https://github.com/konaito/action) runs Claude Code in your own Cloudflare account and can turn an issue into a pull request. With this connection, you put the label `action` on an issue, from your phone for example, and action starts. Skip this section if you do not use it.
 
-1. In action, follow [Fixing an issue through the API](https://github.com/konaito/yonabe#fixing-an-issue-through-the-api). You get an API token, and the Client ID and Client Secret of a service token
+1. In action, follow [Fixing an issue through the API](https://github.com/konaito/action#fixing-an-issue-through-the-api). You get an API token, and the Client ID and Client Secret of a service token
 2. Add your action and the people who may start it to `observation.config.json`:
 
    ```json
