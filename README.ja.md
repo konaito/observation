@@ -1493,11 +1493,14 @@ GitHubでリポジトリの名前を変えると、イベントは新しい名�
 | `access.eventClients` | `/api/events`にイベントを送れるサービストークン。そのトークンが送ったイベントには、`source`の値が付きます。`github`、`github-`で始まる名前、`schedule`、`watch`、`manual`、`hook`、`source`、`execution`、`intervention`、`judgment`は使えません |
 | `targets` | Hookと`watches`が要求を送ってよい相手の一覧。自分で決めた名前と、`origin`を書きます。`origin`は`https://`とホスト名だけです。パス、ポート、IPアドレス、`localhost`、自分の`domain`は断ります。`approval: true`を書いた宛先へは、人が`POST /api/interventions/:id/respond`で承認するまで、Hookは要求を送りません。`watches`の読み取りは、承認なしで送ります。サービストークンは承認できず、Hookの側からは外せません |
 | `notify` | 既定の通知先。`kind`は`discord`で、`target`は`targets`にある名前です。[Discordへ要求を書かずに知らせる](#discordへ要求を書かずに知らせる)を見てください |
+| `globalFetchStrictlyPublic` | 既定は`false`。`true`にすると、Workerに互換フラグの[`global_fetch_strictly_public`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)が付き、Workerが送る全部の要求が、外から来る要求と同じ経路を通ります。下の注意を見てください |
 | `watches` | 定期に読むURL。中身が変わると、イベントになります |
 
 - `hookClientIds`と`eventClients`を書かなければ、Hookを変えられるのも、イベントを送れるのも、ブラウザでログインした自分だけです
 - `apiClientIds`のトークンは、Hookを読めますが、変えられません。すでに配ったトークンに、書く権限は増えません
-- 宛先がこのWorkerと同じCloudflareのゾーンにあると、要求はその宛先のAccessのログインとWAFの規則を通らずに届きます
+- 宛先がこのWorkerと同じCloudflareのゾーンにあると、要求はその宛先のAccessのログインとWAFの規則を通らずに届きます。`globalFetchStrictlyPublic`を`true`にすると、両方を通って届きます
+- 自分のアカウントの`workers.dev`の住所にある宛先には、既定では届きません。応答は404で、本文は`error code: 1042`です。届かせるには、`globalFetchStrictlyPublic`を`true`にします
+- `globalFetchStrictlyPublic`は、1つの宛先だけでなく、Workerが送る全部の要求にかかります。有効にする前に、自分のゾーンへ送るHookと`action.url`の要求に、Accessが求めるheaderが付いていることを確かめてください
 
 `watches`の1件には、次のキーを書きます。
 

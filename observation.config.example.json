@@ -24,6 +24,7 @@
     "ignoredPrefixes": ["oldtracker"]
   },
   "targets": { "notify": { "origin": "https://notify.example.com" }, "discord": { "origin": "https://discord.com" } },
+  "globalFetchStrictlyPublic": false,
   "notify": { "kind": "discord", "target": "discord" },
   "watches": [{ "id": "status", "target": "notify", "path": "/status.json", "everyMinutes": 15, "select": "incidents" }],
   "sources": [

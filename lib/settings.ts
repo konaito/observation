@@ -49,6 +49,8 @@ export type Settings = {
   }
   /** Hook と watch が要求を送ってよい相手。名前は Hook の action.target と HOOK_SECRETS の外側のキーになる */
   targets?: Targets
+  /** 外への fetch を、同じアカウントの Worker や同じゾーンの宛先にも、外からの要求と同じ経路で送る。既定は false */
+  globalFetchStrictlyPublic?: boolean
   /** 既定の通知先。Hook の action を省くか type notify にすると、ここへ知らせる。target は targets の名前で、HOOK_SECRETS のその宛先に webhookId と webhookToken を入れる */
   notify?: Pick<Notify, "kind" | "target">
   /** 定期に読み、変わったら Event にする URL */
@@ -191,7 +193,7 @@ function checkAi(value: unknown): void {
 }
 
 export function parseSettings(input: unknown): Settings {
-  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "action", "yonabe", "repoAliases", "links", "targets", "notify", "watches", "sources", "ai"])
+  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "action", "yonabe", "repoAliases", "links", "targets", "globalFetchStrictlyPublic", "notify", "watches", "sources", "ai"])
   text(s.name, "name", /^[a-z]([a-z0-9-]{0,52}[a-z0-9])?$/, "1-54 lowercase letters, digits or hyphens, starting with a letter")
   list(s.allowedAccounts, "allowedAccounts", LOGIN, "a GitHub user or organization name", 1)
   if (s.accountId !== undefined) text(s.accountId, "accountId", /^[0-9a-f]{32}$/, "32 hex characters")
@@ -272,6 +274,7 @@ export function parseSettings(input: unknown): Settings {
       if (approval !== undefined && typeof approval !== "boolean") fail(`targets.${name}.approval must be true or false`)
     }
   }
+  if (s.globalFetchStrictlyPublic !== undefined && typeof s.globalFetchStrictlyPublic !== "boolean") fail("globalFetchStrictlyPublic must be true or false")
   if (s.notify !== undefined) {
     const n = object(s.notify, "notify", ["kind", "target"])
     if (!NOTIFY_KINDS.includes(n.kind as Notify["kind"])) fail(`notify.kind must be one of: ${NOTIFY_KINDS.join(", ")}`)
@@ -315,7 +318,7 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
   return {
     worker: {
       compatibility_date: "2026-11-01",
-      compatibility_flags: ["nodejs_compat"],
+      compatibility_flags: ["nodejs_compat", ...(s.globalFetchStrictlyPublic ? ["global_fetch_strictly_public"] : [])],
       // 秘密の値はここに置かず、void secret で渡す（env.ts）
       vars: {
         CF_ACCESS_TEAM_DOMAIN: s.access?.teamDomain ?? "",

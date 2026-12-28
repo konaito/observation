@@ -247,6 +247,13 @@ test("宛先の approval は true か false だけを受け、vars の HOOK_TARG
   expect((voidConfig({ ...base, targets: { notify: { origin, approval: true } } }).worker?.vars as Record<string, string>).HOOK_TARGETS).toBe(`{"notify":{"origin":"${origin}","approval":true}}`)
 })
 
+test("global_fetch_strictly_public は、globalFetchStrictlyPublic が true のときだけ付ける", () => {
+  const flags = (s: object) => voidConfig(parseSettings({ ...base, ...s })).worker?.compatibility_flags
+  for (const s of [{}, { globalFetchStrictlyPublic: false }, example()]) expect(flags(s)).toEqual(["nodejs_compat"])
+  expect(flags({ globalFetchStrictlyPublic: true })).toEqual(["nodejs_compat", "global_fetch_strictly_public"])
+  for (const given of ["true", 1, null, {}]) expect(() => parseSettings({ ...base, globalFetchStrictlyPublic: given })).toThrow("globalFetchStrictlyPublic must be true or false")
+})
+
 const targets = { notify: { origin: "https://notify.example.com" } }
 const watch = { id: "status", target: "notify", path: "/status.json" }
 const watches = (...given: unknown[]) => () => parseSettings({ ...base, targets, watches: given })
