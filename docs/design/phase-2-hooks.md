@@ -358,7 +358,8 @@ Hookを書ける人が宛先も自由に書けると、次のことが起きう�
 - 既定は空である。`targets`が空なら、Hookを登録できず、tickはD1を読まずに終わる。既定で外へ送るものは無い
 - 組み立てたURLの`origin`が`targets`の値と同じことを、送る直前にもう一度確かめる
 - `redirect`は`manual`にし、3xxは失敗にする。転送先へ秘密の値を送らないためである
-- `global_fetch_strictly_public`は足さない。全部の`fetch`にかかるので、いまのactionへの呼び出しの経路が変わりうるためである。同じゾーンの宛先を`targets`に書くとAccessを通らずに届くことは、READMEに書く
+- `global_fetch_strictly_public`は、既定では足さない。全部の`fetch`にかかるので、いまのactionへの呼び出しの経路が変わりうるためである。同じゾーンの宛先を`targets`に書くとAccessを通らずに届くことは、READMEに書く
+- 設定の`globalFetchStrictlyPublic`を`true`にした導入先にだけ足す。フラグが無いと、同じアカウントの`workers.dev`のWorkerへの`fetch`が404（`error code: 1042`）になり、Hookの宛先にできないためである。`fetch`ごとには選べないので、宛先ごとのキーにはしない
 
 ### 6.2 秘密の値
 

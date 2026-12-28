@@ -1493,11 +1493,14 @@ These keys decide where [hooks](#hooks) may send requests, and which tokens may 
 | `access.eventClients` | Service tokens that may send events to `/api/events`. `source` is written on every event from that token. It cannot be `github`, start with `github-`, or be `schedule`, `watch`, `manual`, `hook`, `source`, `execution`, `intervention` or `judgment` |
 | `targets` | The only places hooks and watches may send requests to. Each has a name you choose and an `origin`: `https://` and a hostname. A path, a port, an IP address, `localhost` and your own `domain` are refused. With `approval: true`, no hook sends a request to that target until a person approves it through `POST /api/interventions/:id/respond`. Watches still read from it without approval. Service tokens cannot approve, and no hook can turn this off |
 | `notify` | The default place to tell. `kind` is `discord`, and `target` is a name in `targets`. See [Telling Discord without writing the request](#telling-discord-without-writing-the-request) |
+| `globalFetchStrictlyPublic` | `false` by default. With `true`, the Worker gets the compatibility flag [`global_fetch_strictly_public`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public), and every request it sends takes the same way as a request from outside. See the notes below |
 | `watches` | URLs to read regularly. A change becomes an event |
 
 - Without `hookClientIds` and `eventClients`, only you can change hooks and send events, from a browser where you are logged in
 - A token in `apiClientIds` can read hooks but cannot change them. The tokens you already gave out get no new right to write
-- If a target is in the same Cloudflare zone as this Worker, requests reach it without passing through its Access login or its WAF rules
+- If a target is in the same Cloudflare zone as this Worker, requests reach it without passing through its Access login or its WAF rules. With `globalFetchStrictlyPublic: true`, they pass through both
+- A target on a `workers.dev` address of your own account cannot be reached by default. The answer is 404 with `error code: 1042`. Set `globalFetchStrictlyPublic` to `true` to reach it
+- `globalFetchStrictlyPublic` applies to every request the Worker sends, not only to one target. Before you turn it on, check that the hooks and `action.url` that send to your own zone carry the headers that Access asks for
 
 Each entry of `watches` has these keys:
 
