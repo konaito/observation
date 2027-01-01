@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { check, type Deps, type Outage, type Watched } from "../monitor/check"
 import { d1Executor } from "../src/core/d1"
+import { createHook } from "../src/core/hooks/store"
 import { listHooks } from "../src/server/hook-api"
 import type { HookEnv } from "../src/server/hook-env"
 import { tick } from "../src/server/tick"
@@ -104,6 +105,20 @@ describe("毎分の処理の見張り", () => {
     await w.minutes(15, broken)
     expect(w.row().completed).toBe(completed)
     expect(w.told).toHaveLength(1)
+  })
+
+  test("宛先が 500 を返し続けても、毎分の処理は通っているので知らせない", async () => {
+    const w = world()
+    let refused = 0
+    spies.push(spyOn(globalThis, "fetch").mockImplementation((async () => (refused++, new Response("no", { status: 500 }))) as unknown as typeof fetch))
+    const definition = { name: "example", trigger: { event: "github.issue.created" }, conditions: [], action: { type: "http" as const, target: "notify", method: "POST" as const, path: "/m", headers: {}, body: null } }
+    const created = await createHook(d1Executor(w.env().DB), { definition, enabled: true, createdBy: null }, START)
+    expect(created.ok).toBe(true)
+    w.db.prepare("INSERT INTO observation_events (source, type, dedup_key, occurred_at, received_at, after) VALUES ('github', 'github.issue.created', 'd1', ?, ?, '{}')").run(START, START)
+    await w.minutes(30, w.env())
+    expect(refused).toBeGreaterThan(1)
+    expect(w.row().completed).toBe(w.clock.now)
+    expect(w.told).toEqual([])
   })
 
   test("一度も通っていなければ、見張り始めて10分で知らせる", async () => {

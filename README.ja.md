@@ -1177,7 +1177,7 @@ observationを先に出してください。前の版には`lastCompletedAt`が�
 - Sourceや`watches`の1つが失敗しても、毎分の処理は最後まで通るので知らせません
 - Cron Triggerを1つ多く使います。無料プランは、アカウント全体で5つまでです
 
-## Sources
+## Source
 
 GitHubのほかに、5つの外部サービスを読めます。どれも同じ形の行（`observation_events`、`resources`、`resource_relations`）を書くので、Hookで扱えます。設定の`sources`に足すまでは、何も読みません。
 
