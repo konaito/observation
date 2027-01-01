@@ -812,6 +812,21 @@ DELETE FROM resources WHERE id IN (
 - `executions`は消さない（Phase 2の18.2）。`event_id`が消えたEventを指すことになるが、`retry`は`executions.request`を送るので動く
 - 4.4と9.3の索引を使い、`observation_events`と`resources`を全部読む文が無いことを、`EXPLAIN QUERY PLAN`のテストで見る
 
+`github`の行は消さないが、webhookの本文は次の節の設定で空にできる。
+
+### 9.3.1 GitHubのwebhookの本文
+
+`events`の表は本文が大半を占め、行を足し続ける。設定の`githubPayloadRetentionDays`（31〜3650日。省くと何もしない）を過ぎた行は、`payload`だけをNULLにする。配送の重複の防止と、一覧と統計に使う列は残す。
+
+`sources`の`retentionDays`には乗せない。あちらはSourceの行を消す設定で、`github`は予約した名前であり`sources`に書けないためである。
+
+- Pollerのname`payload:github`として登録する（`src/sources/github/payload-retention.ts`）。`:`はSourceのidに使えないので重ならない。`everyMinutes`は60、`cost.queries`は1である
+- `jobs.position`に、読み終えた最後の行の`received_at:id`を持つ。`events_received_idx`を位置と期限の間だけ読み、終えた行と期限内の行を読まない
+- 1回に100行まで空にする。100行あれば`more`をtrueにして、次のtickで続ける
+- 下限の31日は、`delayMinutes`の上限30日と、送る期限の24時間の和である。待つ実行は、送る前に本文を読んで要求を組み立てる。設定の検査と、Pollerの中の両方で断る
+- 下限より古いEventを読むのは、人やAIが試す操作と手動の実行だけである。900KBを超えて本文が無い行と同じく、`event.payload`は無いものとして扱う。送り直しは`executions.request`を使う
+- tickが下限より長く止まった後は、本文の無いEventが条件を判定される。その時点で送る期限は過ぎているので、要求は送らない
+
 ### 9.4 Sourceを設定から外したとき
 
 - 設定から外したSourceの行は、自動では消さない。消す処理は、`sources`にあるSourceだけを対象にするためである

@@ -10,6 +10,7 @@ import { gcalPoller } from "./gcal/adapter"
 import { gmailPoller } from "./gmail/adapter"
 import { github } from "./github/adapter"
 import { catchUpEvents } from "./github/catch-up"
+import { payloadRetentionPoller } from "./github/payload-retention"
 import { githubReader } from "./github/reader"
 import { githubIdFromUrl } from "./github/url"
 import { googleAccessToken } from "./google/oauth"
@@ -25,7 +26,7 @@ export const readers: Record<string, SourceReader> = { [github.id]: githubReader
 export const catchUps: CatchUp[] = [catchUpEvents]
 
 /** SOURCE_<種類> の secret は、種類の設定（KINDS）にある名前で readCredential が読む */
-export type SourceEnv = { SOURCES?: string; ALLOWED_ACCOUNTS?: string; REPO_ALIASES?: string; DEV_NO_AUTH?: string; DEV_SOURCE_ORIGIN?: string }
+export type SourceEnv = { SOURCES?: string; ALLOWED_ACCOUNTS?: string; REPO_ALIASES?: string; GITHUB_PAYLOAD_RETENTION_DAYS?: string; DEV_NO_AUTH?: string; DEV_SOURCE_ORIGIN?: string }
 
 export type Shared = {
   /** 本文の URL が観測している GitHub の issue か PR を指すなら、その Resource の id */
@@ -70,10 +71,11 @@ export async function pollers(env: SourceEnv & { WATCHES?: string }, deps: Pick<
   const watches = env.WATCHES ? watchPollers(JSON.parse(env.WATCHES) as WatchSpec[], deps) : []
   const sources = sourcesIn(env)
   // sources の無い導入先に、保持期間の Poller の jobs の行と D1 の読み取りを足さない
-  if (sources.length === 0) return watches
+  const payloads = env.GITHUB_PAYLOAD_RETENTION_DAYS ? [payloadRetentionPoller(Number(env.GITHUB_PAYLOAD_RETENTION_DAYS))] : []
+  if (sources.length === 0) return [...watches, ...payloads]
   const shared = sharedOf(env)
   const polled = await Promise.all(sources.flatMap((source) => (isWebhookSource(source) ? [] : [sourcePoller(env, source, shared)])))
-  return [...watches, ...polled, retentionPoller(sources.map(({ id, retentionDays }) => ({ source: id, retentionDays })))]
+  return [...watches, ...polled, retentionPoller(sources.map(({ id, retentionDays }) => ({ source: id, retentionDays }))), ...payloads]
 }
 
 /** sources にある、Webhook で受ける種類の実体の Adapter。無ければ null */

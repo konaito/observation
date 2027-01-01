@@ -55,7 +55,7 @@ async function depsOrRecord(env: HookEnv, now: number): Promise<HookDeps> {
 export async function tick(env: HookEnv & SourceEnv, now: number): Promise<void> {
   const deps = await depsOrRecord(env, now)
   const sendsHooks = Object.keys(deps.targets).length > 0
-  if (!sendsHooks && sourcesIn(env).length === 0) return
+  if (!sendsHooks && sourcesIn(env).length === 0 && !env.GITHUB_PAYLOAD_RETENTION_DAYS) return
   const exec = d1Executor(env.DB)
   const { hasHooks, holding, hasDue, judging, lastError } = await markTick(exec, now)
   const stages = [

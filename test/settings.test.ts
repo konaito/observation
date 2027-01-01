@@ -17,6 +17,7 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
     ACCESS_HOOK_CLIENT_IDS: "",
     ACCESS_EVENT_CLIENTS: `${"0".repeat(32)}.access=ci`,
     ALLOWED_ACCOUNTS: "example",
+    GITHUB_PAYLOAD_RETENTION_DAYS: "90",
     ACTION_URL: "https://action.example.com",
     ACTION_SENDERS: "example",
     ACTION_LABEL: "action",
@@ -46,13 +47,14 @@ test("例の設定ファイルは検査を通り、全部の値が Worker の va
   })
 })
 test("Hook のキーを書かない設定からは、足す前と同じ vars ができ、足した名前は空になる", () => {
-  const { targets, notify, watches, sources, ai, ...rest } = example()
+  const { targets, notify, watches, sources, ai, githubPayloadRetentionDays, ...rest } = example()
   const { hookClientIds, eventClients, mcp, ...beforeAccess } = rest.access
   const { label, ...beforeAction } = rest.action
-  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, SOURCES, ACTION_LABEL, ACTION_HOOK, AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess, action: beforeAction })).worker?.vars as Record<string, string>
+  const { ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, SOURCES, ACTION_LABEL, ACTION_HOOK, AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS, GITHUB_PAYLOAD_RETENTION_DAYS, ...before } = voidConfig(parseSettings({ ...rest, access: beforeAccess, action: beforeAction })).worker?.vars as Record<string, string>
   expect([ACCESS_HOOK_CLIENT_IDS, ACCESS_EVENT_CLIENTS, HOOK_TARGETS, HOOK_NOTIFY, WATCHES, ACTION_LABEL, ACTION_HOOK]).toEqual(["", "", "", "", "", "", ""])
   expect([AI_SETTINGS, CF_ACCESS_MCP_AUD, ACCESS_MCP_PROPOSERS]).toEqual(["", "", ""])
   expect(SOURCES).toBe("[]")
+  expect(GITHUB_PAYLOAD_RETENTION_DAYS).toBe("")
   expect(before).toEqual({
     CF_ACCESS_TEAM_DOMAIN: "https://example.cloudflareaccess.com",
     CF_ACCESS_AUD: "0".repeat(64),
@@ -537,4 +539,10 @@ test("notify は targets の名前を指す discord だけを受け、自分の 
   expect(() => parseSettings({ ...base, targets: discord, notify: { kind: "discord", target: "gone" } })).toThrow("notify.target must be a name in targets")
   expect(() => parseSettings({ ...base, notify: { kind: "discord", target: "discord" } })).toThrow("notify.target must be a name in targets")
   expect(() => parseSettings({ ...base, targets: discord, notify: { kind: "discord", target: "discord", url: "https://discord.com/api/webhooks/1/x" } })).toThrow("notify")
+})
+
+test("githubPayloadRetentionDays は省けて、省くと本文を消さない。Hook が待てる日数より短い値は断る", () => {
+  const days = (value?: unknown) => (voidConfig(parseSettings(value === undefined ? base : { ...base, githubPayloadRetentionDays: value })).worker?.vars as Record<string, string>).GITHUB_PAYLOAD_RETENTION_DAYS
+  expect([days(), days(31), days(3650)]).toEqual(["", "31", "3650"])
+  for (const value of [0, 1, 30, 3651, 31.5, "90", null]) expect(() => days(value)).toThrow("githubPayloadRetentionDays must be a whole number from 31 to 3650")
 })

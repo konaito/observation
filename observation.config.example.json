@@ -16,6 +16,7 @@
     }
   },
   "allowedAccounts": ["example"],
+  "githubPayloadRetentionDays": 90,
   "action": { "url": "https://action.example.com", "senders": ["example"], "label": "action" },
   "repoAliases": [{ "stored": "example/old-name", "shown": "example/new-name" }],
   "links": {
