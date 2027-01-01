@@ -93,10 +93,10 @@ test("作る、試す、有効にする、動かす、実行を読む、送り�
 
 test("一覧に、毎分の処理と Polling の状態を入れる", async () => {
   const { db, call } = api()
-  db.exec("INSERT INTO jobs (name, position, next_at, failures, last_error, updated_at) VALUES ('tick', NULL, NULL, 0, 'dispatch: だめ', 1000), ('poll:watch:status', '{}', 2000, 1, '500', 1000), ('dispatch', '3', NULL, 0, NULL, 0)")
+  db.exec("INSERT INTO jobs (name, position, next_at, failures, last_error, updated_at, last_success_at) VALUES ('tick', NULL, NULL, 0, 'dispatch: だめ', 1000, 500), ('poll:watch:status', '{}', 2000, 1, '500', 1000, NULL), ('dispatch', '3', NULL, 0, NULL, 0, NULL)")
   expect((await call("GET", "/hooks")).body).toEqual({
     hooks: [],
-    tick: { lastRunAt: "1970-01-01T00:00:01.000Z", lastError: "dispatch: だめ" },
+    tick: { lastRunAt: "1970-01-01T00:00:01.000Z", lastCompletedAt: "1970-01-01T00:00:00.500Z", lastError: "dispatch: だめ" },
     polls: [{ name: "watch:status", nextAt: "1970-01-01T00:00:02.000Z", failures: 1, lastError: "500", updatedAt: "1970-01-01T00:00:01.000Z" }],
   })
 })

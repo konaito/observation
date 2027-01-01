@@ -115,7 +115,7 @@ export async function listHooks(exec: Executor): Promise<Reply> {
   const tick = jobs.find((job) => job.name === "tick")
   return ok({
     hooks: hooks.map(hookView),
-    tick: tick ? { lastRunAt: iso(tick.updatedAt), lastError: tick.lastError } : null,
+    tick: tick ? { lastRunAt: iso(tick.updatedAt), lastCompletedAt: isoOrNull(tick.lastSuccessAt), lastError: tick.lastError } : null,
     polls: jobs
       .filter((job) => job !== tick)
       .map((job) => ({ name: job.name.slice("poll:".length), nextAt: isoOrNull(job.nextAt), failures: job.failures, lastError: job.lastError, updatedAt: iso(job.updatedAt) })),

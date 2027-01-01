@@ -61,7 +61,7 @@ export type ExecutionJudgment = {
 /** judgment は、判定の条件のある Hook の実行にだけある */
 export type Execution = ExecutionSummary & { request: string | null; responseExcerpt: string | null; judgment?: ExecutionJudgment }
 
-export type Job = { name: string; nextAt: number | null; failures: number; lastError: string | null; updatedAt: number }
+export type Job = { name: string; nextAt: number | null; failures: number; lastError: string | null; updatedAt: number; lastSuccessAt: number | null }
 
 export type Refusal = { ok: false; status: 403 | 404 | 409; error: string }
 
@@ -201,7 +201,7 @@ export async function deleteHook(exec: Executor, id: string, now: number): Promi
 export async function readHooks(exec: Executor): Promise<{ hooks: Hook[]; jobs: Job[] }> {
   const [hooks, jobs] = await exec.batch([
     { sql: `${SELECT_HOOK} ORDER BY h.created_at, h.id`, params: [] },
-    { sql: "SELECT name, next_at AS nextAt, failures, last_error AS lastError, updated_at AS updatedAt FROM jobs WHERE name = 'tick' OR name LIKE 'poll:%' ORDER BY name", params: [] },
+    { sql: "SELECT name, next_at AS nextAt, failures, last_error AS lastError, updated_at AS updatedAt, last_success_at AS lastSuccessAt FROM jobs WHERE name = 'tick' OR name LIKE 'poll:%' ORDER BY name", params: [] },
   ])
   return { hooks: (hooks.rows as HookRow[]).map(toHook), jobs: jobs.rows as Job[] }
 }
