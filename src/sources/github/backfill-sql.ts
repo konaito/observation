@@ -152,3 +152,27 @@ export async function backfillCore(run: Run, opts: { apply: boolean; eventsPer?:
   for (const s of relationSteps()) await step(s)
   return results
 }
+
+// PR の本文のキーを持つ event（pull_request.body か、PR への issue_comment の issue.body）
+const HAS_BODY = `(json_type(e.payload, '$.pull_request.body') IS NOT NULL
+  OR (e.event = 'issue_comment' AND json_type(e.payload, '$.issue.pull_request') IS NOT NULL AND json_type(e.payload, '$.issue.body') IS NOT NULL))`
+
+/** scripts/backfill-links.ts が読む、PR ごとに最も新しい本文。本文を空にした行は数えない */
+export const LINK_BODIES = `SELECT repo, number, item_updated_at, body FROM (
+  SELECT e.repo, e.number, e.item_updated_at,
+    CASE WHEN json_type(e.payload, '$.pull_request.body') IS NOT NULL THEN json_extract(e.payload, '$.pull_request.body') ELSE json_extract(e.payload, '$.issue.body') END AS body,
+    row_number() OVER (PARTITION BY e.repo, e.number ORDER BY e.item_updated_at DESC, e.id DESC) AS rn
+  FROM events e
+  WHERE e.kind = 'pr' AND e.repo IS NOT NULL AND e.number IS NOT NULL AND e.item_updated_at IS NOT NULL
+    AND e.payload IS NOT NULL AND json_valid(e.payload) AND ${HAS_BODY}
+) WHERE rn = 1 ORDER BY repo, number`
+
+/** items がその event の後に動いていたら入れない。古い本文で、後から消した参照を戻さないため */
+export function linkInsert(p: { repo: string; number: number; item_updated_at: string }, l: { issueRepo: string; issueNumber: number; kind: string }): string {
+  return (
+    `INSERT OR IGNORE INTO links (pr_repo, pr_number, issue_repo, issue_number, kind, pr_updated_at) ` +
+    `SELECT ${lit(p.repo)}, ${intOf(p.number)}, ${lit(l.issueRepo)}, ${intOf(l.issueNumber)}, ${lit(l.kind)}, ${lit(p.item_updated_at)} ` +
+    `WHERE (SELECT updated_at FROM items WHERE key = ${lit(`${p.repo}#${p.number}`)}) = ${lit(p.item_updated_at)} ` +
+    `AND NOT EXISTS (SELECT 1 FROM links WHERE pr_repo = ${lit(p.repo)} AND pr_number = ${intOf(p.number)} AND pr_updated_at > ${lit(p.item_updated_at)});`
+  )
+}

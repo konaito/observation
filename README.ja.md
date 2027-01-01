@@ -1175,6 +1175,23 @@ Workerが自分のログインの確かめを飛ばすのは、pathがちょう�
 
 `sources`の要素の行は、`retentionDays`（既定90、1〜3650）を過ぎると消します。1時間ごとに、1つのsourceにつきEventを200件、Resourceを100件まで消すので、溜まった分は数時間かけて消えます。GitHub、`watches`、`/api/events`の行は、この仕組みでは消しません。
 
+### webhookの本文を残す期間
+
+`githubPayloadRetentionDays`を書かなければ、GitHubのwebhookの本文（`events.payload`）はずっと残ります。書くと、受けてからその日数を過ぎた配送の本文を空にします。行は残り、配送のID、大きさ、ほかの列も残ります。再送は引き続き見分けられ、`/item`の履歴と統計は変わりません。値は31〜3650です。Hookは`delayMinutes`で30日まで待ち、その後の1日が送る期限で、この間は本文を読みます。
+
+毎分の処理が、1回に100行まで空にします。1時間に1回動き、対象が残っている間は次の分も動きます。キーを足した直後は、追いつくまでしばらくかかります。古い行から順に進み、終えた行は読み直しません。失敗は`GET /api/hooks`の`polls`にある`payload:github`の`lastError`に出ます。
+
+本文を空にした後は、次のようになります。
+
+- イベントの画面、`/api/events/:id`、MCPの`get_event`では、`event.payload`が`null`になります
+- そのイベントでHookを試すか手動で動かすと、本文は無いものとして扱います。`event.payload`の条件は、届いたときと同じ結果になりません。本文の値を差し込む要求は組み立てられません。実行の送り直しは、保存した要求を使うので通ります
+- `scripts/backfill-links.ts`は、PRの本文を読めません。保存済みのlinksは残ります
+- 空にした本文は戻せません。`items`、`item_meta`、`links`、`executions`に写した値は残ります
+
+SQLiteは、空いた場所を後の書き込みに使い回します。D1が上限の計算に使うデータベースの大きさが小さくなるかは、確かめていません。
+
+このキーを知らない版は、キーがあるとビルドを止めます（`unknown key`）。版を上げてからキーを足し、前の版に戻すときは先に外します。
+
 `sources`から要素を外すと、読むのは止まりますが、行は残ります。消すときは次の台本を流します。`--apply`が無ければ数えるだけです。`--credential`を付けると、そのcredentialのfreeeのトークンも消します。ほかの要素がまだ使っていれば断ります。
 
 ```sh
@@ -1437,6 +1454,7 @@ ChatGPTとclaude.aiは、URLを`https://observation.example.com/mcp`にしたcus
 | --- | --- | --- |
 | `name` | 必須 | Workerの名前。導入した後に変えると、別のWorkerができます |
 | `allowedAccounts` | 必須 | 記録するGitHubのユーザーとorganization |
+| `githubPayloadRetentionDays` | なし | GitHubのwebhookの本文を残す日数で、31〜3650です。書かなければずっと残します。[webhookの本文を残す期間](#webhookの本文を残す期間)を見てください。`observation.config.example.json`には90を書いてあるので、全部残すならその行を消します |
 | `accountId` | なし | CloudflareのアカウントID |
 | `domain` | なし | 自分のホスト名。無ければworkers.devに出しますが、手元では試していません |
 | `workersSubdomain` | なし | 自分のアカウントの`.workers.dev`の前の部分。`domain`を書くなら要りません |
@@ -1531,7 +1549,7 @@ bunx void secret put HOOK_SECRETS
 
 | 表 | 中身 |
 | --- | --- |
-| `events` | 自分のアカウントから届いた配送。1件が1行で、本文も900KBまで残します |
+| `events` | 自分のアカウントから届いた配送。1件が1行で、本文も900KBまで残します。[`githubPayloadRetentionDays`](#webhookの本文を残す期間)を書くと、古い本文は空にします |
 | `items` | issueとPRのいまの状態 |
 | `item_meta` | ラベル、担当者、本文 |
 | `links` | どのPRがどのissueを指すか |
@@ -1548,7 +1566,7 @@ bunx void secret put HOOK_SECRETS
 | `jobs` | 毎分の処理がどこまで進んだか。手で消すと、`watches`の変化を見落とすことがあります |
 
 - privateのリポジトリの題、本文、コメントも入ります。Hookに差し込んだ値は、`executions`にも残ります
-- [Source](#source)の行は、`retentionDays`を過ぎると消します。`judgments`の`input`と`reason`、`ai_calls`の行も、上の表の日数で消します。消すのは毎分の処理のAIの判定の段で、`targets`を`{}`にしている間は動きません。`targets`に宛先があれば、AIの判定を使わなくなった後も消します。ほかは自動では消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
+- [Source](#source)の行は、`retentionDays`を過ぎると消します。`judgments`の`input`と`reason`、`ai_calls`の行も、上の表の日数で消します。消すのは毎分の処理のAIの判定の段で、`targets`を`{}`にしている間は動きません。`targets`に宛先があれば、AIの判定を使わなくなった後も消します。[`githubPayloadRetentionDays`](#webhookの本文を残す期間)を書くと、古いGitHubのwebhookの本文は空にします。ほかは自動では消しません。GitHubでissueを消すと、ここでは`deleted`の印が付きますが、中身は残ります。Appを外しても残ります
 - `events`は増え続けます。D1の1つのデータベースに入るのは、無料プランで500MB、Workers Paidで10GBです
 
 ## 費用

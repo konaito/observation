@@ -5,6 +5,7 @@ import type { defineConfig } from "void/config"
 import type { Notify, Targets } from "../src/core/hooks/types"
 import { costCeiling, DATA_MAX_BYTES, nanoUsd, QUESTION_MAX_CHARS } from "../src/core/judge"
 import { AI_LIMITS, AI_PROVIDERS, withLimits, type AiProvider, type AiSetting } from "../src/judges/settings"
+import { PAYLOAD_RETENTION_MIN_DAYS } from "../src/sources/github/payload-retention"
 import { KINDS, withDefaults, type SourceKind, type SourceSetting } from "../src/sources/kinds"
 import { each, fail, list, object, text, wholeNumber } from "./checks"
 
@@ -33,6 +34,8 @@ export type Settings = {
   }
   /** webhook を積む GitHub のアカウント。GitHub App を public にすると誰でもインストールできるので、ここに無いものは積まない */
   allowedAccounts: string[]
+  /** GitHub の webhook の本文（events.payload）を、受けてから何日で空にするか。書かなければ消さない。行と他の列は残る */
+  githubPayloadRetentionDays?: number
   /** ラベルで PR を頼む先と、頼める人。無ければラベルに何もしない */
   action?: ActionSetting
   /** action の前の名前。前から書いてある導入先のために読む。action と両方は書けない */
@@ -193,9 +196,10 @@ function checkAi(value: unknown): void {
 }
 
 export function parseSettings(input: unknown): Settings {
-  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "action", "yonabe", "repoAliases", "links", "targets", "globalFetchStrictlyPublic", "notify", "watches", "sources", "ai"])
+  const s = object(input, "", ["name", "accountId", "domain", "workersSubdomain", "database", "access", "allowedAccounts", "githubPayloadRetentionDays", "action", "yonabe", "repoAliases", "links", "targets", "globalFetchStrictlyPublic", "notify", "watches", "sources", "ai"])
   text(s.name, "name", /^[a-z]([a-z0-9-]{0,52}[a-z0-9])?$/, "1-54 lowercase letters, digits or hyphens, starting with a letter")
   list(s.allowedAccounts, "allowedAccounts", LOGIN, "a GitHub user or organization name", 1)
+  if (s.githubPayloadRetentionDays !== undefined) wholeNumber(s.githubPayloadRetentionDays, "githubPayloadRetentionDays", PAYLOAD_RETENTION_MIN_DAYS, RETENTION_MAX_DAYS)
   if (s.accountId !== undefined) text(s.accountId, "accountId", /^[0-9a-f]{32}$/, "32 hex characters")
   if (s.domain !== undefined) {
     text(s.domain, "domain", HOST, "a hostname in one of your Cloudflare zones")
@@ -327,6 +331,7 @@ export function voidConfig(s: Settings): Parameters<typeof defineConfig>[0] {
         ACCESS_HOOK_CLIENT_IDS: (s.access?.hookClientIds ?? []).join(","),
         ACCESS_EVENT_CLIENTS: (s.access?.eventClients ?? []).map((e) => `${e.clientId}=${e.source}`).join(","),
         ALLOWED_ACCOUNTS: s.allowedAccounts.join(","),
+        GITHUB_PAYLOAD_RETENTION_DAYS: s.githubPayloadRetentionDays === undefined ? "" : String(s.githubPayloadRetentionDays),
         [`${actionPrefix}_URL`]: action?.url ?? "",
         [`${actionPrefix}_SENDERS`]: (action?.senders ?? []).join(","),
         [`${actionPrefix}_LABEL`]: action?.label ?? "",

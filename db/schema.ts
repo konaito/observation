@@ -1,5 +1,5 @@
-// 正本は events（受けた webhook を1件1行で追記し、消さない）。
-// items は events から作る「いまの状態」の表で、受けるたびに上書きする。作り直すなら events から作れる。
+// 正本は events（受けた webhook を1件1行で追記し、行は消さない）。設定の githubPayloadRetentionDays を過ぎた行は payload だけを空にする。
+// items は events から作る「いまの状態」の表で、受けるたびに上書きする。payload を空にした行からは、本文に由来する値を作り直せない。
 // 時刻: received_at は Worker が受けた時刻（UTC の Unix ミリ秒）。updated_at、created_at、closed_at、merged_at は GitHub の issue・PR の値（ISO 8601、UTC、秒まで）。
 // void/db から取ると @cloudflare/workers-types の `declare var process: any` が先に読まれ、scripts/ の process が any になって typecheck が落ちる
 import { sql } from "drizzle-orm"
@@ -26,7 +26,7 @@ export const events = sqliteTable(
     actor: text("actor"),
     itemUpdatedAt: text("item_updated_at"),
     receivedAt: integer("received_at").notNull(),
-    // 受けた本文そのもの。PAYLOAD_MAX_BYTES を超えたら null にして payload_bytes だけ残す
+    // 受けた本文そのもの。PAYLOAD_MAX_BYTES を超えた行と、保持の日数を過ぎた行は null で、payload_bytes だけが残る
     payload: text("payload"),
     payloadBytes: integer("payload_bytes").notNull(),
   },

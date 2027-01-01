@@ -1175,6 +1175,23 @@ Each kind decides which of its values a hook may insert into a request. By defau
 
 Rows of an entry in `sources` are deleted after `retentionDays` (default 90, from 1 to 3650). The job deletes up to 200 events and 100 resources of each source an hour, so a large backlog takes several hours. Rows from GitHub, `watches` and `/api/events` are never deleted this way.
 
+### How long webhook bodies are kept
+
+Without `githubPayloadRetentionDays`, the bodies of GitHub webhooks (`events.payload`) are kept forever. With it, the body of a delivery is emptied once it is older than that many days. The row stays, with the delivery ID, the size and the other columns, so redelivery is still recognized and the history on `/item` and the statistics do not change. The value is from 31 to 3650. A hook may wait up to 30 days with `delayMinutes` and then has one more day to send, and it reads the body during that time.
+
+The job that runs every minute empties up to 100 rows at a time. It runs once an hour, and again on the next minute while more rows are due, so the first run after you add the key takes a while. It starts from the oldest row and does not read the rows it has finished. A failure shows up as `lastError` of `payload:github` in `polls` of `GET /api/hooks`.
+
+After a body is emptied:
+
+- `event.payload` is `null` on the event page, in `/api/events/:id` and in the MCP tool `get_event`
+- A trial or a manual run of a hook on such an event sees no payload. Conditions on `event.payload` then do not give the result they gave when the event arrived, and a request that inserts a value from it is not built. Retrying an execution still works, because the request was saved
+- `scripts/backfill-links.ts` cannot read the pull request text. Links that are already stored stay
+- The bodies cannot be restored. Values already copied to `items`, `item_meta`, `links` and `executions` stay
+
+SQLite reuses the emptied space for later writes. We have not checked whether the database size that D1 reports, which counts toward the limit, goes down.
+
+A version that does not know this key refuses to build with it (`unknown key`). Add the key after updating, and remove it before going back.
+
 Removing an entry from `sources` stops reading it, but keeps its rows. To delete them, run the script below. Without `--apply` it only counts. `--credential` also deletes the stored freee tokens of that credential, and is refused while another entry still uses them.
 
 ```sh
@@ -1437,6 +1454,7 @@ Edit `observation.config.json`, then [deploy again](#update). An unknown key or 
 | --- | --- | --- |
 | `name` | required | Worker name. If you change it after installing, you get a second Worker |
 | `allowedAccounts` | required | GitHub users and organizations to record |
+| `githubPayloadRetentionDays` | none | Days to keep the bodies of GitHub webhooks, from 31 to 3650. Without it they are kept forever. See [How long webhook bodies are kept](#how-long-webhook-bodies-are-kept). `observation.config.example.json` has 90, so remove the line to keep everything |
 | `accountId` | none | Cloudflare account ID |
 | `domain` | none | Your hostname. Without it, the Worker uses workers.dev, which we have not tested |
 | `workersSubdomain` | none | The part before `.workers.dev` in your account. Not needed with `domain` |
@@ -1531,7 +1549,7 @@ Everything is in one D1 database in your Cloudflare account.
 
 | Table | Content |
 | --- | --- |
-| `events` | Every delivery from your accounts, one row each, with its full body up to 900 KB |
+| `events` | Every delivery from your accounts, one row each, with its full body up to 900 KB. [`githubPayloadRetentionDays`](#how-long-webhook-bodies-are-kept) empties old bodies |
 | `items` | The current state of each issue and pull request |
 | `item_meta` | Labels, assignees and text |
 | `links` | Which pull request mentions which issue |
@@ -1548,7 +1566,7 @@ Everything is in one D1 database in your Cloudflare account.
 | `jobs` | How far the job that runs every minute has got. If you delete rows by hand, changes of a watched URL can be missed |
 
 - This includes titles, texts and comments from your private repositories. Values a hook puts in a request stay in `executions` too
-- Rows of [sources](#sources) are deleted after `retentionDays`. `input` and `reason` in `judgments`, and the rows of `ai_calls`, are deleted after the days in the table above. The AI judgment step of the job that runs every minute deletes them, and that step does not run while `targets` is `{}`. If `targets` has a target, they are deleted even after you stop using the AI judgment. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
+- Rows of [sources](#sources) are deleted after `retentionDays`. `input` and `reason` in `judgments`, and the rows of `ai_calls`, are deleted after the days in the table above. The AI judgment step of the job that runs every minute deletes them, and that step does not run while `targets` is `{}`. If `targets` has a target, they are deleted even after you stop using the AI judgment. With [`githubPayloadRetentionDays`](#how-long-webhook-bodies-are-kept), the bodies of old GitHub webhooks are emptied. Nothing else is deleted automatically. Deleting an issue on GitHub marks it `deleted` here, but its content stays. The same goes for uninstalling the App
 - `events` keeps growing. A D1 database can hold 500 MB on the free plan and 10 GB on Workers Paid
 
 ## Cost

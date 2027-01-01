@@ -7,10 +7,11 @@
 // 元にするのは PR ごとに、PR の本文のキーを持つ event のうち item_updated_at が最も新しいもの（同じなら id の大きいもの）。
 // 流す INSERT は、items.updated_at がその event と同じとき（後から webhook が来ていないとき）だけ入れ、何度流しても同じ結果になる。
 // 同じ PR の2行目以降も入るよう、既にある links と比べるのは「より新しい」本文の行だけにする（>= で比べると2行目以降が落ちる）。
-// events に無い PR（App を入れる前の PR）は埋めない。
+// events に無い PR（App を入れる前の PR）と、githubPayloadRetentionDays で本文を空にした PR は埋めない。
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { extractLinks, linkRules } from "../src/server/links"
+import { LINK_BODIES, linkInsert } from "../src/sources/github/backfill-sql"
 import { workerVars } from "./lib/config"
 import { chunk, d1 as run } from "./lib/d1"
 
@@ -24,37 +25,19 @@ const out = outIdx >= 0 ? args[outIdx + 1] : `artifacts/backfill-links/${new Dat
 const rules = linkRules(workerVars(remote))
 mkdirSync(out, { recursive: true })
 
-// PR の本文のキーを持つ event（pull_request.body か、PR への issue_comment の issue.body）
-const HAS_BODY = `(json_type(e.payload, '$.pull_request.body') IS NOT NULL
-  OR (e.event = 'issue_comment' AND json_type(e.payload, '$.issue.pull_request') IS NOT NULL AND json_type(e.payload, '$.issue.body') IS NOT NULL))`
-const SELECT = `SELECT repo, number, item_updated_at, body FROM (
-  SELECT e.repo, e.number, e.item_updated_at,
-    CASE WHEN json_type(e.payload, '$.pull_request.body') IS NOT NULL THEN json_extract(e.payload, '$.pull_request.body') ELSE json_extract(e.payload, '$.issue.body') END AS body,
-    row_number() OVER (PARTITION BY e.repo, e.number ORDER BY e.item_updated_at DESC, e.id DESC) AS rn
-  FROM events e
-  WHERE e.kind = 'pr' AND e.repo IS NOT NULL AND e.number IS NOT NULL AND e.item_updated_at IS NOT NULL
-    AND e.payload IS NOT NULL AND json_valid(e.payload) AND ${HAS_BODY}
-) WHERE rn = 1 ORDER BY repo, number`
-
 type Src = { repo: string; number: number; item_updated_at: string; body: string | null }
-const res = d1({ sql: SELECT })
+const res = d1({ sql: LINK_BODIES })
 if (!res[0]?.success) throw new Error(`SELECT が失敗した: ${JSON.stringify(res).slice(0, 500)}`)
 const prs: Src[] = res[0].results
 const prCount = d1({ sql: "SELECT count(*) AS n FROM items WHERE kind = 'pr'" })[0].results[0].n as number
 writeFileSync(join(out, "source.json"), JSON.stringify(prs, null, 1))
 
-const q = (s: string) => `'${s.replace(/'/g, "''")}'`
 const rows: { pr: string; issue: string; kind: string }[] = []
 const stmts: string[] = []
 for (const p of prs) {
   for (const l of extractLinks(p.body ?? "", p.repo, rules)) {
     rows.push({ pr: `${p.repo}#${p.number}`, issue: `${l.issueRepo}#${l.issueNumber}`, kind: l.kind })
-    stmts.push(
-      `INSERT OR IGNORE INTO links (pr_repo, pr_number, issue_repo, issue_number, kind, pr_updated_at) ` +
-        `SELECT ${q(p.repo)}, ${p.number}, ${q(l.issueRepo)}, ${l.issueNumber}, ${q(l.kind)}, ${q(p.item_updated_at)} ` +
-        `WHERE (SELECT updated_at FROM items WHERE key = ${q(`${p.repo}#${p.number}`)}) = ${q(p.item_updated_at)} ` +
-        `AND NOT EXISTS (SELECT 1 FROM links WHERE pr_repo = ${q(p.repo)} AND pr_number = ${p.number} AND pr_updated_at > ${q(p.item_updated_at)});`,
-    )
+    stmts.push(linkInsert(p, l))
   }
 }
 writeFileSync(join(out, "links.json"), JSON.stringify(rows, null, 1))
@@ -62,7 +45,7 @@ writeFileSync(join(out, "backfill.sql"), stmts.join("\n") + "\n")
 const byKind = rows.reduce<Record<string, number>>((a, r) => ((a[r.kind] = (a[r.kind] ?? 0) + 1), a), {})
 const summary = [
   `items の PR: ${prCount}`,
-  `本文を読めた PR: ${prs.length}（読めないのは payload が無いか 900KB 超）`,
+  `本文を読めた PR: ${prs.length}（読めないのは payload が無いか 900KB 超か、githubPayloadRetentionDays で空にした）`,
   `参照のある PR: ${new Set(rows.map((r) => r.pr)).size}`,
   `links の行: ${rows.length} ${JSON.stringify(byKind)}`,
   `例:`,

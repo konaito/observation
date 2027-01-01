@@ -109,7 +109,7 @@ PRの本文を持たないdeliveryでは、合わせて5〜6行である。`rout
 
 ### 4.2 observation_events
 
-観測した変化を1件1行で追記し、消さない（REQ-06、REQ-07、REQ-08）。
+観測した変化を1件1行で追記し、消さない（REQ-06、REQ-07、REQ-08）。Phase 4で、`sources`のSourceの行は保持期間で消すようにした。GitHubの本文を持つ`events`は、行を残して本文だけを空にできる（Phase 4の9章）。
 
 | 列 | 型 | 中身 |
 | --- | --- | --- |

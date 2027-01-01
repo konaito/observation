@@ -889,7 +889,7 @@ Phase 2で置き換えると、`action_requests`に行が入らなくなり、�
 
 `observation_events`には、`cause_execution_id`（text）と`depth`（integer）を足す。
 
-マイグレーションは、CREATE TABLE、CREATE INDEX、nullを許すADD COLUMNだけになる（15.1）。どの表も自動では消さない。`executions.request`には、privateのrepoの題や本文が入りうる。いまの`events`と同じ扱いで、READMEに書く。
+マイグレーションは、CREATE TABLE、CREATE INDEX、nullを許すADD COLUMNだけになる（15.1）。どの表も自動では消さない。`executions.request`には、privateのrepoの題や本文が入りうる。いまの`events`の行と同じ扱いで、READMEに書く。`events`の本文は、後から設定で空にできるようにした（Phase 4の9.3.1）。
 
 ### 12.2 実行の状態
 
@@ -1297,7 +1297,7 @@ Hookの本文に書いた値は、privateのrepoの題や本文でも宛先へ�
 | 時刻の計算 | cronerを足す（9.2） |
 | `POST /api/events`の置き場 | Accessの裏。大きさは256KBまで |
 | 配り済みの読むトークン | 新しい書くAPIには使えないようにする |
-| `executions`の保持期間 | 決めない。いまの`events`と同じく、自動では消さない |
+| `executions`の保持期間 | 決めない。いまの`events`の行と同じく、自動では消さない |
 | 止まったことのEvent | 7.4の形。深さを引き継がない。見直し（15.6）の後に決めた |
 
 ## 付録A.判定と送信のSQL
