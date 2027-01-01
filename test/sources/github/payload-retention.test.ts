@@ -18,6 +18,10 @@ import { pollers, readers, type SourceEnv } from "../../../src/sources/registry"
 import { screenApp, textsIn } from "../../screen/helpers"
 import * as eventApi from "../../../routes/api/events/[id]"
 import * as eventScreen from "../../../routes/(screen)/events/[id]"
+import * as inboxScreen from "../../../routes/(screen)/inbox/index"
+import * as overviewScreen from "../../../routes/(screen)/overview"
+import * as settingsScreen from "../../../routes/(screen)/settings"
+import { listHooks } from "../../../src/server/hook-api"
 import { migratedDatabase, migratedExecutor, sqliteD1, sqliteExecutor } from "../../helpers/sqlite"
 
 // void/db の db は Worker の中でしか作れない。同じ表を持つ bun:sqlite の drizzle に差し替える
@@ -247,6 +251,41 @@ describe("本文を空にした行を読む場所", () => {
     await tick(ran, clock.now)
     expect(sent).toEqual(['{"text":"Closes #1"}'])
     expect(kept(db)).toEqual(["late"])
+  })
+
+  test.each<[string, HookDefinition["conditions"], number]>([
+    ["本文の値を求める条件", [{ path: "event.payload.action", op: "eq", value: "opened" }], 0],
+    ["本文の値が無いことを求める条件", [{ path: "event.payload.action", op: "exists", not: true }], 1],
+  ])("tick が保持の日数より長く止まった後の dispatch は、%s の古い Event を送らずに読み進める", async (_, conditions, expired) => {
+    const db = migratedDatabase()
+    const start = Date.now()
+    const clock = { now: start }
+    const sent: string[] = []
+    spies.push(
+      spyOn(Date, "now").mockImplementation(() => clock.now),
+      spyOn(globalThis, "fetch").mockImplementation((async (url: string) => (sent.push(url), new Response("ok"))) as unknown as typeof fetch),
+    )
+    const created = await createHook(sqliteExecutor(db), { definition: definition({ conditions, action: { type: "http", target: "notify", method: "POST", path: "/m", body: { text: "x" } } }), enabled: true, createdBy: null }, start)
+    expect(created.ok).toBe(true)
+    addDelivery(db, start, { id: "stale" })
+    const eventId = addCore(db, "stale", start)
+    clock.now = start + (DAYS + 1) * DAY
+    await tick({ ...env, DB: sqliteD1(db).binding, GITHUB_PAYLOAD_RETENTION_DAYS: String(DAYS) } as HookEnv & SourceEnv, clock.now)
+    expect(kept(db)).toEqual([])
+    expect(sent).toEqual([])
+    expect(db.query("SELECT status FROM executions").all()).toEqual(Array(expired).fill({ status: "expired" }))
+    expect(db.query("SELECT json_extract(after, '$.count') AS count FROM observation_events WHERE type = 'execution.expired'").all()).toEqual(Array(expired).fill({ count: 1 }))
+    expect(db.query("SELECT CAST(position AS INTEGER) >= ? AS read FROM jobs WHERE name = 'dispatch'").get(eventId)).toEqual({ read: 1 })
+    expect(db.query("SELECT last_error FROM jobs WHERE name = 'tick'").get()).toEqual({ last_error: null })
+  })
+
+  test("Poller の jobs の行は、失敗の理由があっても /api/hooks に出て、概要、設定、自分の番の画面は開ける", async () => {
+    const db = migratedDatabase()
+    await run(sqliteExecutor(db), NOW, 1)
+    const api = await listHooks(sqliteExecutor(db))
+    expect(api).toMatchObject({ status: 200, body: { polls: [{ name: "payload:github", failures: 1, lastError: expect.stringContaining("31 以上") }] } })
+    const app = screenApp({ "/overview": overviewScreen as never, "/settings": settingsScreen as never, "/inbox": inboxScreen as never }, { db, env: { GITHUB_PAYLOAD_RETENTION_DAYS: "1" } })
+    for (const path of ["/overview", "/settings", "/inbox"]) expect([path, (await app.get(path)).status]).toEqual([path, 200])
   })
 
   test("backfill-core は payload を読まないので、空にした行も写る", async () => {

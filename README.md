@@ -1179,7 +1179,7 @@ Rows of an entry in `sources` are deleted after `retentionDays` (default 90, fro
 
 Without `githubPayloadRetentionDays`, the bodies of GitHub webhooks (`events.payload`) are kept forever. With it, the body of a delivery is emptied once it is older than that many days. The row stays, with the delivery ID, the size and the other columns, so redelivery is still recognized and the history on `/item` and the statistics do not change. The value is from 31 to 3650. A hook may wait up to 30 days with `delayMinutes` and then has one more day to send, and it reads the body during that time.
 
-The job that runs every minute empties up to 100 rows at a time. It runs once an hour, and again on the next minute while more rows are due, so the first run after you add the key takes a while. It starts from the oldest row and does not read the rows it has finished.
+The job that runs every minute empties up to 100 rows at a time. It runs once an hour, and again on the next minute while more rows are due, so the first run after you add the key takes a while. It starts from the oldest row and does not read the rows it has finished. A failure shows up as `lastError` of `payload:github` in `polls` of `GET /api/hooks`.
 
 After a body is emptied:
 
