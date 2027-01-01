@@ -294,7 +294,7 @@ test("一覧は作った順で、tick と Polling の状態を一緒に返す。
   for (const name of ["tick", "dispatch", "catchup:test", "poll:test:x"]) db.prepare("INSERT INTO jobs (name, position, next_at, failures, last_error, updated_at) VALUES (?, 'p', 7, 2, '理由', 5)").run(name)
   const { hooks, jobs } = await readHooks(exec)
   expect(hooks).toEqual([a, b])
-  expect(jobs).toEqual(["poll:test:x", "tick"].map((name) => ({ name, nextAt: 7, failures: 2, lastError: "理由", updatedAt: 5 })))
+  expect(jobs).toEqual(["poll:test:x", "tick"].map((name) => ({ name, nextAt: 7, failures: 2, lastError: "理由", updatedAt: 5, lastSuccessAt: null })))
 })
 
 describe("readExecutions", () => {

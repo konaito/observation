@@ -8,7 +8,7 @@ import { trackingDue, trackRuns } from "../core/hooks/track"
 import type { HookDeps } from "../core/hooks/types"
 import { judgingDue, runJudgments } from "../core/judgment"
 import { runPollers } from "../core/poll"
-import type { Executor } from "../core/types"
+import type { Executor, Statement } from "../core/types"
 import { sourcesIn } from "../sources/kinds"
 import { catchUps, pollFetch, pollers, readers, type SourceEnv } from "../sources/registry"
 import { hookDeps, type HookEnv } from "./hook-env"
@@ -33,20 +33,19 @@ async function markTick(exec: Executor, now: number): Promise<{ hasHooks: boolea
   return { hasHooks: hooks.rows[0].enabled === 1, holding: hooks.rows[0].held === 1, hasDue: tracking.rows[0].due === 1, judging: judged.rows[0].due === 1, lastError: marked.rows[0].last_error as string | null }
 }
 
-async function writeLastError(exec: Executor, lastError: string | null, now: number): Promise<void> {
-  await exec.batch([
-    {
-      sql: "INSERT INTO jobs (name, last_error, updated_at) VALUES ('tick', ?, ?) ON CONFLICT(name) DO UPDATE SET last_error = excluded.last_error, updated_at = excluded.updated_at",
-      params: [lastError, now],
-    },
-  ])
-}
+const lastErrorOf = (lastError: string | null, now: number): Statement => ({
+  sql: "INSERT INTO jobs (name, last_error, updated_at) VALUES ('tick', ?, ?) ON CONFLICT(name) DO UPDATE SET last_error = excluded.last_error, updated_at = excluded.updated_at",
+  params: [lastError, now],
+})
+
+// updated_at は tick が落ち続けても進むので、monitor/ はこちらを読む
+const completedAt = (now: number): Statement => ({ sql: "UPDATE jobs SET last_success_at = ? WHERE name = 'tick'", params: [now] })
 
 async function depsOrRecord(env: HookEnv, now: number): Promise<HookDeps> {
   try {
     return hookDeps(env, readers)
   } catch (error) {
-    await writeLastError(d1Executor(env.DB), describe(error), now)
+    await d1Executor(env.DB).batch([lastErrorOf(describe(error), now)])
     throw error
   }
 }
@@ -83,5 +82,6 @@ export async function tick(env: HookEnv & SourceEnv, now: number): Promise<void>
     }
   }
   const failed = failures.length > 0 ? masker(deps.secrets)(failures.join(" / ")).slice(0, LAST_ERROR_CHARS) : null
-  if (failed !== lastError) await writeLastError(exec, failed, now)
+  const writes = [...(failed === lastError ? [] : [lastErrorOf(failed, now)]), ...(failed === null ? [completedAt(now)] : [])]
+  if (writes.length > 0) await exec.batch(writes)
 }

@@ -158,9 +158,9 @@ test("有効な Hook が無ければ、動いた印を書いて Polling だけ�
   const { db, env, clock, sent, batches } = world(() => new Response("{}"))
   await addHook(db, clock.now, definitionOf(), false)
   await tick(env(), clock.now)
-  expect([batches.length, tickJob(db), sent.length]).toEqual([1, { updated_at: clock.now, last_error: null }, 0])
+  expect([batches.length, tickJob(db), sent.length]).toEqual([2, { updated_at: clock.now, last_error: null }, 0])
   await tick(env({ WATCHES: watchesOf(1) }), clock.now + 1)
-  expect([batches.length, tickJob(db)?.updated_at, sent.map((s) => s.url)]).toEqual([5, clock.now + 1, ["https://notify.example.com/w0.json"]])
+  expect([batches.length, tickJob(db)?.updated_at, sent.map((s) => s.url)]).toEqual([7, clock.now + 1, ["https://notify.example.com/w0.json"]])
   expect(db.query("SELECT name FROM jobs ORDER BY name").all()).toEqual([{ name: "poll:watch:w0" }, { name: "tick" }])
 })
 
@@ -246,7 +246,7 @@ describe("頼んだ仕事の結果（Phase 3）", () => {
     expect([batches.length, sent.length]).toEqual([0, 0])
   })
 
-  test("track の無い Hook だけなら、D1 の batch は、印の1回と、変える前と同じ段の回数だけ", async () => {
+  test("track の無い Hook だけなら、D1 の batch は、印と通った時刻の2回と、変える前と同じ段の回数だけ", async () => {
     const { db, env, clock, batches } = world()
     await addHook(db, clock.now, definitionOf())
     addEvent(db, clock.now)
@@ -258,8 +258,8 @@ describe("頼んだ仕事の結果（Phase 3）", () => {
       clock.now += MINUTE
     }
     expect(batches.some(hasSql(SQL_OF.track))).toBe(false)
-    // 読み取りの段を足す前の版（main の 876f080）で数えた値
-    expect(counts).toEqual([13, 10, 10])
+    // 読み取りの段を足す前の版（main の 876f080）で数えた値に、通った時刻の1回を足した
+    expect(counts).toEqual([14, 11, 11])
   })
 })
 

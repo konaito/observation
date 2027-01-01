@@ -986,7 +986,7 @@ actionのrunが質問で止まると、`question`が1つできます。その答
 
 | 要求 | すること |
 | --- | --- |
-| `GET /api/hooks` | 全部のHook。`tick`は毎分の処理、`polls`は`watches`の状態です |
+| `GET /api/hooks` | 全部のHook。`tick`は毎分の処理の状態で、`lastRunAt`は最後に動いた時刻、`lastCompletedAt`はどの段も失敗せずに最後まで通った時刻です。`polls`は`watches`の状態です |
 | `POST /api/hooks` | 作ります。本文は`{"definition": {...}}`。`"enabled": true`を足すと、すぐに動き始めます |
 | `GET /api/hooks/<id>` | 1つのHookと、定義の全部の版 |
 | `PATCH /api/hooks/<id>` | 変えます。本文は`{"version": 1, "definition": {...}, "enabled": true}`で、`definition`と`enabled`は片方を省けます |
@@ -1047,7 +1047,7 @@ actionのrunが質問で止まると、`question`が1つできます。その答
 }
 ```
 
-`HOOK_SECRETS`の形が違うときは、毎分の処理の全体が止まり、このHookも動きません。`GET /api/hooks`の`tick.lastError`で分かります。
+`HOOK_SECRETS`の形が違うときは、毎分の処理の全体が止まり、このHookも動きません。`GET /api/hooks`の`tick.lastError`で分かります。このときはHookから知らせられないので、[見張り](#毎分の処理が止まったら知らせる)を使います。
 
 #### 頼んだ仕事の失敗で止める
 
@@ -1139,7 +1139,45 @@ curl "$OBSERVATION/api/events" -H 'content-type: application/json' \
 - **届いてから24時間を過ぎた要求は送りません。** 長く止まった後に、古い要求がまとめて送られるのを避けるためです。送る前に待つ間に期限が切れた実行は、`track`のあるHookでは`execution.failed`（`event.after.status`が`expired`）、無いHookでは`execution.expired`のイベントになります。届いた時点で24時間を過ぎていたイベントの実行も同じ名前のイベントになりますが、`track`の無いHookでは[1つにまとめます](#期限を過ぎた要求の知らせ)
 - **`scripts/backfill-core.ts`を流すと、Hookが動くことがあります。** 24時間以内に届き、まだ共通の形の表に無かったイベントがあれば、有効なHookが送ります。困るときは、先にHookを止めてください。`scripts/backfill-items.ts`が足すissueでは動きません
 
-## Source
+## 毎分の処理が止まったら知らせる
+
+Hookが止まった、失敗したという知らせは、毎分の処理が自分で送っています。毎分の処理が止まると、全部のHookが止まり、何も届きません。`monitor/`は、あなたのCloudflareのアカウントに置くもう1つの小さいWorkerで、外から見張ってDiscordに知らせます。使わなくてもかまいません。
+
+2分ごとに`GET /api/hooks`を読みます。最後まで通った処理を10分確かめられなければ1回知らせ、また通るようになれば1回知らせます。次の場合を止まったと数えます。
+
+- Cronが毎分の処理を呼ばなくなった
+- 呼ばれてはいるが、毎回途中で失敗する。たとえば`HOOK_SECRETS`の形が壊れた場合です。このとき`tick.lastRunAt`は進むので、見張りは`tick.lastCompletedAt`を読みます
+- `GET /api/hooks`に届かない、200以外が返る、応答が読めない
+
+入れ方は次のとおりです。
+
+1. Zero Trustでサービストークンをもう1つ作り、ホスト名の全体を守るアプリに、そのトークンの**Service Auth**のポリシーを足します
+2. `observation.config.json`の`access.apiClientIds`にClient IDを足し、[更新](#更新)の手順でobservationを出します。この一覧のトークンは読むことしかできませんが、`/api/`の下は、イベントの中身を含めて全部読めます
+3. 見張りを出します。
+
+```sh
+cd monitor
+bunx void connect --platform cloudflare
+printf %s 'https://observation.example.com' | bunx void secret put OBSERVATION_URL
+printf %s '新しいトークンのClient ID' | bunx void secret put CF_ACCESS_CLIENT_ID
+printf %s 'そのClient Secret' | bunx void secret put CF_ACCESS_CLIENT_SECRET
+printf %s 'DiscordのWebhookのURL' | bunx void secret put DISCORD_WEBHOOK_URL
+env -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET -u CF_ACCESS_READINESS_ORIGIN bunx void deploy --platform cloudflare
+```
+
+`observation-monitor`という名前のWorkerと、KVの名前空間ができます。`void deploy`は新しい版をURLで確かめるので、このWorkerには`workers.dev`のURLが付きます。そこにあなたのデータは出ません。`monitor/void.lock.json`は残してください。`git pull`の後は、`monitor/`が変わったときだけ見張りを出し直します。
+
+observationを先に出してください。前の版には`lastCompletedAt`が無いので、見張りは止まっていると知らせます。
+
+見張れないものは次のとおりです。
+
+- 見張りもCloudflareで動きます。アカウントやCloudflare全体でCronが動かなくなると、見張りも止まり、何も届きません
+- 見張り自身を見張るものはありません
+- `targets`と`sources`がどちらも空だと、毎分の処理は何も記録しないので、見張りは止まったと知らせます。見張りを消すか、知らせを無視してください
+- Sourceや`watches`の1つが失敗しても、毎分の処理は最後まで通るので知らせません
+- Cron Triggerを1つ多く使います。無料プランは、アカウント全体で5つまでです
+
+## Sources
 
 GitHubのほかに、5つの外部サービスを読めます。どれも同じ形の行（`observation_events`、`resources`、`resource_relations`）を書くので、Hookで扱えます。設定の`sources`に足すまでは、何も読みません。
 
@@ -1568,7 +1606,7 @@ Cloudflareの[Workers](https://developers.cloudflare.com/workers/platform/pricin
 - 配送1件が、Workerの要求1件です。D1は索引への書き込みも数えるので、1件で数行を書きます
 - Hookを使わなくても、Workerは毎分起動します。月に約43,200回で、Workerの要求に数えます。`targets`と`sources`が空なら、D1を読まずに終わります
 - 毎分の起動は、Cron Triggerを1つ使います。無料プランで作れるのは、アカウント全体で5つまでです
-- `targets`を書いたときの見積もりは、イベントが1日5,000件、有効なHookが3つ、実行が1日50件で、1日に読む行が約5万3千、書く行が約3,700です。手元のデータベースで測った行数からの計算で、Cloudflareの請求で確かめた値ではありません。Hookが呼んだ相手の料金は別です
+- `targets`を書いたときの見積もりは、イベントが1日5,000件、有効なHookが3つ、実行が1日50件で、1日に読む行が約5万3千、書く行が約5,100です。手元のデータベースで測った行数からの計算で、Cloudflareの請求で確かめた値ではありません。Hookが呼んだ相手の料金は別です
 - 無料プランで1日の上限に届くと、D1は00:00 UTCまで問い合わせを断ります。その間に失敗した配送は、自動では送り直されません
 - 無料プランで足りるかは測っていません。特に、大きい配送がCPU時間の10ミリ秒に収まるかは分かりません
 - [AIの判定](#aiの判定)を使うと、AIの提供元の費用が別にかかります。目安は[上限と費用](#上限と費用)にあります
@@ -1697,7 +1735,7 @@ bun scripts/backfill-core.ts --remote --apply
 3. Zero Trustで、Accessのアプリ2つを消します。次に、**Access controls** > **Policies**に手順2の方針3つが残っていれば消します。サービストークンは最後に消します。方針が使っているトークンは、Cloudflareが削除を断るためです
 4. 手元のフォルダとAppの秘密鍵を消します。`artifacts/`にはissueの本文が入っていることがあります
 
-actionを使っていたなら、そちらのAPIトークンとサービストークンも消してください。
+[見張り](#毎分の処理が止まったら知らせる)を入れていたなら、Worker `observation-monitor`、そのKVの名前空間、サービストークンとポリシーも消してください。actionを使っていたなら、そちらのAPIトークンとサービストークンも消してください。
 
 ## できないこと
 

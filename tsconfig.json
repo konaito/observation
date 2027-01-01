@@ -12,5 +12,5 @@
     "types": ["void/env", "bun"],
     "paths": { "@schema": ["./db/schema.ts"], "void/db": ["./.void/db.d.ts"] }
   },
-  "include": ["src", "routes", "middleware", "db", "env.ts", "lib", "scripts", "test", "void.config.ts"]
+  "include": ["src", "routes", "middleware", "db", "env.ts", "lib", "scripts", "test", "monitor", "void.config.ts"]
 }

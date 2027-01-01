@@ -986,7 +986,7 @@ Then create a hook with this content.
 
 | Request | What it does |
 | --- | --- |
-| `GET /api/hooks` | Lists all hooks. `tick` is the every-minute job, and `polls` are your `watches` |
+| `GET /api/hooks` | Lists all hooks. `tick` is the every-minute job: `lastRunAt` is its last run, and `lastCompletedAt` its last run in which no step failed. `polls` are your `watches` |
 | `POST /api/hooks` | Creates one from `{"definition": {...}}`. Add `"enabled": true` to start it at once |
 | `GET /api/hooks/<id>` | One hook, with every version of its definition |
 | `PATCH /api/hooks/<id>` | Changes it. The body is `{"version": 1, "definition": {...}, "enabled": true}`. You can leave out either `definition` or `enabled` |
@@ -1047,7 +1047,7 @@ When a hook stops, an event `hook.stopped` is written. Another hook like this on
 }
 ```
 
-If `HOOK_SECRETS` is malformed, the whole every-minute job stops, and this hook with it. `tick.lastError` in `GET /api/hooks` shows that.
+If `HOOK_SECRETS` is malformed, the whole every-minute job stops, and this hook with it. `tick.lastError` in `GET /api/hooks` shows that. No hook can tell you about it. [The monitor](#hearing-when-the-every-minute-job-stops) can.
 
 #### Stopping when the work fails
 
@@ -1138,6 +1138,44 @@ The body can be up to 256 KB.
 - **The same request can arrive twice.** This happens when the receiver got it but took more than 10 seconds to answer, or when the result could not be saved here. The header `idempotency-key` stays the same when a request is sent again, so the receiver can tell. If twice is not acceptable, set `policy.maxAttempts` to 1
 - **Requests more than 24 hours after their event are not sent.** This keeps old requests from going out together after a long stop. A request whose time ran out while it waited to be sent becomes an `execution.failed` event (`event.after.status` is `expired`) for a hook with `track`, and an `execution.expired` event for a hook without it. Requests for events that were already more than 24 hours old when they arrived become events with the same names, but for a hook without `track` they are [put into one](#hearing-about-requests-that-ran-out-of-time)
 - **Running `scripts/backfill-core.ts` can start hooks.** If it copies an event that arrived in the last 24 hours and was missing from the shared tables, active hooks act on it. If you do not want that, stop the hooks first. The issues that `scripts/backfill-items.ts` adds start nothing
+
+## Hearing when the every-minute job stops
+
+The notices that a hook stopped or failed are sent by the every-minute job itself. When that job stops, every hook stops and nothing tells you. The code in `monitor/` is a second, small Worker in your Cloudflare account that watches it from outside and posts to Discord. It is optional.
+
+Every 2 minutes it reads `GET /api/hooks`. When it has not seen a completed run for 10 minutes, it posts one message. When runs complete again, it posts one more. The messages are in Japanese. It counts all of these:
+
+- Cron no longer calls the job
+- The job is called but fails partway every time, for example because `HOOK_SECRETS` is malformed. `tick.lastRunAt` still advances then, so the monitor reads `tick.lastCompletedAt`
+- `GET /api/hooks` cannot be reached, answers something other than 200, or answers something it cannot read
+
+To set it up:
+
+1. In Zero Trust, create another service token, and add a **Service Auth** policy for it to the application that protects the whole hostname
+2. Add its Client ID to `access.apiClientIds` in `observation.config.json`, and deploy observation as in [Update](#update). A token in that list can only read, but it can read everything under `/api/`, including the content of your events
+3. Deploy the monitor:
+
+```sh
+cd monitor
+bunx void connect --platform cloudflare
+printf %s 'https://observation.example.com' | bunx void secret put OBSERVATION_URL
+printf %s 'Client ID of the new token' | bunx void secret put CF_ACCESS_CLIENT_ID
+printf %s 'its Client Secret' | bunx void secret put CF_ACCESS_CLIENT_SECRET
+printf %s 'your Discord webhook URL' | bunx void secret put DISCORD_WEBHOOK_URL
+env -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET -u CF_ACCESS_READINESS_ORIGIN bunx void deploy --platform cloudflare
+```
+
+The deployment creates a Worker named `observation-monitor` and a KV namespace. The Worker gets a `workers.dev` address, because `void deploy` needs an address to check the new version. Nothing of yours is served there. Keep `monitor/void.lock.json`. After `git pull`, deploy the monitor again only when `monitor/` has changed.
+
+Deploy observation first. An older observation has no `lastCompletedAt`, and the monitor reports it as stopped.
+
+What it does not cover:
+
+- It runs on Cloudflare too. If Cron Triggers fail across your account or Cloudflare, the monitor stops with the job, and nothing is posted
+- Nothing watches the monitor
+- With `targets` and `sources` both empty, the job records nothing, so the monitor reports it as stopped. Delete the monitor, or ignore the message
+- A failing source or `watches` entry does not count. The job itself still completes
+- It uses one more Cron Trigger. The free plan allows five for the whole account
 
 ## Sources
 
@@ -1568,7 +1606,7 @@ From Cloudflare's pages for [Workers](https://developers.cloudflare.com/workers/
 - One delivery is one Worker request. It writes several rows, because D1 counts index entries too
 - The Worker starts every minute, even if you use no hooks. That is about 43,200 Worker requests a month. Without `targets` and `sources` it ends without reading D1
 - This uses one Cron Trigger. The free plan allows five for the whole account
-- With `targets`, we estimate about 53,000 rows read and 3,700 rows written a day, for 5,000 events, 3 active hooks and 50 requests sent a day. This is calculated from row counts measured on a local database, not from a Cloudflare bill. Whatever your hooks call may charge you separately
+- With `targets`, we estimate about 53,000 rows read and 5,100 rows written a day, for 5,000 events, 3 active hooks and 50 requests sent a day. This is calculated from row counts measured on a local database, not from a Cloudflare bill. Whatever your hooks call may charge you separately
 - On the free plan, D1 refuses queries after the daily limit until 00:00 UTC. Deliveries that fail in that time are not resent by themselves
 - We have not measured whether the free plan is enough, in particular its 10 ms of CPU time for large deliveries
 - [AI judgments](#ai-judgments) cost money with your AI provider, separately. See [Limits and cost](#limits-and-cost) for an estimate
@@ -1697,7 +1735,7 @@ Also run it:
 3. In Zero Trust, delete the two Access applications. Then, under **Access controls** > **Policies**, delete the three policies from step 2 if they are still there. Delete the service tokens last, because Cloudflare refuses to delete a token that a policy still uses
 4. On your computer, delete the folder and the App's private key. `artifacts/` can contain texts from your issues
 
-If you used action, delete its API token and service token there too.
+If you set up [the monitor](#hearing-when-the-every-minute-job-stops), delete the Worker `observation-monitor`, its KV namespace, and its service token and policy. If you used action, delete its API token and service token there too.
 
 ## Limits
 
