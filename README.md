@@ -1169,13 +1169,14 @@ The deployment creates a Worker named `observation-monitor` and a KV namespace. 
 
 Deploy observation first. An older observation has no `lastCompletedAt`, and the monitor reports it as stopped.
 
-Until all four secrets are set, the monitor does nothing. It reads nothing, posts nothing, and writes the missing names to its Worker log every 2 minutes. `void deploy` succeeds without them, so you can deploy first and set them later.
+Until all four secrets are set, the monitor does nothing. It reads nothing, posts nothing, and writes the missing names to its Worker log every 2 minutes. Missing secrets do not stop `void deploy`, so you can deploy first and set them later.
 
 To deploy the monitor from CI, install dependencies at the root of the repository and then run `cd monitor && bunx void deploy --platform cloudflare`. `monitor/` has no `package.json` of its own. In Cloudflare Workers Builds, that is root directory `/` with this as the deploy command.
 
 - With `--platform cloudflare`, you do not need `void connect` in CI. Give the job `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` if the token can use more than one account
 - You do not need `void.lock.json` in the repository. Without it, the deployment creates the KV namespace `observation-monitor-kv`, and later runs reuse the namespace with that name
-- If Void cannot tell the `workers.dev` address of the Worker, set `CLOUDFLARE_WORKERS_SUBDOMAIN` to your account subdomain
+- Do not put `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` or `CF_ACCESS_READINESS_ORIGIN` in the build variables of this Worker. `void deploy` reads the same names as credentials for its own check, and the token of the monitor is not for that
+- Set `CLOUDFLARE_WORKERS_SUBDOMAIN` to your account subdomain. Without it, Void looks up the `workers.dev` address after publishing, and if it cannot, the command fails although the Worker is already published
 
 We read this in the code of Void 1.14.0 and built `monitor/` locally. We have not run it on Workers Builds or any other CI, and we have not checked whether Workers Builds can create the Worker the first time.
 
@@ -1183,7 +1184,8 @@ What it does not cover:
 
 - It runs on Cloudflare too. If Cron Triggers fail across your account or Cloudflare, the monitor stops with the job, and nothing is posted
 - Nothing watches the monitor. If one of the four secrets is missing, nothing is posted
-- While KV cannot be written, for example after the daily limit of the free plan, nothing is posted, so that the same message does not repeat every 2 minutes. The error is in the Worker log
+- While KV cannot be written, for example after the daily limit of the free plan, nothing is posted, so that the same message does not repeat every 2 minutes. The error is in the Worker log. If only the record after a message fails to be written, the message is posted again every 2 minutes
+- While Discord does not accept a message, the monitor writes to KV every 2 minutes, about 720 times a day. The free plan allows 1,000 writes a day for the whole account
 - With `targets` and `sources` both empty, the job records nothing, so the monitor reports it as stopped. Delete the monitor, or ignore the message
 - A failing source or `watches` entry does not count. The job itself still completes
 - It uses one more Cron Trigger. The free plan allows five for the whole account
