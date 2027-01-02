@@ -31,10 +31,15 @@ function world() {
   const clock = { now: START }
   const told: string[] = []
   let outage: Outage | null = null
-  const api = { respond: null as null | (() => Response | Promise<Response>), discord: 204 }
+  const api = { respond: null as null | (() => Response | Promise<Response>), discord: 204, watched: WATCHED as Partial<Watched>, kvReads: true, kvWrites: true }
+  let fetched = 0
+  const refuse = (allowed: boolean) => {
+    if (!allowed) throw new Error("KV failed")
+  }
   spies.push(spyOn(console, "error").mockImplementation(() => {}), spyOn(Date, "now").mockImplementation(() => clock.now))
   const deps: Deps = {
     async fetch(url, init) {
+      fetched++
       if (url === WATCHED.DISCORD_WEBHOOK_URL) {
         if (api.discord < 300) told.push((JSON.parse(String(init.body)) as { content: string }).content)
         return new Response(null, { status: api.discord })
@@ -45,9 +50,10 @@ function world() {
       return api.respond ? api.respond() : Response.json((await listHooks(d1Executor(binding))).body)
     },
     outage: {
-      read: async () => outage,
-      write: async (next) => void (outage = next),
-      clear: async () => void (outage = null),
+      read: async () => (refuse(api.kvReads), outage),
+      probe: async () => refuse(api.kvWrites),
+      write: async (next) => (refuse(api.kvWrites), void (outage = next)),
+      clear: async () => (refuse(api.kvWrites), void (outage = null)),
     },
   }
   const env = (secrets = "{}"): HookEnv => ({ DB: binding, HOOK_TARGETS: TARGETS, HOOK_SECRETS: secrets })
@@ -56,11 +62,11 @@ function world() {
     for (let i = 0; i < count; i++) {
       clock.now += MINUTE
       if (ticking) await tick(ticking, clock.now).catch(() => {})
-      await check(WATCHED, deps, clock.now)
+      await check(api.watched, deps, clock.now)
     }
   }
   const row = () => db.query("SELECT updated_at AS ran, last_success_at AS completed FROM jobs WHERE name = 'tick'").get() as { ran: number; completed: number | null }
-  return { db, clock, told, api, deps, env, minutes, row, outage: () => outage }
+  return { db, clock, told, api, deps, env, minutes, row, outage: () => outage, fetched: () => fetched }
 }
 
 describe("毎分の処理の見張り", () => {
@@ -177,6 +183,50 @@ describe("毎分の処理の見張り", () => {
     w.api.discord = 204
     await w.minutes(3, w.env())
     expect(w.told).toHaveLength(2)
+  })
+
+  for (const [name, watched, missing] of [
+    ["1つも無い", {}, Object.keys(WATCHED)],
+    ["Access のサービストークンが無い", { OBSERVATION_URL: WATCHED.OBSERVATION_URL, DISCORD_WEBHOOK_URL: WATCHED.DISCORD_WEBHOOK_URL }, ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"]],
+    ["空の文字列がある", { ...WATCHED, CF_ACCESS_CLIENT_SECRET: "" }, ["CF_ACCESS_CLIENT_SECRET"]],
+  ] as const) {
+    test(`secret が${name}間は、何も読まず何も送らず、無い名前だけを log に出す`, async () => {
+      const w = world()
+      const logged: string[] = []
+      spies.push(spyOn(console, "log").mockImplementation((line: string) => void logged.push(line)))
+      w.api.watched = watched
+      w.api.kvReads = false
+      await w.minutes(60)
+      expect(w.fetched()).toBe(0)
+      expect(w.told).toEqual([])
+      expect(logged[0]).toBe(`monitor: secret が足りないので何もしない（${missing.join(", ")}）`)
+    })
+  }
+
+  test("KV に書けない間は知らせず、書けるようになってから1回だけ知らせる", async () => {
+    const w = world()
+    await w.minutes(3, w.env())
+    w.api.kvWrites = false
+    for (let i = 0; i < 30; i++) await w.minutes(1).catch(() => {})
+    expect(w.told).toEqual([])
+    w.api.kvWrites = true
+    await w.minutes(30)
+    expect(w.told).toHaveLength(1)
+    w.api.kvWrites = false
+    for (let i = 0; i < 30; i++) await w.minutes(1, w.env()).catch(() => {})
+    expect(w.told).toHaveLength(1)
+    w.api.kvWrites = true
+    await w.minutes(30, w.env())
+    expect(w.told).toHaveLength(2)
+    expect(w.told[1]).toContain("戻った")
+  })
+
+  test("KV を読めない間は知らせない", async () => {
+    const w = world()
+    await w.minutes(3, w.env())
+    w.api.kvReads = false
+    for (let i = 0; i < 30; i++) await expect(w.minutes(1)).rejects.toThrow("KV failed")
+    expect(w.told).toEqual([])
   })
 
   test("届かない webhook の URL を、例外の文に出さない", async () => {

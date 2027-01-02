@@ -4,16 +4,13 @@ const ERROR_CHARS = 500
 
 export type Outage = { since: number; notified: boolean }
 
-export type Watched = {
-  OBSERVATION_URL: string
-  CF_ACCESS_CLIENT_ID: string
-  CF_ACCESS_CLIENT_SECRET: string
-  DISCORD_WEBHOOK_URL: string
-}
+const SECRETS = ["OBSERVATION_URL", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "DISCORD_WEBHOOK_URL"] as const
+
+export type Watched = Record<(typeof SECRETS)[number], string>
 
 export type Deps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>
-  outage: { read(): Promise<Outage | null>; write(outage: Outage): Promise<void>; clear(): Promise<void> }
+  outage: { read(): Promise<Outage | null>; probe(): Promise<void>; write(outage: Outage): Promise<void>; clear(): Promise<void> }
 }
 
 type Reading = { completedAt: number | null; problem: string | null }
@@ -79,13 +76,22 @@ async function notify(env: Watched, deps: Deps, content: string): Promise<void> 
 const shown = (at: number | null) => (at === null ? "分からない" : new Date(at).toISOString())
 const minutes = (ms: number) => Math.floor(ms / 60_000)
 
-/** 知らせが送れなかったときは投げて、記録を進めない。次の回が送り直す */
-export async function check(env: Watched, deps: Deps, now: number): Promise<void> {
+const isComplete = (env: Partial<Watched>): env is Watched => SECRETS.every((name) => env[name])
+
+/** 知らせが送れなかったときは投げて、記録を進めない。次の回が送り直す。KV に書けないときは、送ったことを覚えられないので送らない */
+export async function check(env: Partial<Watched>, deps: Deps, now: number): Promise<void> {
+  if (!isComplete(env)) {
+    console.log(`monitor: secret が足りないので何もしない（${SECRETS.filter((name) => !env[name]).join(", ")}）`)
+    return
+  }
   const { completedAt, problem } = await readTick(env, deps, now)
   const outage = await deps.outage.read()
   if (problem === null) {
     if (outage === null) return
-    if (outage.notified) await notify(env, deps, `observation の毎分の処理が戻った。最後に通った時刻: ${shown(completedAt)}。止まっていたのは約${minutes(now - outage.since)}分`)
+    if (outage.notified) {
+      await deps.outage.probe()
+      await notify(env, deps, `observation の毎分の処理が戻った。最後に通った時刻: ${shown(completedAt)}。止まっていたのは約${minutes(now - outage.since)}分`)
+    }
     await deps.outage.clear()
     return
   }
@@ -95,6 +101,7 @@ export async function check(env: Watched, deps: Deps, now: number): Promise<void
     if (outage?.since !== since) await deps.outage.write({ since, notified: false })
     return
   }
+  await deps.outage.probe()
   await notify(env, deps, `observation の毎分の処理が${minutes(now - since)}分、最後まで通ったと確かめられない。最後に通った時刻: ${shown(completedAt)}。${problem}`)
   await deps.outage.write({ since, notified: true })
 }
