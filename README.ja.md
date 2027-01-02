@@ -1169,10 +1169,21 @@ env -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET -u CF_ACCESS_READINESS_ORI
 
 observationを先に出してください。前の版には`lastCompletedAt`が無いので、見張りは止まっていると知らせます。
 
+4つのsecretがそろうまで、見張りは何もしません。何も読まず、何も送らず、足りない名前を2分ごとにWorkerのログに出します。secretが無くても`void deploy`は成功するので、先に出して後から入れても構いません。
+
+CIから見張りを出すときは、リポジトリの直下で依存を入れてから、`cd monitor && bunx void deploy --platform cloudflare`を流します。`monitor/`には自分の`package.json`がありません。Cloudflare Workers Buildsでは、root directoryを`/`にし、このコマンドをdeploy commandにします。
+
+- `--platform cloudflare`を付ければ、CIで`void connect`は要りません。`CLOUDFLARE_API_TOKEN`を渡し、トークンが複数のアカウントを使える場合は`CLOUDFLARE_ACCOUNT_ID`も渡します
+- `void.lock.json`をリポジトリに置く必要はありません。無ければKVの名前空間`observation-monitor-kv`を作り、次の回からは同じ名前の名前空間を使います
+- VoidがWorkerの`workers.dev`のURLを判断できないときは、`CLOUDFLARE_WORKERS_SUBDOMAIN`にアカウントのサブドメインを設定します
+
+ここまではVoid 1.14.0のコードを読み、`monitor/`を手元でビルドして確かめました。Workers Buildsを含むCIでは流していません。初回にWorkers BuildsがWorkerを作れるかも確かめていません。
+
 見張れないものは次のとおりです。
 
 - 見張りもCloudflareで動きます。アカウントやCloudflare全体でCronが動かなくなると、見張りも止まり、何も届きません
-- 見張り自身を見張るものはありません
+- 見張り自身を見張るものはありません。4つのsecretのどれかが無ければ、何も届きません
+- KVに書けない間は、何も届きません。無料プランの1日の上限を超えた場合などです。同じ知らせを2分ごとに繰り返さないためで、エラーはWorkerのログに出ます
 - `targets`と`sources`がどちらも空だと、毎分の処理は何も記録しないので、見張りは止まったと知らせます。見張りを消すか、知らせを無視してください
 - Sourceや`watches`の1つが失敗しても、毎分の処理は最後まで通るので知らせません
 - Cron Triggerを1つ多く使います。無料プランは、アカウント全体で5つまでです
